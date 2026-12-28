@@ -12,7 +12,6 @@
 simplefs_store_t *g_stores[SIMPLEFS_MAX_STORES];
 simplefs_mount_t g_mounts[SIMPLEFS_MAX_MOUNTS];
 
-
 simplefs_store_t *simplefs_find_store(const char *dev)
 {
     for (int i = 0; i < SIMPLEFS_MAX_STORES; i++)
@@ -222,14 +221,6 @@ int simplefs_fill_super(struct super_block *sb, const char *dir)
 
 struct vfs_ops simplefs_ops = {
     .stat = simplefs_stat,
-    .mkdir = simplefs_mkdir,
-    .create = simplefs_create,
-    .unlink = simplefs_unlink,
-    .rmdir = simplefs_rmdir,
-    .readdir = simplefs_readdir,
-    .read = simplefs_read,
-    .write = simplefs_write,
-    .truncate = simplefs_truncate,
     .iops = &simplefs_inode_ops,
 };
 

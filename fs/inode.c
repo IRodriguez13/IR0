@@ -173,23 +173,6 @@ struct inode *iget(struct super_block *sb, const char *path, const stat_t *st)
 	return inode;
 }
 
-struct inode *ilookup(struct super_block *sb, const char *path)
-{
-	struct inode *inode;
-	unsigned long flags;
-	stat_t st;
-
-	if (!sb || !sb->s_op->iops || !path || !sb->s_op->stat ||
-	    sb->s_op->stat(path, &st) != 0)
-		return NULL;
-	flags = ir0_spin_lock_irqsave(&icache_lock);
-	inode = icache_find(sb, st.st_ino);
-	if (inode)
-		inode->i_count++;
-	ir0_spin_unlock_irqrestore(&icache_lock, flags);
-	return inode;
-}
-
 void ihold(struct inode *inode)
 {
 	unsigned long flags;
@@ -332,6 +315,26 @@ struct inode *inode_orphan(struct super_block *sb, ino_t ino)
 	return inode;
 }
 
+struct inode *inode_renumber(struct super_block *sb, ino_t from, ino_t to)
+{
+	struct inode *inode;
+	struct inode **slot;
+	unsigned long flags;
+
+	flags = ir0_spin_lock_irqsave(&icache_lock);
+	inode = icache_find(sb, from);
+	if (inode)
+	{
+		icache_unhash(inode);
+		inode->i_ino = to;
+		slot = &icache[icache_bucket(sb, to)];
+		inode->i_next = *slot;
+		*slot = inode;
+	}
+	ir0_spin_unlock_irqrestore(&icache_lock, flags);
+	return inode;
+}
+
 void inode_state_change(struct inode *inode, unsigned int set,
 			unsigned int clear)
 {
@@ -458,25 +461,6 @@ int inode_fallocate(struct inode *inode, int mode, uint64_t offset, uint64_t len
 	return ret;
 }
 
-int inode_truncate(struct inode *inode, size_t length)
-{
-	struct vfs_ops *fs;
-	int ret;
-
-	if (!inode)
-		return -EINVAL;
-	fs = inode->i_sb->s_op;
-	vfs_fs_op_acquire();
-	if (fs->iops->truncate)
-		ret = fs->iops->truncate(inode, length);
-	else
-		ret = -ENOSYS;
-	if (ret == 0)
-		filemap_sync_truncate(inode, length);
-	vfs_fs_op_release();
-	return ret;
-}
-
 int vfs_pagecache_read(struct inode *inode, void *buf, size_t count,
 		       off_t offset, size_t *done)
 {
@@ -588,7 +572,7 @@ static int name_readdir(struct inode *dir, struct vfs_dirent *entries, int max)
 	if (!dir->i_private)
 		return -ENOENT;
 	if (!ops->readdir)
-		return -ENOSYS;
+		return -ENOTDIR;
 	return ops->readdir(dir->i_private, entries, max);
 }
 
@@ -601,7 +585,7 @@ static int name_create(struct inode *dir, const char *name, mode_t mode)
 	if (!path)
 		return -ENOMEM;
 	if (!ops->create)
-		return -ENOSYS;
+		return -EACCES;
 	ret = name_child(dir, name, path);
 	return ret != 0 ? ret : ops->create(path, mode);
 }
@@ -615,7 +599,7 @@ static int name_mkdir(struct inode *dir, const char *name, mode_t mode)
 	if (!path)
 		return -ENOMEM;
 	if (!ops->mkdir)
-		return -ENOSYS;
+		return -EPERM;
 	ret = name_child(dir, name, path);
 	return ret != 0 ? ret : ops->mkdir(path, mode);
 }
@@ -629,7 +613,7 @@ static int name_unlink(struct inode *dir, const char *name)
 	if (!path)
 		return -ENOMEM;
 	if (!ops->unlink)
-		return -ENOSYS;
+		return -EPERM;
 	ret = name_child(dir, name, path);
 	return ret != 0 ? ret : ops->unlink(path);
 }
@@ -643,7 +627,7 @@ static int name_rmdir(struct inode *dir, const char *name)
 	if (!path)
 		return -ENOMEM;
 	if (!ops->rmdir)
-		return -ENOSYS;
+		return -EPERM;
 	ret = name_child(dir, name, path);
 	return ret != 0 ? ret : ops->rmdir(path);
 }
@@ -659,7 +643,7 @@ static int name_rename(struct inode *old_dir, const char *old_name,
 	if (!old_path || !new_path)
 		return -ENOMEM;
 	if (!ops->rename)
-		return -ENOSYS;
+		return -EPERM;
 	ret = name_child(old_dir, old_name, old_path);
 	if (ret == 0)
 		ret = name_child(new_dir, new_name, new_path);
@@ -706,6 +690,15 @@ static int name_mknod(struct inode *dir, const char *name, mode_t mode,
 	return ret != 0 ? ret : ops->mknod(path, mode, rdev);
 }
 
+static int name_truncate(struct inode *inode, size_t length)
+{
+	struct vfs_ops *ops = inode->i_sb->s_op;
+
+	if (!inode->i_private)
+		return -ENOENT;
+	return ops->truncate ? ops->truncate(inode->i_private, length) : -EINVAL;
+}
+
 static int name_setattr(struct inode *inode, const struct iattr *ia)
 {
 	struct vfs_ops *ops = inode->i_sb->s_op;
@@ -742,14 +735,15 @@ const struct vfs_inode_ops simple_name_iops = {
 	.readlink = name_readlink,
 	.mknod = name_mknod,
 	.setattr = name_setattr,
+	.truncate = name_truncate,
 };
 
 /*
  * Call one inode hook. The fs-op lock is taken here, as inode_stat() does.
- * @none: what to return when the filesystem has no such hook, -ENOSYS for
- * the ones of a directory.
+ * @none: what to return when the filesystem has no such hook, as the
+ * vfs_*() of Linux fs/namei.c do.
  */
-#define INODE_HOOK_OR(inode, field, call, none)				\
+#define INODE_HOOK(inode, field, call, none)				\
 	do {								\
 		const struct vfs_inode_ops *iops;			\
 		__typeof__(call) ret;					\
@@ -763,20 +757,19 @@ const struct vfs_inode_ops simple_name_iops = {
 		vfs_fs_op_release();					\
 		return ret;						\
 	} while (0)
-#define INODE_HOOK(inode, field, call) \
-	INODE_HOOK_OR(inode, field, call, -ENOSYS)
 
 int inode_setattr(struct inode *inode, const struct iattr *ia)
 {
 	if (!ia)
 		return -EINVAL;
-	INODE_HOOK(inode, setattr, iops->setattr(inode, ia));
+	INODE_HOOK(inode, setattr, iops->setattr(inode, ia),
+		   -ENOSYS);
 }
 
 int inode_setxattr(struct inode *inode, const char *name, const void *value,
 		   size_t size, int flags)
 {
-	INODE_HOOK_OR(inode, setxattr,
+	INODE_HOOK(inode, setxattr,
 		      iops->setxattr(inode, name, value, size, flags),
 		      -EOPNOTSUPP);
 }
@@ -784,62 +777,90 @@ int inode_setxattr(struct inode *inode, const char *name, const void *value,
 ssize_t inode_getxattr(struct inode *inode, const char *name, void *value,
 		       size_t size)
 {
-	INODE_HOOK_OR(inode, getxattr, iops->getxattr(inode, name, value, size),
+	INODE_HOOK(inode, getxattr, iops->getxattr(inode, name, value, size),
 		      -EOPNOTSUPP);
 }
 
 ssize_t inode_listxattr(struct inode *inode, char *list, size_t size)
 {
-	INODE_HOOK_OR(inode, listxattr, iops->listxattr(inode, list, size),
+	INODE_HOOK(inode, listxattr, iops->listxattr(inode, list, size),
 		      -EOPNOTSUPP);
 }
 
 int inode_removexattr(struct inode *inode, const char *name)
 {
-	INODE_HOOK_OR(inode, removexattr, iops->removexattr(inode, name),
+	INODE_HOOK(inode, removexattr, iops->removexattr(inode, name),
 		      -EOPNOTSUPP);
 }
 
 int inode_map_swap_extents(struct inode *inode, struct ir0_swap_extents *out,
 			   dev_t *dev)
 {
-	INODE_HOOK_OR(inode, map_swap_extents,
+	INODE_HOOK(inode, map_swap_extents,
 		      iops->map_swap_extents(inode, out, dev), -EINVAL);
+}
+
+int inode_truncate(struct inode *inode, size_t length)
+{
+	const struct vfs_inode_ops *iops;
+	int ret;
+
+	if (!inode)
+		return -EINVAL;
+	iops = inode->i_sb->s_op->iops;
+	if (!iops->truncate)
+		return -EINVAL;
+	vfs_fs_op_acquire();
+	ret = iops->truncate(inode, length);
+	if (ret == 0)
+		filemap_sync_truncate(inode, length);
+	vfs_fs_op_release();
+	return ret;
+}
+
+int inode_link(struct inode *inode, struct inode *dir, const char *name)
+{
+	INODE_HOOK(inode, link, iops->link(inode, dir, name), -EPERM);
 }
 
 int inode_readdir(struct inode *dir, struct vfs_dirent *entries, int max)
 {
 	if (!entries || max <= 0)
 		return -EINVAL;
-	INODE_HOOK(dir, readdir, iops->readdir(dir, entries, max));
+	INODE_HOOK(dir, readdir, iops->readdir(dir, entries, max),
+		   -ENOTDIR);
 }
 
 int inode_create(struct inode *dir, const char *name, mode_t mode)
 {
 	if (!name)
 		return -EINVAL;
-	INODE_HOOK(dir, create, iops->create(dir, name, mode));
+	INODE_HOOK(dir, create, iops->create(dir, name, mode),
+		   -EACCES);
 }
 
 int inode_mkdir(struct inode *dir, const char *name, mode_t mode)
 {
 	if (!name)
 		return -EINVAL;
-	INODE_HOOK(dir, mkdir, iops->mkdir(dir, name, mode));
+	INODE_HOOK(dir, mkdir, iops->mkdir(dir, name, mode),
+		   -EPERM);
 }
 
 int inode_unlink(struct inode *dir, const char *name)
 {
 	if (!name)
 		return -EINVAL;
-	INODE_HOOK(dir, unlink, iops->unlink(dir, name));
+	INODE_HOOK(dir, unlink, iops->unlink(dir, name),
+		   -EPERM);
 }
 
 int inode_rmdir(struct inode *dir, const char *name)
 {
 	if (!name)
 		return -EINVAL;
-	INODE_HOOK(dir, rmdir, iops->rmdir(dir, name));
+	INODE_HOOK(dir, rmdir, iops->rmdir(dir, name),
+		   -EPERM);
 }
 
 int inode_rename(struct inode *old_dir, const char *old_name,
@@ -854,7 +875,7 @@ int inode_rename(struct inode *old_dir, const char *old_name,
 		return -EINVAL;
 	iops = old_dir->i_sb->s_op->iops;
 	if (!iops || !iops->rename)
-		return -ENOSYS;
+		return -EPERM;
 	vfs_fs_op_acquire();
 	ret = iops->rename(old_dir, old_name, new_dir, new_name);
 	vfs_fs_op_release();
@@ -865,21 +886,24 @@ int inode_symlink(struct inode *dir, const char *name, const char *target)
 {
 	if (!name || !target)
 		return -EINVAL;
-	INODE_HOOK(dir, symlink, iops->symlink(dir, name, target));
+	INODE_HOOK(dir, symlink, iops->symlink(dir, name, target),
+		   -EPERM);
 }
 
 int inode_readlink(struct inode *inode, char *buf, size_t buflen)
 {
 	if (!buf || buflen == 0)
 		return -EINVAL;
-	INODE_HOOK(inode, readlink, iops->readlink(inode, buf, buflen));
+	INODE_HOOK(inode, readlink, iops->readlink(inode, buf, buflen),
+		   -EINVAL);
 }
 
 int inode_mknod(struct inode *dir, const char *name, mode_t mode, dev_t rdev)
 {
 	if (!name)
 		return -EINVAL;
-	INODE_HOOK(dir, mknod, iops->mknod(dir, name, mode, rdev));
+	INODE_HOOK(dir, mknod, iops->mknod(dir, name, mode, rdev),
+		   -EPERM);
 }
 
 static atomic64_t last_ino = ATOMIC_INIT(ANON_INODE_INO);

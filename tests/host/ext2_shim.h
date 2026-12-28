@@ -31,7 +31,7 @@ struct e2_dirent
 	uint64_t ino;
 };
 
-/* The operations of struct vfs_ops on the mounted image: 0 or -errno. */
+/* The operations of the driver on the mounted image: 0 or -errno. */
 int e2_mount(const char *image);
 int e2_umount(void);
 int e2_stat(const char *path, struct e2_stat *st);

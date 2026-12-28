@@ -96,8 +96,12 @@ struct inode *iget(struct super_block *sb, const char *path, const stat_t *st);
  * time, and never its directory's.
  */
 ino_t name_ino(const struct super_block *sb, const char *path);
-/* The cached inode of @path with one more reference, or NULL. */
-struct inode *ilookup(struct super_block *sb, const char *path);
+/*
+ * The file cached as number @from of @sb, if any, is number @to now: a
+ * filesystem that numbers a file by where its entry is moved it. Under the
+ * fs-op lock, which keeps the returned inode alive until it is released.
+ */
+struct inode *inode_renumber(struct super_block *sb, ino_t from, ino_t to);
 void ihold(struct inode *inode);
 /* How many references @inode has now. */
 int inode_users(const struct inode *inode);
@@ -178,15 +182,15 @@ int inode_map_swap_extents(struct inode *inode, struct ir0_swap_extents *out,
 			   dev_t *dev);
 
 /*
- * Directory operations of the VFS facade. Each calls the inode hook under
- * the fs-op lock and returns -ENOSYS when that hook is NULL, so the caller
- * can fall back to the path operation.
+ * Directory operations of the VFS facade: the inode hook under the fs-op
+ * lock, or the error Linux has for a filesystem without it.
  */
 struct vfs_dirent;
 int inode_readdir(struct inode *dir, struct vfs_dirent *entries, int max);
 int inode_create(struct inode *dir, const char *name, mode_t mode);
 int inode_mkdir(struct inode *dir, const char *name, mode_t mode);
 int inode_unlink(struct inode *dir, const char *name);
+int inode_link(struct inode *inode, struct inode *dir, const char *name);
 int inode_rmdir(struct inode *dir, const char *name);
 int inode_rename(struct inode *old_dir, const char *old_name,
 		 struct inode *new_dir, const char *new_name);

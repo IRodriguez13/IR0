@@ -9,7 +9,6 @@
 
 #include "hostshare_internal.h"
 
-
 struct hs_node *hs_node(const struct inode *inode)
 {
 	return inode->i_private;
@@ -122,6 +121,17 @@ int hs_irename(struct inode *old_dir, const char *old_name,
 	if (ret == 0)
 		ret = hs_child_rel(new_dir, new_name, new_rel, sizeof(new_rel));
 	return ret != 0 ? ret : virtio_9p_rename(old_rel, new_rel);
+}
+
+int hs_ilink(struct inode *inode, struct inode *dir, const char *name)
+{
+	struct hs_node *node = hs_node(inode);
+	char rel[VFS_PATH_MAX];
+	int ret = hs_child_rel(dir, name, rel, sizeof(rel));
+
+	if (ret == 0 && (!node || !node->rel))
+		ret = -ENOENT;
+	return ret != 0 ? ret : virtio_9p_link(node->rel, rel);
 }
 
 int hs_isymlink(struct inode *dir, const char *name, const char *target)
@@ -241,6 +251,7 @@ const struct vfs_inode_ops hs_inode_ops = {
 	.unlink = hs_iunlink,
 	.rmdir = hs_irmdir,
 	.rename = hs_irename,
+	.link = hs_ilink,
 	.symlink = hs_isymlink,
 	.readlink = hs_ireadlink,
 };

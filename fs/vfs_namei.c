@@ -346,21 +346,13 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
         if (inode && S_ISLNK(inode->i_mode) &&
             (!is_last || slash || (flags & LOOKUP_FOLLOW)))
         {
-            struct vfs_ops *ops = child->d_sb->s_op;
-
             if (++nd->links > VFS_MAXSYMLINKS)
             {
                 dput(child);
                 ret = -ELOOP;
                 goto out;
             }
-            if (inode && ops->iops && ops->iops->readlink)
-                ret = ops->iops->readlink(inode, target, VFS_PATH_MAX);
-            else
-                ret = ops->readlink
-                          ? vfs_ops_readlink(ops, nd->path, target,
-                                             VFS_PATH_MAX)
-                          : -EINVAL;
+            ret = inode_readlink(inode, target, VFS_PATH_MAX);
             if (ret >= VFS_PATH_MAX)
                 ret = -ENAMETOOLONG;
             else if (ret > 0)
@@ -615,6 +607,60 @@ int may_create(const char *path)
     return 0;
 }
 
+/*
+ * Make the name @path: a directory, a symlink to @target, a regular file or
+ * the special file @rdev, as the type of @mode says (Linux do_mknodat()).
+ * The caller did the checks.
+ */
+int vfs_make(const char *path, mode_t mode, dev_t rdev, const char *target)
+{
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
+    struct nameidata nd;
+    int ret = vfs_path_walk(path, LOOKUP_PARENT, &nd);
+
+    if (ret == 0)
+    {
+        struct inode *dir = nd.dentry->d_inode;
+
+        if (S_ISDIR(mode))
+            ret = inode_mkdir(dir, nd.last, mode & 07777);
+        else if (S_ISLNK(mode))
+            ret = inode_symlink(dir, nd.last, target);
+        else if (S_ISREG(mode))
+            ret = inode_create(dir, nd.last, mode & 07777);
+        else
+            ret = inode_mknod(dir, nd.last, mode, rdev);
+    }
+    vfs_path_release(&nd);
+    if (ret == 0)
+    {
+        vfs_dcache_invalidate(path);
+        fsnotify_create(path);
+    }
+    return ret;
+}
+
+/* Remove the name @path, of a directory if @isdir. The caller did the checks. */
+static int vfs_drop(const char *path, bool isdir)
+{
+    struct fsnotify_obj obj;
+    struct nameidata nd;
+    int ret;
+
+    fsnotify_prepare(path, &obj);
+    ret = vfs_path_walk(path, LOOKUP_PARENT, &nd);
+    if (ret == 0)
+        ret = isdir ? inode_rmdir(nd.dentry->d_inode, nd.last)
+                    : inode_unlink(nd.dentry->d_inode, nd.last);
+    vfs_path_release(&nd);
+    if (ret == 0)
+    {
+        vfs_dcache_invalidate(path);
+        fsnotify_remove(path, &obj);
+    }
+    return ret;
+}
+
 int vfs_mkdir(const char *path, int mode)
 {
     vfs_op_t op __free(vfs_op) = vfs_op_begin();
@@ -648,35 +694,8 @@ int vfs_mkdir(const char *path, int mode)
     if (ret != 0)
         return ret;
 
-    struct vfs_ops *ops = vfs_ops_for_path(path);
-    if (!ops)
-        return -ENOSYS;
-    {
-        struct nameidata nd;
-        int used = 0;
-
-        ret = vfs_path_walk(path, LOOKUP_PARENT, &nd);
-        if (ret == 0 && nd.dentry && nd.dentry->d_inode && nd.last[0])
-        {
-            ret = inode_mkdir(nd.dentry->d_inode, nd.last, (mode_t)mode);
-            used = ret != -ENOSYS;
-        }
-        vfs_path_release(&nd);
-        if (used)
-        {
-            if (ret != 0)
-                return ret;
-            vfs_dcache_invalidate(path);
-            fsnotify_create(path);
-            return vfs_init_owner(path);
-        }
-    }
-    if (!ops->mkdir)
-        return -ENOSYS;
-    ret = vfs_ops_mkdir(ops, path, (mode_t)mode);
-    if (ret != 0)
-        return ret;
-    return vfs_init_owner(path);
+    ret = vfs_make(path, S_IFDIR | (mode & 07777), 0, NULL);
+    return ret != 0 ? ret : vfs_init_owner(path);
 }
 
 /*
@@ -759,75 +778,48 @@ int vfs_unlink(const char *path)
     if (ret != 0)
         return ret;
 
-    struct vfs_ops *ops = vfs_ops_for_path(path);
-    if (!ops)
-        return -ENOSYS;
-    {
-        struct nameidata nd;
-        struct fsnotify_obj obj;
-        int used = 0;
+    return vfs_drop(path, false);
+}
 
-        fsnotify_prepare(path, &obj);
-        ret = vfs_path_walk(path, LOOKUP_PARENT, &nd);
-        if (ret == 0 && nd.dentry && nd.dentry->d_inode && nd.last[0])
-        {
-            ret = inode_unlink(nd.dentry->d_inode, nd.last);
-            used = ret != -ENOSYS;
-        }
-        vfs_path_release(&nd);
-        if (used)
-        {
-            if (ret == 0)
-            {
-                vfs_dcache_invalidate(path);
-                fsnotify_remove(path, &obj);
-            }
-            return ret;
-        }
-    }
-    if (!ops->unlink)
-        return -ENOSYS;
-    return vfs_ops_unlink(ops, path);
+/* The inode @path names, a symlink itself, with a reference. */
+static int inode_at(const char *path, struct inode **out)
+{
+    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+    int ret;
+
+    if (!rpath)
+        return -ENOMEM;
+    if (!path)
+        return -EINVAL;
+    ret = vfs_validate_path(path);
+    if (ret != 0)
+        return ret;
+    vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
+    return vfs_lookup_inode(rpath, out);
 }
 
 int vfs_link(const char *oldpath, const char *newpath)
 {
     vfs_op_t op __free(vfs_op) = vfs_op_begin();
-    char *rold __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!rold)
-        return -ENOMEM;
-    char *rnew __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!rnew)
-        return -ENOMEM;
-    int ret = vfs_validate_path(oldpath);
-    if (ret != 0) return ret;
-    ret = vfs_validate_path(newpath);
-    if (ret != 0) return ret;
-    vfs_resolve_dirs(oldpath, rold, VFS_PATH_MAX);
-    vfs_resolve_dirs(newpath, rnew, VFS_PATH_MAX);
-    oldpath = rold;
-    newpath = rnew;
+    struct inode *inode;
+    stat_t st;
+    int ret;
+
     if (!ir0_current_cred())
         return -ESRCH;
-
-    stat_t st;
-    /* ENOTDIR for a file on the way, ENOENT for a missing name. */
-    int stat_err = vfs_stat(oldpath, &st);
-    if (stat_err != 0)
-        return stat_err;
-    if (generic_permission(ir0_current_cred(), &st, ACCESS_READ) != 0)
-        return -EACCES;
-
-    if (vfs_stat(newpath, &st) == 0)
-        return -EEXIST;
-    ret = may_create(newpath);
+    ret = inode_at(oldpath, &inode);
     if (ret != 0)
         return ret;
-
-    struct vfs_ops *ops = vfs_ops_for_path(oldpath);
-    if (!ops || !ops->link)
-        return -ENOSYS;
-    return vfs_ops_link(ops, oldpath, newpath);
+    ret = inode_stat(inode, &st);
+    if (ret == 0 && generic_permission(ir0_current_cred(), &st,
+                                       ACCESS_READ) != 0)
+        ret = -EACCES;
+    if (ret == 0)
+        ret = vfs_link_inode(inode, newpath);
+    iput(inode);
+    if (ret == 0)
+        fsnotify_change(oldpath, NULL, IN_ATTRIB);
+    return ret;
 }
 
 int vfs_link_inode(struct inode *inode, const char *newpath)
@@ -835,7 +827,6 @@ int vfs_link_inode(struct inode *inode, const char *newpath)
     char *rnew __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rnew)
         return -ENOMEM;
-    const struct vfs_inode_ops *iops;
     struct nameidata nd;
     stat_t st;
     int ret;
@@ -857,20 +848,17 @@ int vfs_link_inode(struct inode *inode, const char *newpath)
     if (vfs_mount_is_readonly(rnew))
         return -EROFS;
 
-    iops = inode->i_sb->s_op->iops;
     vfs_fs_op_acquire();
     ret = vfs_path_walk(rnew, LOOKUP_PARENT, &nd);
     if (ret == 0 && nd.dentry->d_sb != inode->i_sb)
         ret = -EXDEV;
-    if (ret == 0 && !iops->link)
-        ret = -EPERM;
     if (ret == 0)
         ret = inode_stat(inode, &st);
     /* Linux: a file that lost its last name stays nameless. */
     if (ret == 0 && st.st_nlink == 0 && !(inode->i_state & I_LINKABLE))
         ret = -ENOENT;
     if (ret == 0)
-        ret = iops->link(inode, nd.dentry->d_inode, nd.last);
+        ret = inode_link(inode, nd.dentry->d_inode, nd.last);
     if (ret == 0)
     {
         inode_state_change(inode, 0, I_ORPHAN | I_LINKABLE);
@@ -878,6 +866,8 @@ int vfs_link_inode(struct inode *inode, const char *newpath)
     }
     vfs_path_release(&nd);
     vfs_fs_op_release();
+    if (ret == 0)
+        fsnotify_create(rnew);
     return ret;
 }
 
@@ -888,7 +878,6 @@ int vfs_symlink(const char *target, const char *linkpath)
     if (!rpath)
         return -ENOMEM;
     int ret;
-    struct vfs_ops *ops;
 
     if (!target || !linkpath)
         return -EINVAL;
@@ -902,34 +891,7 @@ int vfs_symlink(const char *target, const char *linkpath)
     ret = may_create(linkpath);
     if (ret != 0)
         return ret;
-    ops = vfs_ops_for_path(linkpath);
-    if (!ops)
-        return -ENOENT;
-    {
-        struct nameidata nd;
-        int used = 0;
-
-        ret = vfs_path_walk(linkpath, LOOKUP_PARENT, &nd);
-        if (ret == 0 && nd.dentry && nd.dentry->d_inode && nd.last[0])
-        {
-            ret = inode_symlink(nd.dentry->d_inode, nd.last, target);
-            used = ret != -ENOSYS;
-        }
-        vfs_path_release(&nd);
-        if (used)
-        {
-            if (ret == 0)
-            {
-                vfs_dcache_invalidate(linkpath);
-                fsnotify_create(linkpath);
-            }
-            return ret;
-        }
-    }
-    /* Linux vfs_symlink(): a filesystem without symlinks is EPERM. */
-    if (!ops->symlink)
-        return -EPERM;
-    return vfs_ops_symlink(ops, target, linkpath);
+    return vfs_make(linkpath, S_IFLNK | 0777, 0, target);
 }
 
 int vfs_mknod(const char *path, mode_t mode, dev_t rdev)
@@ -938,7 +900,6 @@ int vfs_mknod(const char *path, mode_t mode, dev_t rdev)
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rpath)
         return -ENOMEM;
-    struct vfs_ops *ops;
     stat_t st;
     int ret;
 
@@ -956,36 +917,8 @@ int vfs_mknod(const char *path, mode_t mode, dev_t rdev)
         return ret;
     if (vfs_mount_is_readonly(path))
         return -EROFS;
-    ops = vfs_ops_for_path(path);
-    if (!ops)
-        return -ENOENT;
-    {
-        struct nameidata nd;
-        int used = 0;
-
-        ret = vfs_path_walk(path, LOOKUP_PARENT, &nd);
-        if (ret == 0 && nd.dentry && nd.dentry->d_inode && nd.last[0])
-        {
-            ret = inode_mknod(nd.dentry->d_inode, nd.last, mode, rdev);
-            used = ret != -ENOSYS;
-        }
-        vfs_path_release(&nd);
-        if (used)
-        {
-            if (ret != 0)
-                return ret;
-            vfs_dcache_invalidate(path);
-            fsnotify_create(path);
-            return vfs_init_owner(path);
-        }
-    }
-    /* Linux vfs_mknod(): a filesystem without mknod is EPERM. */
-    if (!ops->mknod)
-        return -EPERM;
-    ret = vfs_ops_mknod(ops, path, mode, rdev);
-    if (ret != 0)
-        return ret;
-    return vfs_init_owner(path);
+    ret = vfs_make(path, mode, rdev, NULL);
+    return ret != 0 ? ret : vfs_init_owner(path);
 }
 
 int vfs_kern_mknod(const char *path, mode_t mode, dev_t rdev, uid_t uid,
@@ -995,24 +928,15 @@ int vfs_kern_mknod(const char *path, mode_t mode, dev_t rdev, uid_t uid,
         .ia_valid = ATTR_MODE | ATTR_UID | ATTR_GID,
         .ia_mode = mode & 07777, .ia_uid = uid, .ia_gid = gid
     };
-    struct vfs_ops *ops;
     stat_t st;
     int ret;
 
-    ret = vfs_validate_path(path);
-    if (ret != 0)
-        return ret;
     vfs_fs_op_acquire();
-    ops = vfs_ops_for_path(path);
-    if (!ops || !ops->stat)
-        ret = -ENOENT;
-    else if (vfs_ops_stat(ops, path, &st) == 0)
+    if (vfs_stat(path, &st) == 0)
         ret = ((st.st_mode & S_IFMT) == (mode & S_IFMT) &&
                (S_ISDIR(mode) || st.st_rdev == rdev)) ? 0 : -EEXIST;
-    else if (S_ISDIR(mode))
-        ret = ops->mkdir ? vfs_ops_mkdir(ops, path, mode & 07777) : -EPERM;
     else
-        ret = ops->mknod ? vfs_ops_mknod(ops, path, mode, rdev) : -EPERM;
+        ret = vfs_make(path, mode, rdev, NULL);
     if (ret == 0)
         ret = vfs_setattr(path, &ia);
     vfs_fs_op_release();
@@ -1021,36 +945,22 @@ int vfs_kern_mknod(const char *path, mode_t mode, dev_t rdev, uid_t uid,
 
 int vfs_kern_symlink(const char *target, const char *path)
 {
-    struct vfs_ops *ops;
     stat_t st;
     int ret;
 
-    ret = vfs_validate_path(path);
-    if (ret != 0)
-        return ret;
     vfs_fs_op_acquire();
-    ops = vfs_ops_for_path(path);
-    if (!ops || !ops->stat)
-        ret = -ENOENT;
-    else if (vfs_ops_stat(ops, path, &st) == 0)
-        ret = -EEXIST;
-    else
-        ret = ops->symlink ? vfs_ops_symlink(ops, target, path) : -EPERM;
+    ret = vfs_stat(path, &st) == 0
+              ? -EEXIST : vfs_make(path, S_IFLNK | 0777, 0, target);
     vfs_fs_op_release();
     return ret;
 }
 
 int vfs_kern_unlink(const char *path)
 {
-    struct vfs_ops *ops;
     int ret;
 
-    ret = vfs_validate_path(path);
-    if (ret != 0)
-        return ret;
     vfs_fs_op_acquire();
-    ops = vfs_ops_for_path(path);
-    ret = ops && ops->unlink ? vfs_ops_unlink(ops, path) : -ENOENT;
+    ret = vfs_drop(path, false);
     vfs_fs_op_release();
     return ret;
 }
@@ -1058,11 +968,7 @@ int vfs_kern_unlink(const char *path)
 int vfs_readlink(const char *path, char *buf, size_t buflen)
 {
     vfs_op_t op __free(vfs_op) = vfs_op_begin();
-    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!rpath)
-        return -ENOMEM;
     int ret;
-    struct vfs_ops *ops;
 
     if (!path || !buf || buflen == 0)
         return -EINVAL;
@@ -1078,37 +984,15 @@ int vfs_readlink(const char *path, char *buf, size_t buflen)
         vfs_path_release(&nd);
         return ret ? ret : -EINVAL;
     }
-    /* The walk to the link's directory reports ELOOP, ENOENT, ENOTDIR. */
     {
         struct nameidata nd;
-
-        ret = vfs_path_walk(path, LOOKUP_PARENT, &nd);
-        if (ret == 0)
-            ret = vfs_path_join_last(&nd, rpath, VFS_PATH_MAX);
-        vfs_path_release(&nd);
-        if (ret != 0)
-            return ret;
-    }
-    path = rpath;
-    {
-        struct nameidata nd;
-        int got;
 
         ret = vfs_path_walk(path, 0, &nd);
-        if (ret == 0 && nd.dentry && nd.dentry->d_inode)
-        {
-            got = inode_readlink(nd.dentry->d_inode, buf, buflen);
-            vfs_path_release(&nd);
-            if (got != -ENOSYS)
-                return got;
-        }
-        else
-            vfs_path_release(&nd);
+        if (ret == 0)
+            ret = inode_readlink(nd.dentry->d_inode, buf, buflen);
+        vfs_path_release(&nd);
     }
-    ops = vfs_ops_for_path(path);
-    if (!ops || !ops->readlink)
-        return -ENOSYS;
-    return vfs_ops_readlink(ops, path, buf, buflen);
+    return ret;
 }
 
 /*
@@ -1118,7 +1002,6 @@ int vfs_readlink(const char *path, char *buf, size_t buflen)
  */
 static int vfs_dir_has_entries(const char *path)
 {
-    struct vfs_ops *ops = vfs_ops_for_path(path);
     struct vfs_dirent *ents;
     struct nameidata nd;
     int n;
@@ -1128,24 +1011,44 @@ static int vfs_dir_has_entries(const char *path)
     ents = kmalloc(3 * sizeof(*ents));
     if (!ents)
         return -ENOMEM;
-    n = -ENOSYS;
-    if (vfs_path_walk(path, LOOKUP_FOLLOW, &nd) == 0 && nd.dentry &&
-        nd.dentry->d_inode)
+    n = vfs_path_walk(path, LOOKUP_FOLLOW, &nd);
+    if (n == 0)
         n = inode_readdir(nd.dentry->d_inode, ents, 3);
     vfs_path_release(&nd);
-    if (n == -ENOSYS)
-    {
-        if (!ops || !ops->readdir)
-        {
-            kfree(ents);
-            return -ENOSYS;
-        }
-        n = vfs_ops_readdir(ops, path, ents, 3);
-    }
     for (i = 0; i < n && !found; i++)
         found = strcmp(ents[i].name, ".") != 0 && strcmp(ents[i].name, "..") != 0;
     kfree(ents);
     return n < 0 ? n : found;
+}
+
+/* Move the name @oldpath to @newpath, a free one of the same mount. */
+static int vfs_move(const char *oldpath, const char *newpath)
+{
+    struct fsnotify_obj obj;
+    struct fsnotify_obj old;
+    struct nameidata old_nd;
+    struct nameidata new_nd;
+    int ret;
+
+    fsnotify_prepare(oldpath, &obj);
+    fsnotify_prepare(newpath, &old);
+    ret = vfs_path_walk(oldpath, LOOKUP_PARENT, &old_nd);
+    if (ret == 0)
+    {
+        ret = vfs_path_walk(newpath, LOOKUP_PARENT, &new_nd);
+        if (ret == 0)
+            ret = inode_rename(old_nd.dentry->d_inode, old_nd.last,
+                               new_nd.dentry->d_inode, new_nd.last);
+        vfs_path_release(&new_nd);
+    }
+    vfs_path_release(&old_nd);
+    if (ret == 0)
+    {
+        vfs_dcache_invalidate(oldpath);
+        vfs_dcache_invalidate(newpath);
+        fsnotify_move(oldpath, newpath, &obj, &old);
+    }
+    return ret;
 }
 
 /*
@@ -1242,66 +1145,15 @@ int vfs_rename(const char *oldpath, const char *newpath)
     }
 
     ops = vfs_ops_for_path(oldpath);
-    if (!ops)
-        return -ENOSYS;
-    /* link + unlink cannot move a directory; only a backend rename can. */
-    if (S_ISDIR(st_old.st_mode) && !ops->rename &&
-        !(ops->iops && ops->iops->rename))
-        return -EISDIR;
-
+    if (!ops || !ops->iops->rename)
+        return -EPERM;
     if (have_new)
     {
         ret = S_ISDIR(st_new.st_mode) ? vfs_rmdir(newpath) : vfs_unlink(newpath);
         if (ret != 0)
             return ret;
     }
-
-    {
-        struct nameidata old_nd;
-        struct nameidata new_nd;
-        int used = 0;
-
-        ret = vfs_path_walk(oldpath, LOOKUP_PARENT, &old_nd);
-        if (ret == 0)
-            ret = vfs_path_walk(newpath, LOOKUP_PARENT, &new_nd);
-        else
-            memset(&new_nd, 0, sizeof(new_nd));
-        if (ret == 0 && old_nd.dentry && old_nd.dentry->d_inode &&
-            new_nd.dentry && new_nd.dentry->d_inode &&
-            old_nd.last[0] && new_nd.last[0])
-        {
-            struct fsnotify_obj obj;
-            struct fsnotify_obj old;
-
-            fsnotify_prepare(oldpath, &obj);
-            fsnotify_prepare(newpath, &old);
-            ret = inode_rename(old_nd.dentry->d_inode, old_nd.last,
-                               new_nd.dentry->d_inode, new_nd.last);
-            used = ret != -ENOSYS;
-            if (used && ret == 0)
-            {
-                vfs_dcache_invalidate(oldpath);
-                vfs_dcache_invalidate(newpath);
-                fsnotify_move(oldpath, newpath, &obj, &old);
-            }
-        }
-        vfs_path_release(&old_nd);
-        if (new_nd.w || new_nd.dentry)
-            vfs_path_release(&new_nd);
-        if (used)
-            return ret;
-        if (ret != 0 && ret != -ENOSYS)
-            return ret;
-    }
-
-    if (ops->rename)
-        return vfs_ops_rename(ops, oldpath, newpath);
-    if (!ops->link)
-        return -ENOSYS;
-    ret = vfs_ops_link(ops, oldpath, newpath);
-    if (ret != 0)
-        return ret;
-    return vfs_unlink(oldpath);
+    return vfs_move(oldpath, newpath);
 }
 
 int vfs_rmdir(const char *path)
@@ -1335,35 +1187,7 @@ int vfs_rmdir(const char *path)
     if (ret != 0)
         return ret;
 
-    struct vfs_ops *ops = vfs_ops_for_path(norm);
-    if (!ops)
-        return -ENOSYS;
-    {
-        struct nameidata nd;
-        struct fsnotify_obj obj;
-        int used = 0;
-
-        fsnotify_prepare(norm, &obj);
-        ret = vfs_path_walk(norm, LOOKUP_PARENT, &nd);
-        if (ret == 0 && nd.dentry && nd.dentry->d_inode && nd.last[0])
-        {
-            ret = inode_rmdir(nd.dentry->d_inode, nd.last);
-            used = ret != -ENOSYS;
-        }
-        vfs_path_release(&nd);
-        if (used)
-        {
-            if (ret == 0)
-            {
-                vfs_dcache_invalidate(norm);
-                fsnotify_remove(norm, &obj);
-            }
-            return ret;
-        }
-    }
-    if (!ops->rmdir)
-        return -ENOSYS;
-    return vfs_ops_rmdir(ops, norm);
+    return vfs_drop(norm, true);
 }
 
 int vfs_readdir(const char *path, struct vfs_dirent *entries, int max)
@@ -1393,24 +1217,13 @@ int vfs_readdir(const char *path, struct vfs_dirent *entries, int max)
 
     {
         struct nameidata nd;
-        int listed;
 
         ret = vfs_path_walk(path, LOOKUP_FOLLOW, &nd);
-        if (ret == 0 && nd.dentry && nd.dentry->d_inode)
-        {
-            listed = inode_readdir(nd.dentry->d_inode, entries, max);
-            vfs_path_release(&nd);
-            if (listed != -ENOSYS)
-                return listed;
-        }
-        else
-            vfs_path_release(&nd);
+        if (ret == 0)
+            ret = inode_readdir(nd.dentry->d_inode, entries, max);
+        vfs_path_release(&nd);
     }
-
-    struct vfs_ops *ops = vfs_ops_for_path(path);
-    if (!ops || !ops->readdir)
-        return -ENOSYS;
-    return vfs_ops_readdir(ops, path, entries, max);
+    return ret;
 }
 
 /*
@@ -1531,23 +1344,6 @@ static int chmod_inode(struct inode *inode, mode_t mode)
     return inode_setattr(inode, &ia);
 }
 
-/* The inode @path names, a symlink itself, with a reference. */
-static int inode_at(const char *path, struct inode **out)
-{
-    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
-    int ret;
-
-    if (!rpath)
-        return -ENOMEM;
-    if (!path)
-        return -EINVAL;
-    ret = vfs_validate_path(path);
-    if (ret != 0)
-        return ret;
-    vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
-    return vfs_lookup_inode(rpath, out);
-}
-
 int vfs_chown(const char *path, uid_t owner, gid_t group)
 {
     vfs_op_t op __free(vfs_op) = vfs_op_begin();
@@ -1630,10 +1426,18 @@ int vfs_truncate_file(const char *path, size_t length, struct inode **cached)
         return -EFBIG;
     }
 
-    struct vfs_ops *ops = vfs_ops_for_path(path);
-    if (!ops || !ops->truncate)
-        return -ENOSYS;
-    return vfs_ops_truncate(ops, path, length, cached);
+    ret = vfs_lookup_inode(path, cached);
+    if (ret == 0)
+        ret = inode_text_busy(*cached) ? -ETXTBSY
+                                       : inode_truncate(*cached, length);
+    if (ret == 0)
+    {
+        fsnotify_change(path, *cached, IN_MODIFY);
+        return 0;
+    }
+    iput(*cached);
+    *cached = NULL;
+    return ret;
 }
 
 int vfs_truncate(const char *path, size_t length)

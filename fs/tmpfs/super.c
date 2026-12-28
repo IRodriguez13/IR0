@@ -335,4 +335,3 @@ struct vfs_fstype devpts_fs_type = {
     .view_of = "/dev/pts",
     .next  = NULL,
 };
-

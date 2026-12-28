@@ -2750,6 +2750,53 @@ int fs_rename_dir_ext2(void)
 	return CONF_PASS;
 }
 
+static int fat_holds(const char *path, const char *want, long len)
+{
+	char buf[16];
+	long fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
+	long n = S3(SYS_read, fd, buf, sizeof(buf));
+
+	S1(SYS_close, fd);
+	return n == len && rt_memeq(buf, want, (size_t)len);
+}
+
+/*
+ * rename(2) on FAT16 moves the file, it does not copy it: one that is open
+ * goes along, within a directory and to another, and so does a directory
+ * with what it holds. FAT has no hard links.
+ */
+int fs_fat_rename(void)
+{
+	struct stat st;
+	long fd;
+	int r;
+
+	r = conf_mount_scratch(fat_scratch, "fat16", "vfat");
+	if (r != 0)
+		return r;
+	OK(fd, conf_creat("t/ra", "one"));
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t/rd", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t/re", 0755), 0);
+	EXPECT_ERR(S5(SYS_linkat, AT_FDCWD, "t/ra", AT_FDCWD, "t/rl", 0), EPERM);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "t/rl", &st, 0), ENOENT);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "t/ra", AT_FDCWD, "t/rb"), 0);
+	EXPECT(S4(SYS_pwrite64, fd, "two", 3, 0), 3);
+	CHECK(fat_holds("t/rb", "two", 3));
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "t/rb", AT_FDCWD, "t/rd/rc"), 0);
+	EXPECT(S4(SYS_pwrite64, fd, "three", 5, 0), 5);
+	CHECK(fat_holds("t/rd/rc", "three", 5));
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "t/rb", &st, 0), ENOENT);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "t/rd", AT_FDCWD, "t/re/rf"), 0);
+	CHECK(fat_holds("t/re/rf/rc", "three", 5));
+	CHECK(fat_holds("t/re/rf/../rf/rc", "three", 5));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/re/rf/rc", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/re/rf", AT_REMOVEDIR), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/re", AT_REMOVEDIR), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return CONF_PASS;
+}
+
 /* FAT16 stores no FIFO, device or symlink: mknod and symlink are EPERM. */
 int fs_fat_mknod_eperm(void)
 {

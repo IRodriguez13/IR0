@@ -298,4 +298,3 @@ const struct vfs_inode_ops tmpfs_inode_ops = {
     .readlink = tmpfs_ireadlink,
     .mknod    = tmpfs_imknod,
 };
-

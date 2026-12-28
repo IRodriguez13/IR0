@@ -55,6 +55,7 @@ static struct ir0_task_cred host_cred = {
 	.cap_effective = 1ULL << CAP_SYS_RESOURCE,
 };
 static int image;
+static struct super_block sb;
 
 int bdev_read(dev_t dev, uint64_t lba, uint32_t count, void *buf)
 {
@@ -119,8 +120,14 @@ struct inode *inode_orphan(struct super_block *sb, ino_t ino)
 
 int e2_mount(const char *path)
 {
+	int ret;
+
 	image = open(path, 2);
-	return image < 0 ? -EIO : ext2_fs_type.mount("/dev/hdb", "/");
+	if (image < 0)
+		return -EIO;
+	ret = ext2_fs_type.mount("/dev/hdb", "/");
+	sb.s_op = ext2_fs_type.ops;
+	return ret != 0 ? ret : ext2_fs_type.fill_super(&sb, "/");
 }
 
 /* -EIO when the free counts make no sense. */
@@ -149,68 +156,154 @@ int e2_stat(const char *path, struct e2_stat *out)
 	return ret;
 }
 
+/* The inode of @path, as the VFS makes it. */
+static int inode_at(const char *path, struct inode *inode)
+{
+	stat_t st;
+	int ret = ext2_fs_type.ops->stat(path, &st);
+
+	memset(inode, 0, sizeof(*inode));
+	if (ret != 0)
+		return ret;
+	inode->i_sb = &sb;
+	inode->i_ino = st.st_ino;
+	inode->i_mode = st.st_mode & S_IFMT;
+	return 0;
+}
+
+/* The directory that holds @path; *@name: its last component. */
+static int parent_at(const char *path, struct inode *dir, const char **name)
+{
+	const char *slash = strrchr(path, '/');
+	char parent[4096];
+	size_t len = slash > path ? (size_t)(slash - path) : 1;
+	int ret;
+
+	if (len >= sizeof(parent))
+		return -ENAMETOOLONG;
+	memcpy(parent, path, len);
+	parent[len] = '\0';
+	*name = slash + 1;
+	ret = inode_at(parent, dir);
+	return ret == 0 && !S_ISDIR(dir->i_mode) ? -ENOTDIR : ret;
+}
+
 _Static_assert(sizeof(struct e2_dirent) == sizeof(struct vfs_dirent),
 	       "e2_dirent is vfs_dirent");
 
 int e2_readdir(const char *path, struct e2_dirent *entries, int max)
 {
-	return ext2_fs_type.ops->readdir(path, (struct vfs_dirent *)entries, max);
+	struct inode inode;
+	int ret = inode_at(path, &inode);
+
+	return ret != 0 ? ret : ext2_fs_type.ops->iops->readdir(&inode, (struct vfs_dirent *)entries, max);
 }
 
 int e2_mkdir(const char *path, unsigned int mode)
 {
-	return ext2_fs_type.ops->mkdir(path, mode);
+	const char *name;
+	struct inode dir;
+	int ret = parent_at(path, &dir, &name);
+
+	return ret != 0 ? ret : ext2_fs_type.ops->iops->mkdir(&dir, name, mode);
 }
 
 int e2_create(const char *path, unsigned int mode)
 {
-	return ext2_fs_type.ops->create(path, mode);
+	const char *name;
+	struct inode dir;
+	int ret = parent_at(path, &dir, &name);
+
+	return ret != 0 ? ret : ext2_fs_type.ops->iops->create(&dir, name, mode);
 }
 
 int e2_unlink(const char *path)
 {
-	return ext2_fs_type.ops->unlink(path);
+	const char *name;
+	struct inode dir;
+	int ret = parent_at(path, &dir, &name);
+
+	return ret != 0 ? ret : ext2_fs_type.ops->iops->unlink(&dir, name);
 }
 
 int e2_rmdir(const char *path)
 {
-	return ext2_fs_type.ops->rmdir(path);
+	const char *name;
+	struct inode dir;
+	int ret = parent_at(path, &dir, &name);
+
+	return ret != 0 ? ret : ext2_fs_type.ops->iops->rmdir(&dir, name);
 }
 
-int e2_link(const char *path, const char *name)
+int e2_link(const char *path, const char *newpath)
 {
-	return ext2_fs_type.ops->link(path, name);
+	const char *name;
+	struct inode inode;
+	struct inode dir;
+	int ret = inode_at(path, &inode);
+
+	/* vfs_link_inode() refuses a directory. */
+	if (ret == 0 && S_ISDIR(inode.i_mode))
+		ret = -EPERM;
+	if (ret == 0)
+		ret = parent_at(newpath, &dir, &name);
+	return ret != 0 ? ret : ext2_fs_type.ops->iops->link(&inode, &dir, name);
 }
 
-int e2_rename(const char *path, const char *name)
+int e2_rename(const char *path, const char *newpath)
 {
-	return ext2_fs_type.ops->rename(path, name);
+	const char *old_name;
+	const char *new_name;
+	struct inode old_dir;
+	struct inode new_dir;
+	int ret = parent_at(path, &old_dir, &old_name);
+
+	if (ret == 0)
+		ret = parent_at(newpath, &new_dir, &new_name);
+	return ret != 0 ? ret : ext2_fs_type.ops->iops->rename(&old_dir, old_name,
+							     &new_dir, new_name);
 }
 
 int e2_symlink(const char *target, const char *path)
 {
-	return ext2_fs_type.ops->symlink(target, path);
+	const char *name;
+	struct inode dir;
+	int ret = parent_at(path, &dir, &name);
+
+	return ret != 0 ? ret : ext2_fs_type.ops->iops->symlink(&dir, name, target);
 }
 
 int e2_readlink(const char *path, char *buf, size_t size)
 {
-	return ext2_fs_type.ops->readlink(path, buf, size);
+	struct inode inode;
+	int ret = inode_at(path, &inode);
+
+	return ret != 0 ? ret : ext2_fs_type.ops->iops->readlink(&inode, buf, size);
 }
 
 int e2_read(const char *path, void *buf, size_t count, size_t *done, long at)
 {
-	return ext2_fs_type.ops->read(path, buf, count, done, at);
+	struct inode inode;
+	int ret = inode_at(path, &inode);
+
+	return ret != 0 ? ret : ext2_fs_type.ops->iops->read(&inode, buf, count, done, at);
 }
 
 int e2_write(const char *path, const void *buf, size_t count, size_t *done,
 	     long at)
 {
-	return ext2_fs_type.ops->write(path, buf, count, done, at);
+	struct inode inode;
+	int ret = inode_at(path, &inode);
+
+	return ret != 0 ? ret : ext2_fs_type.ops->iops->write(&inode, buf, count, done, at);
 }
 
 int e2_truncate(const char *path, size_t length)
 {
-	return ext2_fs_type.ops->truncate(path, length);
+	struct inode inode;
+	int ret = inode_at(path, &inode);
+
+	return ret != 0 ? ret : ext2_fs_type.ops->iops->truncate(&inode, length);
 }
 
 int e2_swap_pages(const char *path)
@@ -220,8 +313,11 @@ int e2_swap_pages(const char *path)
 	uint8_t have[4096];
 	dev_t dev = 0;
 	long at = 0;
-	int ret = ext2_fs_type.ops->map_swap_extents(path, &extents, &dev);
+	struct inode inode;
+	int ret = inode_at(path, &inode);
 
+	if (ret == 0)
+		ret = ext2_fs_type.ops->iops->map_swap_extents(&inode, &extents, &dev);
 	if (ret != 0)
 		return ret;
 	for (size_t i = 0; ret == 0 && i < extents.count; i++)
@@ -235,8 +331,8 @@ int e2_swap_pages(const char *path)
 			ret = bdev_read(dev, e->phys_lba + page * 8ULL, 8, want);
 			do
 			{
-				if (ext2_fs_type.ops->read(path, (char *)have, sizeof(have),
-					      &done, at) != 0 ||
+				if (e2_read(path, have, sizeof(have), &done,
+					    at) != 0 ||
 				    done != sizeof(have))
 					ret = -EIO;
 				at += 1024;

@@ -52,38 +52,6 @@ void vfs_fs_op_release(void)
 		mutex_unlock(&vfs_fs_op_lock);
 }
 
-/*
- * The inode whose page cache must follow I/O by name on @backend, with a
- * reference, or NULL when no cache exists. fs-op lock held.
- */
-static struct inode *vfs_cached_inode(const char *path, const char *backend)
-{
-	return filemap_active() ? ilookup(vfs_sb_for_path(path), backend) : NULL;
-}
-
-int vfs_ops_stat(struct vfs_ops *ops, const char *path, stat_t *st)
-{
-	struct super_block *sb;
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!backend)
-		return -ENOMEM;
-	int ret;
-
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	vfs_fs_op_acquire();
-	ret = ops->stat(backend, st);
-	if (ret == 0 && (sb = vfs_sb_for_path(path)) != NULL)
-	{
-		st->st_dev = sb->s_dev;
-		if (st->st_ino == 0 && ops->iops == &simple_name_iops)
-			st->st_ino = name_ino(sb, backend);
-	}
-	vfs_fs_op_release();
-	return ret;
-}
-
 int vfs_ops_read(struct vfs_ops *ops, const char *path, void *buf,
 		 size_t count, size_t *done, off_t offset)
 {
@@ -99,13 +67,6 @@ int vfs_ops_read(struct vfs_ops *ops, const char *path, void *buf,
 		return ops->read(backend, buf, count, done, offset);
 	vfs_fs_op_acquire();
 	ret = ops->read(backend, buf, count, done, offset);
-	if (ret == 0 && done)
-	{
-		struct inode *inode = vfs_cached_inode(path, backend);
-
-		filemap_sync_read(inode, buf, *done, offset);
-		iput(inode);
-	}
 	vfs_fs_op_release();
 	return ret;
 }
@@ -123,122 +84,6 @@ int vfs_ops_write(struct vfs_ops *ops, const char *path, const void *buf,
 		return ret;
 	vfs_fs_op_acquire();
 	ret = ops->write(backend, buf, count, done, offset);
-	if (ret == 0 && done)
-	{
-		struct inode *inode = vfs_cached_inode(path, backend);
-
-		filemap_sync_write(inode, buf, *done, offset);
-		iput(inode);
-	}
-	vfs_fs_op_release();
-	return ret;
-}
-
-int vfs_ops_create(struct vfs_ops *ops, const char *path, mode_t mode)
-{
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!backend)
-		return -ENOMEM;
-	int ret;
-
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	vfs_fs_op_acquire();
-	ret = ops->create(backend, mode);
-	if (ret == 0)
-	{
-		vfs_dcache_invalidate(path);
-	}
-	vfs_fs_op_release();
-	if (ret == 0)
-		fsnotify_create(path);
-	return ret;
-}
-
-int vfs_ops_mkdir(struct vfs_ops *ops, const char *path, mode_t mode)
-{
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!backend)
-		return -ENOMEM;
-	int ret;
-
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	vfs_fs_op_acquire();
-	ret = ops->mkdir(backend, mode);
-	if (ret == 0)
-	{
-		vfs_dcache_invalidate(path);
-	}
-	vfs_fs_op_release();
-	if (ret == 0)
-		fsnotify_create(path);
-	return ret;
-}
-
-int vfs_ops_unlink(struct vfs_ops *ops, const char *path)
-{
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!backend)
-		return -ENOMEM;
-	struct fsnotify_obj obj;
-	int ret;
-
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	fsnotify_prepare(path, &obj);
-	vfs_fs_op_acquire();
-	ret = ops->unlink(backend);
-	if (ret == 0)
-	{
-		vfs_dcache_invalidate(path);
-	}
-	vfs_fs_op_release();
-	if (ret == 0)
-		fsnotify_remove(path, &obj);
-	return ret;
-}
-
-int vfs_ops_rmdir(struct vfs_ops *ops, const char *path)
-{
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!backend)
-		return -ENOMEM;
-	struct fsnotify_obj obj;
-	int ret;
-
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	fsnotify_prepare(path, &obj);
-	vfs_fs_op_acquire();
-	ret = ops->rmdir(backend);
-	if (ret == 0)
-	{
-		vfs_dcache_invalidate(path);
-	}
-	vfs_fs_op_release();
-	if (ret == 0)
-		fsnotify_remove(path, &obj);
-	return ret;
-}
-
-int vfs_ops_readdir(struct vfs_ops *ops, const char *path,
-		    struct vfs_dirent *entries, int max)
-{
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!backend)
-		return -ENOMEM;
-	int ret;
-
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	vfs_fs_op_acquire();
-	ret = ops->readdir(backend, entries, max);
 	vfs_fs_op_release();
 	return ret;
 }
@@ -259,135 +104,6 @@ int vfs_ops_open(struct vfs_ops *ops, const char *path, int flags)
 	return ret;
 }
 
-int vfs_ops_link(struct vfs_ops *ops, const char *oldpath,
-		 const char *newpath)
-{
-	char *old_backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!old_backend)
-		return -ENOMEM;
-	char *new_backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!new_backend)
-		return -ENOMEM;
-	int ret;
-
-	ret = vfs_backend_path(ops, oldpath, old_backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	ret = vfs_backend_path(ops, newpath, new_backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	vfs_fs_op_acquire();
-	ret = ops->link(old_backend, new_backend);
-	if (ret == 0)
-	{
-		vfs_dcache_invalidate(newpath);
-	}
-	vfs_fs_op_release();
-	if (ret == 0)
-	{
-		fsnotify_change(oldpath, NULL, IN_ATTRIB);
-		fsnotify_create(newpath);
-	}
-	return ret;
-}
-
-int vfs_ops_mknod(struct vfs_ops *ops, const char *path, mode_t mode,
-		  dev_t rdev)
-{
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!backend)
-		return -ENOMEM;
-	int ret;
-
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	vfs_fs_op_acquire();
-	ret = ops->mknod(backend, mode, rdev);
-	if (ret == 0)
-	{
-		vfs_dcache_invalidate(path);
-	}
-	vfs_fs_op_release();
-	if (ret == 0)
-		fsnotify_create(path);
-	return ret;
-}
-
-int vfs_ops_symlink(struct vfs_ops *ops, const char *target,
-		    const char *linkpath)
-{
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!backend)
-		return -ENOMEM;
-	int ret;
-
-	ret = vfs_backend_path(ops, linkpath, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	vfs_fs_op_acquire();
-	ret = ops->symlink(target, backend);
-	if (ret == 0)
-	{
-		vfs_dcache_invalidate(linkpath);
-	}
-	vfs_fs_op_release();
-	if (ret == 0)
-		fsnotify_create(linkpath);
-	return ret;
-}
-
-int vfs_ops_readlink(struct vfs_ops *ops, const char *path, char *buf,
-		     size_t buflen)
-{
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!backend)
-		return -ENOMEM;
-	int ret;
-
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	vfs_fs_op_acquire();
-	ret = ops->readlink(backend, buf, buflen);
-	vfs_fs_op_release();
-	return ret;
-}
-
-int vfs_ops_rename(struct vfs_ops *ops, const char *oldpath,
-		   const char *newpath)
-{
-	char *old_backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!old_backend)
-		return -ENOMEM;
-	char *new_backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!new_backend)
-		return -ENOMEM;
-	struct fsnotify_obj obj;
-	struct fsnotify_obj old;
-	int ret;
-
-	ret = vfs_backend_path(ops, oldpath, old_backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	ret = vfs_backend_path(ops, newpath, new_backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	fsnotify_prepare(oldpath, &obj);
-	fsnotify_prepare(newpath, &old);
-	vfs_fs_op_acquire();
-	ret = ops->rename(old_backend, new_backend);
-	if (ret == 0)
-	{
-		vfs_dcache_invalidate(oldpath);
-		vfs_dcache_invalidate(newpath);
-	}
-	vfs_fs_op_release();
-	if (ret == 0)
-		fsnotify_move(oldpath, newpath, &obj, &old);
-	return ret;
-}
-
 void vfs_pagecache_lock(void)
 {
 	vfs_fs_op_acquire();
@@ -396,29 +112,6 @@ void vfs_pagecache_lock(void)
 void vfs_pagecache_unlock(void)
 {
 	vfs_fs_op_release();
-}
-
-int vfs_ops_truncate(struct vfs_ops *ops, const char *path, size_t length,
-		     struct inode **cached)
-{
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!backend)
-		return -ENOMEM;
-	int ret;
-
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	vfs_fs_op_acquire();
-	*cached = vfs_cached_inode(path, backend);
-	ret = inode_text_busy(*cached) ? -ETXTBSY :
-					 ops->truncate(backend, length);
-	if (ret == 0)
-		filemap_sync_truncate(*cached, length);
-	vfs_fs_op_release();
-	if (ret == 0)
-		fsnotify_change(path, *cached, IN_MODIFY);
-	return ret;
 }
 
 /* ------------------------------------------------------------------ */

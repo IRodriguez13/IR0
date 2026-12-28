@@ -39,7 +39,6 @@ int minix_read_inode(uint32_t inode_num, minix_inode_t *inode)
     return -1;
   }
 
-
   uint32_t inode_table_start =
       2 + minix_fs.superblock.s_imap_blocks + minix_fs.superblock.s_zmap_blocks;
   uint32_t inode_block =
@@ -61,9 +60,7 @@ int minix_read_inode(uint32_t inode_num, minix_inode_t *inode)
 }
 
 static minix_inode_t cached_root_inode;
-static minix_inode_t cached_result_inode;
 bool root_inode_cached = false;
-static uint16_t minix_last_resolved_ino;
 
 /*
  * Path walk that copies the inode onto the caller. find_inode() used to
@@ -81,7 +78,6 @@ int minix_lookup(const char *pathname, minix_inode_t *out, uint16_t *ino_out)
   char *token;
   char *next;
 
-  minix_last_resolved_ino = 0;
 
   if (!pathname || !out || !ino_out || !minix_fs.initialized)
     return -EINVAL;
@@ -98,7 +94,6 @@ int minix_lookup(const char *pathname, minix_inode_t *out, uint16_t *ino_out)
     root_inode_cached = true;
     memcpy(out, &cached_root_inode, sizeof(*out));
     *ino_out = MINIX_ROOT_INODE;
-    minix_last_resolved_ino = MINIX_ROOT_INODE;
     return 0;
   }
 
@@ -116,7 +111,6 @@ int minix_lookup(const char *pathname, minix_inode_t *out, uint16_t *ino_out)
   {
     memcpy(out, &current_inode, sizeof(*out));
     *ino_out = current_inode_num;
-    minix_last_resolved_ino = current_inode_num;
     return 0;
   }
 
@@ -163,26 +157,7 @@ int minix_lookup(const char *pathname, minix_inode_t *out, uint16_t *ino_out)
 
   memcpy(out, &current_inode, sizeof(*out));
   *ino_out = current_inode_num;
-  minix_last_resolved_ino = current_inode_num;
   return 0;
-}
-
-minix_inode_t *minix_fs_find_inode(const char *pathname)
-{
-  if (minix_lookup(pathname, &cached_result_inode, &minix_last_resolved_ino) != 0)
-    return NULL;
-  return &cached_result_inode;
-}
-
-uint16_t minix_fs_get_inode_number(const char *pathname)
-{
-  minix_inode_t tmp;
-  uint16_t ino;
-
-  if (minix_lookup(pathname, &tmp, &ino) != 0)
-    return 0;
-  memcpy(&cached_result_inode, &tmp, sizeof(tmp));
-  return ino;
 }
 
 uint16_t minix_fs_find_dir_entry(const minix_inode_t *dir_inode,
@@ -296,74 +271,6 @@ int minix_fs_free_inode(uint16_t inode_num)
 
   if (minix_sync_inode_bitmap() != 0)
     return -EIO;
-  return 0;
-}
-
-int minix_fs_split_path(const char *pathname, char *parent_path,
-                        char *filename)
-{
-  if (!pathname || !parent_path || !filename)
-  {
-    return -EINVAL;
-  }
-
-  // Encontrar la última barra
-  // Find last slash
-  const char *last_slash = NULL;
-  const char *p = pathname;
-  while (*p)
-  {
-    if (*p == '/')
-      last_slash = p;
-    p++;
-  }
-  if (!last_slash)
-  {
-    size_t i;
-
-    /* Relative path → treat as under root. Caller buffer ≥ MINIX_NAME_LEN+1. */
-    strncpy(parent_path, "/", 2);
-    for (i = 0; i < MINIX_NAME_LEN && pathname[i]; i++)
-      filename[i] = pathname[i];
-    filename[i] = '\0';
-    if (pathname[i] != '\0')
-      return -ENAMETOOLONG;
-    return 0;
-  }
-
-  if (last_slash == pathname)
-  {
-    // Es el directorio raíz
-    strncpy(parent_path, "/", 2);
-  }
-  else
-  {
-    // Copiar la parte del directorio padre
-    size_t parent_len = last_slash - pathname;
-    strncpy(parent_path, pathname, parent_len);
-    parent_path[parent_len] = '\0';
-  }
-
-  /*
-   * Up to 14 chars + NUL (classic MINIX name field width).
-   *
-   * A longer component used to be truncated here, so creating
-   * "abcdefghijklmno" wrote an entry called "abcdefghijklmn" and the caller
-   * then failed to find the name it asked for, reporting ENOENT while
-   * leaving a differently named file on disk. Reject instead, the way the
-   * Linux minix driver does.
-   */
-  {
-    const char *base = last_slash + 1;
-    size_t i;
-
-    for (i = 0; i < MINIX_NAME_LEN && base[i]; i++)
-      filename[i] = base[i];
-    filename[i] = '\0';
-    if (base[i] != '\0')
-      return -ENAMETOOLONG;
-  }
-
   return 0;
 }
 

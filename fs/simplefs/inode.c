@@ -9,8 +9,6 @@
 
 #include "simplefs_internal.h"
 
-
-
 /* vfs_inode_ops: a file of the mount @sb by number, named or orphaned. */
 simplefs_entry_t *simplefs_entry_by_ino(struct inode *inode)
 {

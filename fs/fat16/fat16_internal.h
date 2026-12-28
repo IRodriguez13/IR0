@@ -112,6 +112,8 @@ int fat16_icreate(struct inode *dir, const char *name, mode_t mode);
 int fat16_imkdir(struct inode *dir, const char *name, mode_t mode);
 int fat16_iunlink(struct inode *dir, const char *name);
 int fat16_irmdir(struct inode *dir, const char *name);
+int fat16_irename(struct inode *old_dir, const char *old_name,
+		  struct inode *new_dir, const char *new_name);
 int fat16_ensure_size(struct fat16_vol *v, struct fat16_ent_ref *ref, size_t need);
 void fat16_fill_stat(const struct fat16_ent_ref *ref, stat_t *buf);
 int fat16_inode_ref(struct fat16_inode *fi);

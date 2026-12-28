@@ -234,20 +234,6 @@ void tmpfs_file_truncate(tmpfs_file_t *file, size_t length)
     tmpfs_times_modified(&file->times);
 }
 
-int tmpfs_truncate(const char *path, size_t length)
-{
-    tmpfs_file_t *file;
-    int err;
-
-    if (!path)
-        return -EINVAL;
-    file = tmpfs_file_at(path, &err);
-    if (!file)
-        return err;
-    tmpfs_file_truncate(file, length);
-    return 0;
-}
-
 /* vfs_inode_ops: a file by number, named or orphaned, or a directory. */
 int tmpfs_iread(struct inode *inode, void *buf, size_t count, size_t *done,
                        off_t offset)
@@ -328,4 +314,3 @@ int tmpfs_ifallocate(struct inode *inode, int mode, uint64_t offset,
     }
     return 0;
 }
-

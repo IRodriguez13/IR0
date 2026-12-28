@@ -220,30 +220,7 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
         if (ret != 0)
             return ret;
         /* open(2): the caller's mode is authoritative, 0000 included. */
-        {
-            struct nameidata nd;
-            int used = 0;
-
-            ret = vfs_path_walk(path, LOOKUP_PARENT, &nd);
-            if (ret == 0 && nd.dentry && nd.dentry->d_inode && nd.last[0])
-            {
-                ret = inode_create(nd.dentry->d_inode, nd.last, mode & 07777);
-                used = ret != -ENOSYS;
-            }
-            vfs_path_release(&nd);
-            if (used)
-            {
-                if (ret == 0)
-                {
-                    vfs_dcache_invalidate(path);
-                    fsnotify_create(path);
-                }
-            }
-            else if (!ops->create)
-                return -ENOSYS;
-            else
-                ret = vfs_ops_create(ops, path, mode & 07777);
-        }
+        ret = vfs_make(path, S_IFREG | (mode & 07777), 0, NULL);
         if (ret == 0)
             ret = vfs_init_owner(path);
         if (ret != 0)
@@ -283,14 +260,14 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
     }
 
     /* Linux may_open(): O_NOATIME needs the owner or CAP_FOWNER. */
-    if ((flags & IR0_O_NOATIME) && ops->stat &&
-        vfs_ops_stat(ops, path, &st) == 0 &&
+    if ((flags & IR0_O_NOATIME) &&
+        vfs_stat(path, &st) == 0 &&
         !inode_owner_or_capable(ir0_current_cred(), st.st_uid))
         return -EPERM;
 
     if ((flags & IR0_O_TRUNC) && ((flags & IR0_O_ACCMODE) != IR0_O_RDONLY))
     {
-        if (!ops->stat || vfs_ops_stat(ops, path, &st) != 0)
+        if (vfs_stat(path, &st) != 0)
             return -ENOENT;
         if (S_ISDIR(st.st_mode))
             return -EISDIR;

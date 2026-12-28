@@ -25,17 +25,6 @@ int fat16_disk_mount(const char *dev, const char *mount_dir);
 int fat16_disk_umount(const char *mount_dir);
 
 int fat16_disk_stat(const char *path, stat_t *buf);
-int fat16_disk_readdir(const char *path, struct vfs_dirent *entries, int max);
-int fat16_disk_read(const char *path, void *buf, size_t count,
-		    size_t *bytes_read, off_t offset);
-int fat16_disk_mkdir(const char *path, mode_t mode);
-int fat16_disk_create(const char *path, mode_t mode);
-int fat16_disk_unlink(const char *path);
-int fat16_disk_rmdir(const char *path);
-int fat16_disk_link(const char *oldpath, const char *newpath);
-int fat16_disk_write(const char *path, const void *buf, size_t count,
-		     size_t *bytes_written, off_t offset);
-int fat16_disk_truncate(const char *path, size_t length);
 
 struct super_block;
 struct vfs_inode_ops;

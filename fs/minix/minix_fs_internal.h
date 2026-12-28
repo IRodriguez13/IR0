@@ -63,15 +63,6 @@ void minix_inode_truncate_zones(minix_inode_t *inode, uint16_t inode_num,
                                 size_t old_size, size_t new_size);
 
 /* VFS backend entry points defined outside fs/minix/minix_fs.c. */
-int minix_create(const char *path, mode_t mode);
-int minix_new_inode(const char *path, mode_t mode, dev_t rdev,
-                    uint16_t *ino_out);
-int minix_fs_mknod(const char *path, mode_t mode, dev_t rdev);
-int minix_fs_symlink(const char *target, const char *linkpath);
-int minix_fs_readlink(const char *path, char *buf, size_t buflen);
-int minix_fs_rename(const char *oldpath, const char *newpath);
-int minix_truncate(const char *path, size_t length);
-int minix_fs_readdir(const char *path, struct vfs_dirent *entries, int max_entries);
 int minix_ireaddir(struct inode *dir, struct vfs_dirent *entries, int max);
 int minix_imkdir(struct inode *dir, const char *name, mode_t mode);
 int minix_iunlink(struct inode *dir, const char *name);
@@ -82,10 +73,7 @@ int minix_icreate(struct inode *dir, const char *name, mode_t mode);
 int minix_imknod(struct inode *dir, const char *name, mode_t mode, dev_t rdev);
 int minix_isymlink(struct inode *dir, const char *name, const char *target);
 int minix_ireadlink(struct inode *inode, char *buf, size_t buflen);
-int minix_fs_read_file_wrapper(const char *path, void *buf, size_t count,
-                               size_t *read_count, off_t offset);
-int minix_fs_write_file_wrapper(const char *path, const void *buf, size_t count,
-                                size_t *written_count, off_t offset);
+int minix_ilink(struct inode *inode, struct inode *dir, const char *name);
 int minix_isetattr(struct inode *inode, const struct iattr *ia);
 int minix_imap_swap_extents(struct inode *inode, struct ir0_swap_extents *out,
 			    dev_t *dev);

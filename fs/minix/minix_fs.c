@@ -464,7 +464,6 @@ static int minix_fs_init(void)
   return 0;
 }
 
-
 /* The mount of the one MINIX instance (fill_super). */
 struct super_block *minix_sb;
 
@@ -536,25 +535,13 @@ static const struct vfs_inode_ops minix_inode_ops = {
 	.symlink  = minix_isymlink,
 	.readlink = minix_ireadlink,
 	.mknod    = minix_imknod,
+	.link     = minix_ilink,
 	.setattr  = minix_isetattr,
 	.map_swap_extents = minix_imap_swap_extents,
 };
 
 static struct vfs_ops minix_fs_ops = {
 	.stat    = minix_fs_stat,
-	.mkdir   = minix_fs_mkdir,
-	.create  = minix_create,
-	.unlink  = minix_fs_rm,
-	.rmdir   = minix_fs_rmdir,
-	.readdir = minix_fs_readdir,
-	.read    = minix_fs_read_file_wrapper,
-	.write   = minix_fs_write_file_wrapper,
-	.truncate = minix_truncate,
-	.link    = minix_fs_link,
-	.rename  = minix_fs_rename,
-	.mknod   = minix_fs_mknod,
-	.symlink = minix_fs_symlink,
-	.readlink = minix_fs_readlink,
 	.iops    = &minix_inode_ops,
 };
 

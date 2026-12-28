@@ -178,4 +178,3 @@ const struct vfs_inode_ops ext2_inode_ops = {
 	.readlink = ext2_ireadlink,
 	.mknod = ext2_imknod,
 };
-

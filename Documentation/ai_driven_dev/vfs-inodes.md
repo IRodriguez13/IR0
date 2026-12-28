@@ -2,8 +2,7 @@
 
 > **Status:** stages A to D done (inodes, super_block, dentry cache,
 > namei over dentries, special files, devtmpfs and named inodes for the
-> pseudo filesystems); backend operations by (dir, name) and FAT16/9p
-> state from lookup left
+> pseudo filesystems); stage E, one contract, in progress
 > **Linux model:** `fs/inode.c` (`iget_locked`, `iput`, `evict`),
 > `fs/dcache.c`, `fs/namei.c`, `mm/filemap.c` (`address_space`)
 
@@ -80,11 +79,11 @@ the fs-op lock (Linux `link_path_walk()`):
 
 Coherence: every create, mkdir, link, symlink, unlink, rmdir and rename
 drops the cached name and the names below it (`vfs_dcache_invalidate()`
-in the `vfs_ops_*` wrappers); umount prunes the super_block's names
+in `vfs_make()`, `vfs_drop()`, `vfs_move()` and `vfs_link_inode()`); umount prunes the super_block's names
 before its busy check (the mount root holds one inode). A filesystem
 that can change behind the VFS (9p, `FS_NO_DCACHE`) keeps no dentry
-beyond the walk. The path operations resolve their directories with the
-walk and still hand the backend a path string.
+beyond the walk. The operations on names resolve the directory with the
+walk and hand the backend its inode and one name.
 
 Every mount has a root dentry: the walk enters every filesystem.
 proc, sysfs and heart number no files: they set `simple_name_iops`
@@ -184,6 +183,21 @@ globals are rows of `tests/tools/smp_entry_gate/global_state.tsv` (SMP-0).
   9p per-file state from lookup; 9p `mknod`; a second
   devtmpfs mount elsewhere is an empty tmpfs; disks stay character
   nodes.
+
+- **E (one contract, maintainer 2026-12-28):** the operations are those of
+  Linux and every filesystem fills the same tables.
+  1. *Done:* names and attributes only through `vfs_inode_ops`
+     (`setattr` with the times, xattrs, `link`, `rename`, swap map). The
+     path versions are gone from ext2, MINIX, tmpfs, simplefs, FAT16 and
+     9p, whose `vfs_ops` keeps `stat`, for the mount root.
+  2. The pseudo filesystems (proc, sysfs, cgroup, mqueue, heart) get
+     inodes with operations of their own; `simple_name_iops` and the rest
+     of `vfs_ops` go.
+  3. The tables get their Linux names and split: `file_system_type`,
+     `super_operations`, `inode_operations`, `file_operations`. The VFS
+     core names no filesystem.
+  4. Every filesystem has the same files, those it needs: `super.c`,
+     `inode.c`, `namei.c`, `dir.c`, `file.c`, `xattr.c`, `balloc.c`.
 
 Each step builds on both ISAs and keeps fs-abi, mm-abi and conformance
 green; a behaviour change carries a red/green conformance case checked on

@@ -16,15 +16,6 @@
 
 static struct vfs_ops fat16_ops = {
 	.stat = fat16_disk_stat,
-	.mkdir = fat16_disk_mkdir,
-	.create = fat16_disk_create,
-	.unlink = fat16_disk_unlink,
-	.rmdir = fat16_disk_rmdir,
-	.link = fat16_disk_link,
-	.readdir = fat16_disk_readdir,
-	.read = fat16_disk_read,
-	.write = fat16_disk_write,
-	.truncate = fat16_disk_truncate,
 	.iops = &fat16_inode_ops,
 };
 

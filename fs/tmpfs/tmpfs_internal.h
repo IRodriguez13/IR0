@@ -192,24 +192,15 @@ tmpfs_inode_t *tmpfs_find_inode(const char *path);
 void tmpfs_file_stat(const tmpfs_file_t *file, stat_t *buf);
 void tmpfs_node_stat(const tmpfs_inode_t *inode, stat_t *buf);
 int tmpfs_stat(const char *path, stat_t *buf);
-int tmpfs_mkdir(const char *path, mode_t mode);
 int tmpfs_new_file(const char *path, mode_t mode, dev_t rdev,
                           tmpfs_file_t **out);
-int tmpfs_mknod(const char *path, mode_t mode, dev_t rdev);
-int tmpfs_symlink(const char *target, const char *linkpath);
-int tmpfs_readlink(const char *path, char *buf, size_t buflen);
 tmpfs_file_t *tmpfs_file_at(const char *path, int *err);
 int tmpfs_file_read(tmpfs_file_t *file, void *buf, size_t count,
                            size_t *read_count, off_t offset);
 int tmpfs_reserve_slots(tmpfs_file_t *file, size_t need);
 int tmpfs_file_write(tmpfs_file_t *file, const void *buf, size_t count,
                             size_t *written_count, off_t offset);
-int tmpfs_link(const char *oldpath, const char *newpath);
-int tmpfs_unlink(const char *path);
-int tmpfs_rename(const char *oldpath, const char *newpath);
-int tmpfs_rmdir(const char *path);
 void tmpfs_file_truncate(tmpfs_file_t *file, size_t length);
-int tmpfs_truncate(const char *path, size_t length);
 int tmpfs_istat(struct inode *inode, stat_t *buf);
 int tmpfs_ilookup(struct inode *dir, const char *name, stat_t *buf);
 int tmpfs_iread(struct inode *inode, void *buf, size_t count, size_t *done,
@@ -234,7 +225,6 @@ int tmpfs_iremovexattr(struct inode *inode, const char *name);
 int devpts_statfs(const char *path, struct ir0_statfs *buf);
 int tmpfs_list_dir(tmpfs_inode_t *inode, struct vfs_dirent *entries,
 			  int max_entries);
-int tmpfs_readdir(const char *path, struct vfs_dirent *entries, int max_entries);
 int tmpfs_ireaddir(struct inode *dir, struct vfs_dirent *entries, int max);
 tmpfs_inode_t *tmpfs_child_named(tmpfs_inode_t *dir, const char *name);
 int tmpfs_imkdir(struct inode *dir, const char *name, mode_t mode);

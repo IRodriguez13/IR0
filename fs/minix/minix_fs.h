@@ -100,24 +100,16 @@ static inline bool minix_is_reg(const minix_inode_t *inode)
  * inicializar los builtins).
  */
 
-int minix_fs_mkdir(const char *path, mode_t mode);
-int minix_fs_touch(const char *path, mode_t mode);
-int minix_fs_rm(const char *path);
-int minix_fs_rmdir(const char *path);
 int minix_fs_stat(const char *pathname, stat_t *buf);
 /* Fill Linux-compatible statfs for the mounted MINIX volume (any @path). */
 int minix_fs_statfs(const char *path, struct ir0_statfs *buf);
-int minix_fs_link(const char *oldpath, const char *newpath);
 
 // Operaciones de inodes
 /* Returns static storage. Copy immediately; prefer a VFS-serialized caller. */
-minix_inode_t *minix_fs_find_inode(const char *pathname);
-uint16_t minix_fs_get_inode_number(const char *pathname);
 int minix_fs_write_inode(uint16_t inode_num, const minix_inode_t *inode);
 int minix_fs_free_inode(uint16_t inode_num);
 
 // Operaciones de directorios
-int minix_fs_split_path(const char *pathname, char *parent_path, char *filename);
 int minix_fs_add_dir_entry(minix_inode_t *parent_inode, const char *filename, uint16_t inode_num);
 int minix_fs_remove_dir_entry(minix_inode_t *parent_inode, const char *filename);
 uint16_t minix_fs_find_dir_entry(const minix_inode_t *dir_inode, const char *name);

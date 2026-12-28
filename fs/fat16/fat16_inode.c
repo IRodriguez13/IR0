@@ -9,8 +9,6 @@
 
 #include "fat16_internal.h"
 
-
-
 /* Bring a named inode's copy of its directory entry up to date. */
 int fat16_inode_ref(struct fat16_inode *fi)
 {
@@ -188,4 +186,5 @@ const struct vfs_inode_ops fat16_inode_ops = {
 	.unlink = fat16_iunlink,
 	.rmdir = fat16_irmdir,
 	.setattr = fat16_isetattr,
+	.rename = fat16_irename,
 };

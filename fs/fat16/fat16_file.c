@@ -9,8 +9,6 @@
 
 #include "fat16_internal.h"
 
-
-
 int fat16_read_file(struct fat16_vol *v, const struct fat16_dirent *de,
 			   void *buf, size_t count, size_t *nread, off_t offset)
 {
@@ -265,73 +263,4 @@ int fat16_disk_stat(const char *path, stat_t *buf)
 		return ret;
 	fat16_fill_stat(&ref, buf);
 	return 0;
-}
-
-int fat16_disk_read(const char *path, void *buf, size_t count, size_t *bytes_read,
-		    off_t offset)
-{
-	char rel[FAT16_MAX_PATH];
-	int at_root = 0;
-	struct fat16_vol *v;
-	struct fat16_ent_ref ref;
-	int ret;
-
-	if (!buf || !bytes_read)
-		return -EINVAL;
-	v = fat16_find_mount(path, rel, sizeof(rel), &at_root);
-	if (!v)
-		return -ENODEV;
-	if (at_root)
-		return -EISDIR;
-	ret = fat16_resolve_path(v, rel, 0, NULL, 0, &ref, NULL, NULL);
-	if (ret != 0)
-		return ret;
-	if (ref.de.attr & FAT_ATTR_DIR)
-		return -EISDIR;
-	return fat16_read_file(v, &ref.de, buf, count, bytes_read, offset);
-}
-
-int fat16_disk_write(const char *path, const void *buf, size_t count,
-		     size_t *bytes_written, off_t offset)
-{
-	char rel[FAT16_MAX_PATH];
-	int at_root = 0;
-	struct fat16_vol *v;
-	struct fat16_ent_ref ref;
-	int ret;
-
-	if (!buf || !bytes_written)
-		return -EINVAL;
-	v = fat16_find_mount(path, rel, sizeof(rel), &at_root);
-	if (!v)
-		return -ENODEV;
-	if (at_root)
-		return -EISDIR;
-	ret = fat16_resolve_path(v, rel, 0, NULL, 0, &ref, NULL, NULL);
-	if (ret != 0)
-		return ret;
-	if (ref.de.attr & FAT_ATTR_DIR)
-		return -EISDIR;
-	return fat16_write_file(v, &ref, buf, count, bytes_written, offset);
-}
-
-int fat16_disk_truncate(const char *path, size_t length)
-{
-	char rel[FAT16_MAX_PATH];
-	int at_root = 0;
-	struct fat16_vol *v;
-	struct fat16_ent_ref ref;
-	int ret;
-
-	v = fat16_find_mount(path, rel, sizeof(rel), &at_root);
-	if (!v)
-		return -ENODEV;
-	if (at_root)
-		return -EISDIR;
-	ret = fat16_resolve_path(v, rel, 0, NULL, 0, &ref, NULL, NULL);
-	if (ret != 0)
-		return ret;
-	if (ref.de.attr & FAT_ATTR_DIR)
-		return -EISDIR;
-	return fat16_ensure_size(v, &ref, length);
 }

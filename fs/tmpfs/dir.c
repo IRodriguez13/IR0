@@ -9,8 +9,6 @@
 
 #include "tmpfs_internal.h"
 
-
-
 tmpfs_data_t *tmpfs_get_instance(const char *mount_point)
 {
     for (int i = 0; i < num_tmpfs_instances; i++)
@@ -224,19 +222,6 @@ tmpfs_inode_t *tmpfs_lookup_inode(tmpfs_data_t *tmpfs, const char *rel_path)
 /* Linux shmem_default_max_blocks/_inodes: half of RAM, in pages. */
 struct vfs_ops tmpfs_fs_ops = {
     .stat    = tmpfs_stat,
-    .mkdir   = tmpfs_mkdir,
-    .create  = tmpfs_create_file,
-    .unlink  = tmpfs_unlink,
-    .link    = tmpfs_link,
-    .mknod   = tmpfs_mknod,
-    .symlink = tmpfs_symlink,
-    .readlink = tmpfs_readlink,
-    .rmdir   = tmpfs_rmdir,
-    .rename  = tmpfs_rename,
-    .readdir = tmpfs_readdir,
-    .read    = tmpfs_read_file,
-    .write   = tmpfs_write_file,
-    .truncate = tmpfs_truncate,
     .iops    = &tmpfs_inode_ops,
 };
 
@@ -250,79 +235,6 @@ tmpfs_inode_t *tmpfs_find_inode(const char *path)
     const char *rel_path = tmpfs_get_relative_path(path, tmpfs->mount_point);
     return tmpfs_lookup_inode(tmpfs, rel_path);
 }
-int tmpfs_mkdir(const char *path, mode_t mode)
-{
-    if (!path)
-        return -EINVAL;
-    
-    tmpfs_data_t *tmpfs = tmpfs_get_instance_for_path(path);
-    if (!tmpfs)
-        return -ENODEV;
-    
-    const char *rel_path = tmpfs_get_relative_path(path, tmpfs->mount_point);
-    if (!rel_path)
-        return -EINVAL;
-    
-    /* Check if already exists */
-    if (tmpfs_lookup_inode(tmpfs, rel_path))
-        return -EEXIST;
-    
-    /* Split into parent and name */
-    char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!path_copy)
-        return -ENOMEM;
-    if (tmpfs_copy_path(path_copy, VFS_PATH_MAX, rel_path) != 0)
-        return -ENAMETOOLONG;
-    
-    char *last_slash = strrchr(path_copy, '/');
-    const char *dirname = NULL;
-    const char *parent_path = NULL;
-    if (!last_slash)
-    {
-        dirname = path_copy;
-        parent_path = "/";
-    }
-    else
-    {
-        *last_slash = '\0';
-        dirname = last_slash + 1;
-        parent_path = (path_copy[0] == '\0') ? "/" : path_copy;
-    }
-    
-    if (strlen(dirname) == 0)
-        return -EINVAL;
-    if (strlen(dirname) > TMPFS_MAX_NAME_LEN)
-        return -ENAMETOOLONG;
-    
-    /* Find parent */
-    tmpfs_inode_t *parent = tmpfs_lookup_inode(tmpfs, parent_path);
-    if (!parent || !parent->is_dir)
-        return -ENOENT;
-    
-    /* Allocate new inode */
-    tmpfs_inode_t *new_inode = tmpfs_alloc_inode(tmpfs);
-    if (!new_inode)
-        return -ENOSPC;
-
-    {
-        const struct ir0_task_cred *cr = ir0_current_cred();
-        mode_t umask_value = (mode_t)(cr ? cr->umask : DEFAULT_UMASK);
-        mode_t effective_mode = mode & ~umask_value;
-
-        /* Linux vfs_mkdir(): S_IRWXUGO | S_ISVTX of the requested mode. */
-        new_inode->mode = S_IFDIR | (effective_mode & 01777);
-        new_inode->uid = cr ? cr->euid : ROOT_UID;
-        new_inode->gid = cr ? cr->egid : ROOT_GID;
-    }
-    new_inode->is_dir = true;
-    strncpy(new_inode->name, dirname, TMPFS_MAX_NAME_LEN);
-    new_inode->name[TMPFS_MAX_NAME_LEN] = '\0';
-    tmpfs_add_child(parent, new_inode);
-    tmpfs_dir_hash(new_inode);
-    
-    return 0;
-}
-
 /*
  * Make the file @path of type and permissions @mode (the umask applied),
  * device number @rdev: a regular file, symlink, FIFO, socket or device
@@ -425,48 +337,6 @@ int tmpfs_create_file(const char *path, mode_t mode)
                           NULL);
 }
 
-/* vfs_ops.mknod: a regular file, FIFO, socket or device node. */
-int tmpfs_mknod(const char *path, mode_t mode, dev_t rdev)
-{
-    return tmpfs_new_file(path, mode, rdev, NULL);
-}
-
-/* vfs_ops.symlink: the target is the file's contents (Linux shmem). */
-int tmpfs_symlink(const char *target, const char *linkpath)
-{
-    tmpfs_file_t *file = NULL;
-    size_t len = strlen(target);
-    size_t done = 0;
-    int ret;
-
-    ret = tmpfs_new_file(linkpath, S_IFLNK | 0777, 0, &file);
-    if (ret != 0 || len == 0)
-        return ret;
-    ret = tmpfs_file_write(file, target, len, &done, 0);
-    if (ret == 0 && done != len)
-        ret = -ENOSPC;
-    if (ret != 0)
-        (void)tmpfs_unlink(linkpath);
-    return ret;
-}
-
-int tmpfs_readlink(const char *path, char *buf, size_t buflen)
-{
-    tmpfs_inode_t *node = tmpfs_find_inode(path);
-    size_t done = 0;
-    int ret;
-
-    if (!node)
-        return -ENOENT;
-    if (!node->file || !S_ISLNK(node->file->mode))
-        return -EINVAL;
-    ret = tmpfs_file_read(node->file, buf, buflen - 1, &done, 0);
-    if (ret != 0)
-        return ret;
-    buf[done] = '\0';
-    return (int)node->file->size;
-}
-
 /* The regular file @path names, or NULL with *err set. */
 tmpfs_file_t *tmpfs_file_at(const char *path, int *err)
 {
@@ -477,200 +347,6 @@ tmpfs_file_t *tmpfs_file_at(const char *path, int *err)
         return NULL;
     *err = inode->is_dir ? -EISDIR : -EIO;
     return inode->file;
-}
-
-int tmpfs_link(const char *oldpath, const char *newpath)
-{
-    if (!oldpath || !newpath)
-        return -EINVAL;
-
-    tmpfs_data_t *tmpfs = tmpfs_get_instance_for_path(oldpath);
-    if (!tmpfs || tmpfs_get_instance_for_path(newpath) != tmpfs)
-        return -EXDEV;
-
-    const char *old_rel = tmpfs_get_relative_path(oldpath, tmpfs->mount_point);
-    const char *new_rel = tmpfs_get_relative_path(newpath, tmpfs->mount_point);
-    if (!old_rel || !new_rel)
-        return -EINVAL;
-
-    tmpfs_inode_t *src = tmpfs_lookup_inode(tmpfs, old_rel);
-    if (!src)
-        return -ENOENT;
-    if (src->is_dir)
-        return -EPERM;
-    if (!src->file)
-        return -EIO;
-    if (tmpfs_lookup_inode(tmpfs, new_rel))
-        return -EEXIST;
-
-    char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!path_copy)
-        return -ENOMEM;
-    if (tmpfs_copy_path(path_copy, VFS_PATH_MAX, new_rel) != 0)
-        return -ENAMETOOLONG;
-
-    char *last_slash = strrchr(path_copy, '/');
-    const char *linkname = NULL;
-    const char *parent_path = NULL;
-    if (!last_slash)
-    {
-        linkname = path_copy;
-        parent_path = "/";
-    }
-    else
-    {
-        *last_slash = '\0';
-        linkname = last_slash + 1;
-        parent_path = (path_copy[0] == '\0') ? "/" : path_copy;
-    }
-
-    if (strlen(linkname) == 0)
-        return -EINVAL;
-    if (strlen(linkname) > TMPFS_MAX_NAME_LEN)
-        return -ENAMETOOLONG;
-
-    tmpfs_inode_t *parent = tmpfs_lookup_inode(tmpfs, parent_path);
-    if (!parent || !parent->is_dir)
-        return -ENOENT;
-
-    tmpfs_inode_t *dst = tmpfs_alloc_inode(tmpfs);
-    if (!dst)
-        return -ENOSPC;
-
-    dst->is_dir = false;
-    dst->file = src->file;
-    dst->file->nlink++;
-    dst->file->times.ctime = clock_get_current_time();
-    strncpy(dst->name, linkname, TMPFS_MAX_NAME_LEN);
-    dst->name[TMPFS_MAX_NAME_LEN] = '\0';
-    tmpfs_add_child(parent, dst);
-
-    return 0;
-}
-
-int tmpfs_unlink(const char *path)
-{
-    if (!path)
-        return -EINVAL;
-    
-    tmpfs_data_t *tmpfs = tmpfs_get_instance_for_path(path);
-    if (!tmpfs)
-        return -ENODEV;
-    
-    const char *rel_path = tmpfs_get_relative_path(path, tmpfs->mount_point);
-    if (!rel_path)
-        return -EINVAL;
-    
-    tmpfs_inode_t *inode = tmpfs_lookup_inode(tmpfs, rel_path);
-    if (!inode)
-        return -ENOENT;
-    
-    if (inode->is_dir)
-        return -EISDIR;
-    
-    /* Cannot unlink root */
-    if (inode == tmpfs->root)
-        return -EINVAL;
-    
-    tmpfs_free_inode(tmpfs, inode);
-    return 0;
-}
-
-/*
- * vfs_ops.rename: move the name @oldpath, a file or a directory with
- * everything below it, to @newpath, which the VFS has made free (Linux
- * shmem_rename2()). The inode keeps its number.
- */
-int tmpfs_rename(const char *oldpath, const char *newpath)
-{
-    tmpfs_data_t *tmpfs = tmpfs_get_instance_for_path(oldpath);
-    const char *old_rel;
-    const char *new_rel;
-    char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!path_copy)
-        return -ENOMEM;
-    tmpfs_inode_t *node;
-    tmpfs_inode_t *parent;
-    tmpfs_inode_t *up;
-    char *slash;
-    const char *name;
-
-    if (!tmpfs || tmpfs_get_instance_for_path(newpath) != tmpfs)
-        return -EXDEV;
-    old_rel = tmpfs_get_relative_path(oldpath, tmpfs->mount_point);
-    new_rel = tmpfs_get_relative_path(newpath, tmpfs->mount_point);
-    if (!old_rel || !new_rel)
-        return -EINVAL;
-    node = tmpfs_lookup_inode(tmpfs, old_rel);
-    if (!node)
-        return -ENOENT;
-    if (node == tmpfs->root)
-        return -EBUSY;
-    if (tmpfs_lookup_inode(tmpfs, new_rel))
-        return -EEXIST;
-    if (tmpfs_copy_path(path_copy, VFS_PATH_MAX, new_rel) != 0)
-        return -ENAMETOOLONG;
-    slash = strrchr(path_copy, '/');
-    if (slash)
-    {
-        *slash = '\0';
-        name = slash + 1;
-        parent = tmpfs_lookup_inode(tmpfs, path_copy[0] ? path_copy : "/");
-    }
-    else
-    {
-        name = path_copy;
-        parent = tmpfs->root;
-    }
-    if (name[0] == '\0')
-        return -EINVAL;
-    if (strlen(name) > TMPFS_MAX_NAME_LEN)
-        return -ENAMETOOLONG;
-    if (!parent || !parent->is_dir)
-        return -ENOENT;
-    /* A directory never moves below itself. */
-    for (up = parent; up; up = up->parent)
-    {
-        if (up == node)
-            return -EINVAL;
-    }
-    tmpfs_del_child(node);
-    strncpy(node->name, name, TMPFS_MAX_NAME_LEN);
-    node->name[TMPFS_MAX_NAME_LEN] = '\0';
-    tmpfs_add_child(parent, node);
-    return 0;
-}
-
-int tmpfs_rmdir(const char *path)
-{
-    if (!path)
-        return -EINVAL;
-    
-    tmpfs_data_t *tmpfs = tmpfs_get_instance_for_path(path);
-    if (!tmpfs)
-        return -ENODEV;
-    
-    const char *rel_path = tmpfs_get_relative_path(path, tmpfs->mount_point);
-    if (!rel_path)
-        return -EINVAL;
-    
-    tmpfs_inode_t *inode = tmpfs_lookup_inode(tmpfs, rel_path);
-    if (!inode)
-        return -ENOENT;
-    
-    if (!inode->is_dir)
-        return -ENOTDIR;
-    
-    /* Cannot remove root */
-    if (inode == tmpfs->root)
-        return -EINVAL;
-    
-    /* Directory must be empty */
-    if (inode->children)
-        return -ENOTEMPTY;
-    
-    tmpfs_free_inode(tmpfs, inode);
-    return 0;
 }
 
 int tmpfs_list_dir(tmpfs_inode_t *inode, struct vfs_dirent *entries,
@@ -705,20 +381,6 @@ int tmpfs_list_dir(tmpfs_inode_t *inode, struct vfs_dirent *entries,
     }
 
     return count;
-}
-
-int tmpfs_readdir(const char *path, struct vfs_dirent *entries, int max_entries)
-{
-    tmpfs_inode_t *inode;
-
-    if (!path || !entries || max_entries <= 0)
-        return -EINVAL;
-    inode = tmpfs_find_inode(path);
-    if (!inode)
-        return -ENOENT;
-    if (!inode->is_dir)
-        return -ENOTDIR;
-    return tmpfs_list_dir(inode, entries, max_entries);
 }
 
 int tmpfs_ireaddir(struct inode *dir, struct vfs_dirent *entries, int max)

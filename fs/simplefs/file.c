@@ -9,8 +9,6 @@
 
 #include "simplefs_internal.h"
 
-
-
 int simplefs_stat_entry(simplefs_entry_t *e, stat_t *buf)
 {
     memset(buf, 0, sizeof(*buf));
@@ -81,30 +79,6 @@ int simplefs_read_entry(simplefs_entry_t *e, void *buf, size_t count, size_t *by
     return 0;
 }
 
-int simplefs_read(const char *path, void *buf, size_t count, size_t *bytes_read, off_t offset)
-{
-    char name[SIMPLEFS_MAX_NAME_LEN + 1];
-    int at_root = 0;
-    int rc = 0;
-    simplefs_mount_t *mnt;
-    simplefs_entry_t *e;
-
-    if (!buf)
-        return -EFAULT;
-    if (bytes_read)
-        *bytes_read = 0;
-    mnt = simplefs_context_mount(path, name, &at_root, &rc);
-    if (!mnt)
-        return rc;
-    if (at_root)
-        return -EISDIR;
-
-    e = simplefs_find_entry(mnt->store, name);
-    if (!e)
-        return -ENOENT;
-    return simplefs_read_entry(e, buf, count, bytes_read, offset);
-}
-
 int simplefs_write_entry(simplefs_entry_t *e, const void *buf, size_t count, size_t *bytes_written, off_t offset)
 {
     size_t new_size;
@@ -145,30 +119,6 @@ int simplefs_write_entry(simplefs_entry_t *e, const void *buf, size_t count, siz
     return 0;
 }
 
-int simplefs_write(const char *path, const void *buf, size_t count, size_t *bytes_written, off_t offset)
-{
-    char name[SIMPLEFS_MAX_NAME_LEN + 1];
-    int at_root = 0;
-    int rc = 0;
-    simplefs_mount_t *mnt;
-    simplefs_entry_t *e;
-
-    if (!buf)
-        return -EFAULT;
-    if (bytes_written)
-        *bytes_written = 0;
-    mnt = simplefs_context_mount(path, name, &at_root, &rc);
-    if (!mnt)
-        return rc;
-    if (at_root)
-        return -EISDIR;
-
-    e = simplefs_find_entry(mnt->store, name);
-    if (!e)
-        return -ENOENT;
-    return simplefs_write_entry(e, buf, count, bytes_written, offset);
-}
-
 int simplefs_truncate_entry(simplefs_entry_t *e, size_t length)
 {
     uint8_t *new_data = NULL;
@@ -205,24 +155,4 @@ int simplefs_truncate_entry(simplefs_entry_t *e, size_t length)
     e->data = new_data;
     e->size = length;
     return 0;
-}
-
-int simplefs_truncate(const char *path, size_t length)
-{
-    char name[SIMPLEFS_MAX_NAME_LEN + 1];
-    int at_root = 0;
-    int rc = 0;
-    simplefs_mount_t *mnt;
-    simplefs_entry_t *e;
-
-    mnt = simplefs_context_mount(path, name, &at_root, &rc);
-    if (!mnt)
-        return rc;
-    if (at_root)
-        return -EISDIR;
-
-    e = simplefs_find_entry(mnt->store, name);
-    if (!e)
-        return -ENOENT;
-    return simplefs_truncate_entry(e, length);
 }
