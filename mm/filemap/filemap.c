@@ -170,7 +170,7 @@ static int fm_read_around(struct filemap *fm, uint64_t index, int alone)
 		end = fm_pages(fm->size);
 	for (; ret == 0 && !alone && i < end; i++)
 	{
-		if (fm_read_page(fm, i, GFP_ATOMIC) != 0)
+		if (fm_read_page(fm, i, GFP_NOWAIT) != 0)
 			break;
 	}
 	return ret;

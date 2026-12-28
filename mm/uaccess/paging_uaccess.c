@@ -56,7 +56,7 @@ static int paging_unshare(address_space_root_t root, uintptr_t vaddr,
 	}
 	entry = *pte;
 	old_phys = mm_pte_phys(entry);
-	new_phys = mm_alloc_frame(GFP_ATOMIC);
+	new_phys = mm_alloc_frame(GFP_NOWAIT);
 	if (!new_phys)
 	{
 		return -1;

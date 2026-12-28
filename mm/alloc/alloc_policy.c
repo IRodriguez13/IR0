@@ -16,6 +16,8 @@
 #include <ir0/reclaim.h>
 
 #define MM_DIRECT_RECLAIM_ROUNDS 2U
+/* One frame in this many is kept for the kernel: 32 MiB of 4 GiB. */
+#define MM_RESERVE_SHARE 128U
 /* process_t memalloc_flags (Linux PF_MEMALLOC_NOIO, PF_MEMALLOC_NOFS). */
 #define MEMALLOC_NOIO 0x1U
 #define MEMALLOC_NOFS 0x2U
@@ -73,12 +75,23 @@ gfp_t current_gfp_context(gfp_t gfp)
 	return gfp;
 }
 
+/* Are only the frames kept for the kernel left? */
+static int frames_at_reserve(void)
+{
+	size_t total;
+	size_t free;
+
+	pmm_stats(&total, NULL, &free);
+	return free <= total / MM_RESERVE_SHARE;
+}
+
 uintptr_t mm_alloc_frame(gfp_t gfp)
 {
-	uintptr_t frame;
+	uintptr_t frame = 0;
 	unsigned int round;
 
-	frame = pmm_alloc_frame();
+	if ((gfp & __GFP_HIGH) || !frames_at_reserve())
+		frame = pmm_alloc_frame();
 	if (frame != 0 || !(gfp & __GFP_DIRECT_RECLAIM))
 		return frame;
 
@@ -89,6 +102,7 @@ uintptr_t mm_alloc_frame(gfp_t gfp)
 		if (mm_reclaim_run(1, gfp, &result) != 0 ||
 		    result.reclaimed_pages == 0)
 			break;
+		/* One of those it freed, however many others wait for them. */
 		frame = pmm_alloc_frame();
 		if (frame != 0)
 			return frame;

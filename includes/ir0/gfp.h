@@ -18,8 +18,13 @@
 /* Reclaim may call into a filesystem (Linux __GFP_FS). */
 #define __GFP_FS		0x4U
 
-/* Never sleeps nor reclaims: interrupts, spinlocks held, the fault path. */
-#define GFP_ATOMIC	0U
+/* It may take the frames kept for the kernel (Linux __GFP_HIGH). */
+#define __GFP_HIGH		0x8U
+
+/* Never sleeps nor reclaims: interrupts, spinlocks held, page tables. */
+#define GFP_ATOMIC	__GFP_HIGH
+/* The same for the pages of programs, which leave the kernel its frames. */
+#define GFP_NOWAIT	0U
 /* The block layer and the swap path: reclaim that starts no I/O. */
 #define GFP_NOIO	__GFP_DIRECT_RECLAIM
 /* A filesystem with its locks held: I/O, but no filesystem. */
