@@ -278,6 +278,7 @@ WRAP3(sys_tgkill, pid_t, pid_t, int)
 WRAP3(sys_rt_sigqueueinfo, pid_t, int, const siginfo_t *)
 WRAP4(sys_rt_tgsigqueueinfo, pid_t, pid_t, int, const siginfo_t *)
 WRAP2(sys_arch_prctl, int, unsigned long)
+WRAP3(sys_modify_ldt, int, void *, unsigned long)
 WRAP1(sys_set_tid_address, int *)
 WRAP3(sys_fcntl, int, int, unsigned long)
 WRAP4(sys_openat, int, const char *, int, mode_t)
@@ -394,6 +395,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_ACCESS] = wrap_sys_access;
   syscall_semantic_table[IR0_SYSCALL_ALARM] = wrap_sys_alarm;
   syscall_semantic_table[IR0_SYSCALL_ARCH_PRCTL] = wrap_sys_arch_prctl;
+  syscall_semantic_table[IR0_SYSCALL_MODIFY_LDT] = wrap_sys_modify_ldt;
   syscall_semantic_table[IR0_SYSCALL_BRK] = wrap_sys_brk;
   syscall_semantic_table[IR0_SYSCALL_CHDIR] = wrap_sys_chdir;
   syscall_semantic_table[IR0_SYSCALL_CHMOD] = wrap_sys_chmod;

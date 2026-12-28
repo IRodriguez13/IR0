@@ -15,6 +15,7 @@
 #include <ir0/task_ops.h>
 #include <ir0/fpu_backend.h>
 #include <asm/debug_trap.h>
+#include <asm/segment.h>
 #include <config.h>
 
 uint64_t task_initial_user_status(void)
@@ -82,21 +83,8 @@ void task_save_user_exception_frame(task_t *t, const void *opaque_frame)
 	t->arch.r14 = frame[-14];
 	t->arch.r15 = frame[-15];
 
-	if ((frame[3] & 3U) == 3U)
-	{
-#if defined(USER_CODE_SEL) && defined(USER_DATA_SEL)
-		IR0_TASK_SET_CODE_SEG(t, (uint16_t)USER_CODE_SEL);
-		IR0_TASK_SET_STACK_SEG(t, (uint16_t)USER_DATA_SEL);
-#else
-		IR0_TASK_SET_CODE_SEG(t, 0x1B);
-		IR0_TASK_SET_STACK_SEG(t, 0x23);
-#endif
-	}
-	else
-	{
-		IR0_TASK_SET_CODE_SEG(t, (uint16_t)frame[3]);
-		IR0_TASK_SET_STACK_SEG(t, (uint16_t)frame[6]);
-	}
+	IR0_TASK_SET_CODE_SEG(t, (uint16_t)frame[3]);
+	IR0_TASK_SET_STACK_SEG(t, (uint16_t)frame[6]);
 }
 
 void task_sync_syscall_soft_mirror(task_t *t,
@@ -163,7 +151,9 @@ void task_apply_syscall_frame(task_t *t,
 	t->arch.r9 = sf->r9;
 	t->arch.rcx = sf->rcx;
 	t->arch.r11 = sf->r11;
-	task_apply_user_segments(t);
+	/* Of ring 3 whatever it holds: a frame never captured is all zeros. */
+	t->arch.cs = sf->cs | SEGMENT_RPL_MASK;
+	t->arch.ss = sf->ss | SEGMENT_RPL_MASK;
 }
 
 void task_apply_user_segments(task_t *t)

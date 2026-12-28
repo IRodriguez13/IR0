@@ -44,6 +44,20 @@ void elf_core_set_gregs(struct sigcontext *ctx, uint64_t *tls, const void *in)
 	memcpy(ctx->regs, in, ARM64_NGREG * sizeof(uint64_t));
 }
 
+/* All of pr_reg is in the frame. */
+void elf_core_thread_gregs(const struct task *t, void *out)
+{
+	(void)t;
+	(void)out;
+}
+
+int elf_core_set_thread_gregs(struct task *t, const void *in)
+{
+	(void)t;
+	(void)in;
+	return 0;
+}
+
 size_t elf_core_fpregs(const struct sigcontext *ctx, void *out)
 {
 	const struct fpsimd_context *rec =

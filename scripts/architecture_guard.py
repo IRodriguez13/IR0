@@ -2402,6 +2402,7 @@ def check_portable_code_has_no_private_asm_headers():
         "includes/ir0/open_flags.h": "#include <asm/fcntl.h>",
         "includes/ir0/kexec.h": "#include <asm/kexec.h>",
         "includes/ir0/clone.h": "#include <asm/clone.h>",
+        "includes/ir0/mm_struct.h": "#include <asm/mmu.h>",
     }
     roots = (ROOT / "includes" / "ir0", ROOT / "kernel", ROOT / "lib",
              ROOT / "mm", ROOT / "net", ROOT / "sched", ROOT / "smp",
@@ -2794,12 +2795,13 @@ ASM_C_EXTERN_ALLOW = {
         "syscall_dispatch",
         "process_capture_syscall_frame_at_entry",
         "process_syscall_restore_exit_regs",
-        "tls_restore_current",
     },
     "arch/x86-64/asm/context/switch_x64.asm": {
         "_stext",
         "_etext",
         "switch_report_bad_ret",
+        # IRETQ to ring 3, in isr_stubs_64.asm.
+        "return_to_user_iret",
         "process_after_task_save",
         # First run of a task: schedule_tail() (smp-scheduler-design D1).
         "ret_from_fork",

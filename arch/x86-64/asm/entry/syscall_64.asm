@@ -21,7 +21,7 @@
 ;   returns with its own value (Linux pt_regs->sp), on whatever CPU.
 ;
 ; Interrupts (Linux PREEMPT_NONE): IF stays masked until the user frame is
-; saved and the kernel segments are loaded, then the syscall body runs with
+; saved, then the syscall body runs with
 ; IRQs on. They are masked again as soon as syscall_dispatch() returns, so
 ; the user register restore and sysret never take an interrupt.
 ;
@@ -31,10 +31,10 @@
 [BITS 64]
 
 global syscall_insn_entry_asm
+global syscall32_ignore_asm
 extern syscall_dispatch
 extern process_capture_syscall_frame_at_entry
 extern process_syscall_restore_exit_regs
-extern tls_restore_current
 
 ; struct ir0_cpu_local (includes/ir0/percpu.h)
 %define CPU_KERNEL_STACK  8
@@ -87,14 +87,9 @@ syscall_insn_entry_asm:
     lea rdi, [rsp + 56]
     call process_capture_syscall_frame_at_entry
 
-    ; ---- Stage 4: switch DS/ES to kernel data segments ----
-    push rax           ; preserve nr-shadow across mov ax,0x10
-    mov ax, 0x10
-    mov ds, ax
-    mov es, ax
-    pop rax
-
-    ; The entry state is saved: the syscall body takes interrupts.
+    ; ---- Stage 4: the entry state is saved, the body takes interrupts ----
+    ;
+    ; DS and ES stay the program's: 64-bit code does not use them.
     sti
 
     ; ---- Stage 5: marshal args from saved stack to System V ABI ----
@@ -143,39 +138,6 @@ syscall_insn_entry_asm:
     pop rcx               ; user RIP    (sysret loads into RIP)
     ; [rsp] = user RSP pushed in Stage 1; reloaded right before sysret.
 
-    ; ---- Stage 7: restore user DS/ES (sysret doesn't reload them) ----
-    ;
-    ; Preserve rax (syscall retval) across the scratch ax load; otherwise
-    ; mov ax,0x23 clobbers the low16 of the user-visible return value.
-    push rax
-    mov ax, 0x23
-    mov ds, ax
-    mov es, ax
-    pop rax
-
-    ; C helper clobbers SysV volatiles. Linux syscall ABI must preserve
-    ; all GPR except rax (retval), rcx, and r11; callers may keep live
-    ; values (a TLS pointer in %rdx) across the syscall. Save the full set.
-    push rax
-    push rcx
-    push r11
-    push rdx
-    push rsi
-    push rdi
-    push r8
-    push r9
-    push r10                    ; user RSP slot + 9 pushes = 80 bytes: aligned
-    call tls_restore_current
-    pop r10
-    pop r9
-    pop r8
-    pop rdi
-    pop rsi
-    pop rdx
-    pop r11
-    pop rcx
-    pop rax
-
     mov rsp, [rsp]              ; user RSP from this task's own frame
 
     ; Force IF in R11. Shared syscall stack / cli save can leave IF=0 and
@@ -184,5 +146,14 @@ syscall_insn_entry_asm:
 
     swapgs                      ; user GS base back; IF is still masked
     o64 sysret
+
+;
+; SYSCALL from 32-bit code, which AMD CPUs take to IA32_CSTAR (Linux
+; entry_SYSCALL32_ignore): no 32-bit system call yet. Nothing here touches
+; memory: RSP and GS are the program's.
+;
+syscall32_ignore_asm:
+    mov eax, -38       ; -ENOSYS
+    sysret             ; to 32-bit code: no REX.W
 
 section .note.GNU-stack noalloc noexec nowrite progbits

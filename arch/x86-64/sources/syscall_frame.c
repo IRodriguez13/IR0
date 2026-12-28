@@ -16,6 +16,8 @@
 #include <ir0/task_access.h>
 #include <ir0/task_ops.h>
 #include <ir0/errno.h>
+#include <ir0/context.h>
+#include <asm/pgtable.h>
 #include <ir0/process.h>
 #include <config.h>
 
@@ -51,6 +53,9 @@ void syscall_capture_frame_at_entry(struct process *p,
 	sf->orig_rax = sf->rax;
 	sf->rcx = sf->rip;
 	sf->r11 = sf->rflags;
+	/* Linux entry_SYSCALL_64 writes both: SYSCALL saves neither. */
+	sf->cs = USER_CODE_SEL;
+	sf->ss = USER_DATA_SEL;
 	process_sync_task_user_ip_from_syscall_frame(p);
 }
 
@@ -66,6 +71,17 @@ void syscall_restore_exit_regs(struct process *p, uint64_t *exit_frame)
 		return;
 
 	sf = &p->syscall_frame;
+	/*
+	 * A tracer may have sent the task elsewhere: SYSRET only goes to
+	 * 64-bit code on the flat stack, and to a RIP that is not canonical it
+	 * faults in ring 0 (Linux do_syscall_64()).
+	 */
+	if (sf->cs != USER_CODE_SEL || sf->ss != USER_DATA_SEL ||
+	    sf->rip >= mm_user_va_end())
+	{
+		process_apply_syscall_frame_to_task(&p->task, sf, sf->rax);
+		switch_to_user_task(&p->task);
+	}
 	exit_frame[0] = sf->r9;
 	exit_frame[1] = sf->r8;
 	exit_frame[2] = sf->r10;

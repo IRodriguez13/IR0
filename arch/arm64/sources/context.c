@@ -16,6 +16,7 @@
 #include <ir0/process.h>
 #include <ir0/task.h>
 #include <ir0/fpu_backend.h>
+#include <ir0/tls.h>
 
 #include "switch_early.h"
 
@@ -52,5 +53,6 @@ task_t *__switch_to(task_t *prev, task_t *next)
 	if (!next)
 		return NULL;
 	fpu_switch(prev, next);
+	tls_set_base(process_tls_get(task_to_process(next)));
 	return switch_context_arm64(prev, next);
 }

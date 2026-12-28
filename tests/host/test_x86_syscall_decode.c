@@ -67,6 +67,9 @@ void test_x86_syscall_decode_contract(void)
 	ASSERT(x86_test_syscall_decode_number(111) == IR0_SYSCALL_GETPGRP);
 	/* creat(2) exists on x86_64 only; libICE's lock file uses it. */
 	ASSERT(x86_test_syscall_decode_number(85) == IR0_SYSCALL_CREAT);
+	/* modify_ldt(2) exists on x86 only; Wine's WoW64 uses it. */
+	ASSERT(x86_test_syscall_decode_number(__NR_modify_ldt) ==
+	       IR0_SYSCALL_MODIFY_LDT);
 	/* pivot_root(2) is 155 on x86_64. systemd switch-root uses it. */
 	ASSERT(x86_test_syscall_decode_number(__NR_pivot_root) ==
 	       IR0_SYSCALL_PIVOT_ROOT);
@@ -82,7 +85,8 @@ void test_x86_syscall_decode_contract(void)
 		decoded++;
 	}
 	/* Keep the native ABI catalog and its regression test in lockstep.
-	 * 252 plus the twelve x86_64 xattr syscalls exported for POSIX ACLs. */
-	ASSERT(decoded == 264);
+	 * 252 plus the twelve x86_64 xattr syscalls exported for POSIX ACLs
+	 * and modify_ldt, which no other ISA has. */
+	ASSERT(decoded == 265);
 	TEST_END();
 }

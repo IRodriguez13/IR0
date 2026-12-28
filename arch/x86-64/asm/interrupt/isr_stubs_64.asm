@@ -126,8 +126,9 @@ isr_common_stub_64:
     ; base in, as Linux does on every user->kernel entry.
     test byte [rsp + 24], 3
     jz .from_kernel
+.from_user:
     swapgs
-.from_kernel:
+.entered:
     ; Save all general-purpose registers
     push rax
     push rcx
@@ -170,25 +171,50 @@ isr_common_stub_64:
     ; Drop the vector number and error code
     add rsp, 16
 
-    ; Returning to ring 3: normalize SS on iretq frame (sysret uses 0x13).
-    ; Frame at rsp: RIP, CS, RFLAGS, RSP, SS (+0, +8, +16, +24, +32).
+    ; Frame at rsp: RIP, CS, RFLAGS, RSP, SS (+0, +8, +16, +24, +32). CS and
+    ; SS go back as they came: 32-bit code returns to 32-bit code. DS, ES, FS
+    ; and GS were never touched.
     test byte [rsp + 8], 3
-    jz .kernel_iret
+    jnz return_to_user_iret
+    iretq
 
-    mov word [rsp + 32], 0x23
-    ; Preserve rax across the DS/ES scratch load: mov ax, 0x23 would clobber
-    ; the low 16 bits of the user rax just restored.
+    ; Ring 0, unless the one instruction that may fault on what a program
+    ; chose did: IRETQ to a CS or SS that a signal frame, a tracer or
+    ; modify_ldt(2) left invalid, or to a non-canonical RIP. It has loaded
+    ; nothing, and the registers are the program's, GS base included. Make
+    ; the frame the one of a fault in ring 3 on the state it was to load
+    ; (Linux fixup_bad_iret()): the program gets the signal.
+.from_kernel:
     push rax
-    mov ax, 0x23
-    mov ds, ax
-    mov es, ax
+    lea rax, [rel user_iretq]
+    cmp [rsp + 24], rax     ; RIP
     pop rax
+    jne .entered
+    push rax
+    push rcx
+    mov rcx, [rsp + 56]     ; the RSP of the fault: IRETQ's frame
+    mov rax, [rcx]
+    mov [rsp + 32], rax     ; RIP
+    mov rax, [rcx + 8]
+    mov [rsp + 40], rax     ; CS
+    mov rax, [rcx + 16]
+    mov [rsp + 48], rax     ; RFLAGS
+    mov rax, [rcx + 24]
+    mov [rsp + 56], rax     ; RSP
+    mov rax, [rcx + 32]
+    mov [rsp + 64], rax     ; SS
+    pop rcx
+    pop rax
+    jmp .from_user
 
-    swapgs                  ; user GS base back for the return to ring 3
-.kernel_iret:
-
-    ; Re-enable interrupts and return
-    sti
+;
+; The one way to ring 3 by IRETQ: jumped to with the user registers loaded,
+; interrupts masked and the frame (RIP, CS, RFLAGS, RSP, SS) at rsp.
+;
+global return_to_user_iret
+return_to_user_iret:
+    swapgs                  ; user GS base in
+user_iretq:
     iretq
 ; ===============================================================================
 ; GNU STACK SECTION - Prevents executable stack warning

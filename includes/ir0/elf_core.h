@@ -20,6 +20,7 @@
 #include <stdint.h>
 
 struct sigcontext;
+struct task;
 
 /* Room for the largest register image any ISA writes. */
 #define ELF_CORE_REGS_MAX 640
@@ -39,6 +40,14 @@ size_t elf_core_gregs(const struct sigcontext *ctx, uint64_t tls, void *out);
  * image @in. The caller sanitizes @ctx before it reaches a frame.
  */
 void elf_core_set_gregs(struct sigcontext *ctx, uint64_t *tls, const void *in);
+
+/*
+ * The registers of that image the task keeps outside its frame, over what
+ * the two above did (x86-64: DS, ES, FS, GS and their bases). @t does not
+ * run. -EIO, and nothing changes, when @in has a value Linux refuses.
+ */
+void elf_core_thread_gregs(const struct task *t, void *out);
+int elf_core_set_thread_gregs(struct task *t, const void *in);
 
 /*
  * NT_PRFPREG body (x86-64 user_i387_struct, arm64 user_fpsimd_state) for

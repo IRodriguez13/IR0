@@ -35,6 +35,7 @@ mm_struct_t *mm_create(void)
 	refcount_set(&mm->refcount, 1);
 	init_rwsem(&mm->mmap_lock);
 	mutex_init(&mm->page_table_lock);
+	mm_context_init(mm);
 	return mm;
 }
 
@@ -64,6 +65,7 @@ void mm_put(mm_struct_t *mm)
 	if (!refcount_dec_and_test(&mm->refcount))
 		return;
 
+	mm_context_destroy(mm);
 	if (mm->page_directory && mm->owns_tables)
 	{
 		process_unmap_user_pages_all(mm->page_directory, NULL);

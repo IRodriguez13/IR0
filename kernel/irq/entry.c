@@ -64,8 +64,6 @@ void irqentry_exit_to_user_mode(void *frame)
 	disable_interrupts();
 	process_apply_syscall_frame_to_task(&p->task, &p->syscall_frame,
 					    syscall_frame_return(&p->syscall_frame));
-	process_restore_user_task_segments(p);
-	tls_restore_current();
 	switch_to_user_task(&p->task);
 }
 

@@ -47,7 +47,6 @@
 #define CLONE3_NEWTIME 0x00000080ULL
 #define CLONE3_MAX_SET_TID 32
 #define ARCH_SET_FS 0x1002
-#define ARCH_GET_FS 0x1003
 
 _Static_assert(offsetof(siginfo_t, _sifields) == 16,
 	       "waitid si_pid is the siginfo union");
@@ -1504,8 +1503,6 @@ int64_t sys_prctl(int option, unsigned long arg2, unsigned long arg3,
 
 int64_t sys_arch_prctl(int code, unsigned long addr)
 {
-  uint64_t fsbase;
-
   if (!process_get_current())
     return -ESRCH;
 
@@ -1522,16 +1519,6 @@ int64_t sys_arch_prctl(int code, unsigned long addr)
       return -EPERM;
     process_tls_set(process_get_current(), (uint64_t)addr);
     set_tls((uint64_t)addr);
-    return 0;
-  }
-
-  if (code == ARCH_GET_FS)
-  {
-    if (addr == 0)
-      return -EINVAL;
-    fsbase = process_tls_get(process_get_current());
-    if (copy_to_user((void *)(uintptr_t)addr, &fsbase, sizeof(uint64_t)) != 0)
-      return -EFAULT;
     return 0;
   }
 

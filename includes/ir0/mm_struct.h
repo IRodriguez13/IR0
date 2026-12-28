@@ -27,6 +27,7 @@
 #include <ir0/rwsem.h>
 #include <ir0/refcount.h>
 #include <ir0/types.h>
+#include <asm/mmu.h>
 
 struct file;
 struct mmap_region;
@@ -81,6 +82,7 @@ typedef struct mm_struct
 	uint64_t oom_pages;
 	/* It is being killed and lost its private pages: they read as zeros. */
 	int oom_reaped;
+	struct mm_context context;	/* the ISA's own (asm/mmu.h) */
 	/* Its auxv, for core dumps. */
 	uint64_t saved_auxv[2 * MM_SAVED_AUXV_PAIRS];
 } mm_struct_t;

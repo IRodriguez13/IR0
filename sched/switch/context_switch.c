@@ -16,7 +16,6 @@
 #include <ir0/context_backend.h>
 #include <ir0/process.h>
 #include <ir0/percpu.h>
-#include <ir0/tls.h>
 #include <asm/pgtable.h>
 
 /*
@@ -43,7 +42,6 @@ static void context_prepare_next(task_t *next)
 			phys_to_virt((uintptr_t)task_mm_root(next)));
 	set_current_kernel_stack(next_proc);
 	cpu_local_set_kernel_stack(next_proc->kstack_top);
-	set_tls(process_tls_get(next_proc));
 }
 
 task_t *switch_to(task_t *prev, task_t *next)

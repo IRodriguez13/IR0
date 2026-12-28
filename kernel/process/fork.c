@@ -170,6 +170,13 @@ static int fork_child_mm_create(process_t *child, process_t *parent)
 	}
 	if (parent->mm)
 	{
+		int ret = mm_context_dup(mm, parent->mm);
+
+		if (ret < 0)
+		{
+			mm_put(mm);
+			return ret;
+		}
 		mmap_write_lock(parent->mm);
 		mm->heap_start = parent->mm->heap_start;
 		mm->heap_end = parent->mm->heap_end;
@@ -778,20 +785,7 @@ pid_t clone_thread(unsigned long flags, void *stack, int *parent_tid,
 		return -ENOMEM;
 	}
 
-	if (flags & CLONE_SETTLS)
-	{
-		int tls_ret = process_set_tls(child, tls);
-
-		if (tls_ret < 0 && tls_ret != -EOPNOTSUPP)
-		{
-			fork_rollback(child, child_pid, 0);
-			return tls_ret;
-		}
-		if (tls_ret == -EOPNOTSUPP)
-			process_tls_set(child, tls);
-	}
-	else
-		process_tls_set(child, process_tls_get(parent));
+	process_tls_set(child, process_tls_get(parent));
 
 	if (flags & CLONE_FILES)
 	{
@@ -832,6 +826,20 @@ pid_t clone_thread(unsigned long flags, void *stack, int *parent_tid,
 	{
 		task_set_sp(&child->task, (uint64_t)child_sp);
 		task_clear_frame_pointer(&child->task);
+	}
+
+	/* After the parent's registers, over which it goes. */
+	if (flags & CLONE_SETTLS)
+	{
+		int tls_ret = process_set_tls(child, tls);
+
+		if (tls_ret < 0 && tls_ret != -EOPNOTSUPP)
+		{
+			fork_rollback(child, child_pid, 0);
+			return tls_ret;
+		}
+		if (tls_ret == -EOPNOTSUPP)
+			process_tls_set(child, tls);
 	}
 
 	if (flags & CLONE_PARENT_SETTID && parent_tid)

@@ -79,6 +79,7 @@ task_t *__switch_to(task_t *prev, task_t *next)
 	if (task_mm_root(next))
 		paging_activate_address_space((uintptr_t)task_mm_root(next));
 	fpu_switch(prev, next);
+	tls_set_base(process_tls_get(task_to_process(next)));
 	prev->arch.kctx_valid = 1;
 	return host_switch(prev, next, sp);
 }

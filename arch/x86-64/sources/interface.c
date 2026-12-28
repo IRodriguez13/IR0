@@ -25,6 +25,7 @@
 #include <asm/io.h>
 #include <asm/msr.h>
 #include <asm/processor.h>
+#include <asm/segment.h>
 #include <asm/debugreg.h>
 
 // Detect MinGW-w64 cross-compilation
@@ -286,15 +287,16 @@ void syscall_init(void)
      * x86-64 kernel without IA32 emulation.
      */
     extern void syscall_insn_entry_asm(void);
+    extern void syscall32_ignore_asm(void);
 
     {
         /*
-         * STAR[47:32] = kernel CS selector (0x08, GDT index 1).
-         * STAR[63:48] = user CS GDT byte offset minus 16 (0x18 - 16 = 0x08).
-         * sysret: CS = (base+16)|3 = 0x1B, SS = (base+8)|3 = 0x13 (Linux layout).
-         * Do not store 0x18 here — that yields CS 0x2B and #GP on syscall return.
+         * SYSCALL loads CS from STAR[47:32] and SS from the slot after it.
+         * SYSRET counts from STAR[63:48]: +0 for 32-bit code, +16 for
+         * 64-bit, SS at +8 (asm/segment.h).
          */
-        uint64_t star = ((uint64_t)0x08 << 32) | ((uint64_t)0x08 << 48);
+        uint64_t star = ((uint64_t)KERNEL_CODE_SEL << 32) |
+                        ((uint64_t)USER32_CODE_SEL << 48);
         uint64_t lstar = (uint64_t)(uintptr_t)syscall_insn_entry_asm;
         /*
          * Linux idt_syscall_init(): nothing of the user's flags reaches the
@@ -319,6 +321,15 @@ void syscall_init(void)
 
         __asm__ volatile("wrmsr" : : "c"(0xC0000081U), "a"((uint32_t)star), "d"((uint32_t)(star >> 32)) : "memory");
         __asm__ volatile("wrmsr" : : "c"(0xC0000082U), "a"((uint32_t)lstar), "d"((uint32_t)(lstar >> 32)) : "memory");
+        /*
+         * The 32-bit system call instructions. AMD takes SYSCALL of 32-bit
+         * code to CSTAR, which must not stay 0: it would run in ring 0
+         * there. SYSENTER faults with a null CS.
+         */
+        wrmsr(0xC0000083U, (uint64_t)(uintptr_t)syscall32_ignore_asm);
+        wrmsr(0x174U, 0);
+        wrmsr(0x175U, 0);
+        wrmsr(0x176U, 0);
         __asm__ volatile("wrmsr" : : "c"(0xC0000084U), "a"((uint32_t)sfmask), "d"((uint32_t)(sfmask >> 32)) : "memory");
     }
 }

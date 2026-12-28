@@ -45,6 +45,12 @@ typedef struct arch_syscall_frame
 	 */
 	uint64_t rcx;
 	uint64_t r11;
+	/*
+	 * The 64-bit code of a system call, or what an interrupted task had:
+	 * maybe 32-bit code.
+	 */
+	uint16_t cs;
+	uint16_t ss;
 } arch_syscall_frame_t;
 
 static inline uint64_t syscall_frame_ip(const arch_syscall_frame_t *sf)

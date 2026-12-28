@@ -733,17 +733,23 @@ static int64_t ptrace_resume(process_t *t, long request, uint64_t data)
 static size_t ptrace_get_gregs(const process_t *t, void *out)
 {
 	struct sigcontext ctx;
+	size_t n;
 
 	signal_fill_sigcontext_from_syscall_frame(
 		&ctx, &t->syscall_frame, syscall_frame_return(&t->syscall_frame));
-	return elf_core_gregs(&ctx, process_tls_get(t), out);
+	n = elf_core_gregs(&ctx, process_tls_get(t), out);
+	elf_core_thread_gregs(&t->task, out);
+	return n;
 }
 
 static int ptrace_set_gregs(process_t *t, const void *in)
 {
 	struct sigcontext ctx;
 	uint64_t tls = process_tls_get(t);
+	int ret = elf_core_set_thread_gregs(&t->task, in);
 
+	if (ret < 0)
+		return ret;
 	signal_fill_sigcontext_from_syscall_frame(
 		&ctx, &t->syscall_frame, syscall_frame_return(&t->syscall_frame));
 	elf_core_set_gregs(&ctx, &tls, in);

@@ -17,6 +17,7 @@
 #include <ir0/tls.h>
 #include <ir0/errno.h>
 #include <ir0/fpu_backend.h>
+#include <arch/x86-64/sources/segment.h>
 
 int fork_prepare_parent_return(struct process *parent, pid_t child_pid)
 {
@@ -32,7 +33,6 @@ int fork_prepare_parent_return(struct process *parent, pid_t child_pid)
 		process_apply_syscall_frame_to_task(&parent->task,
 						    &parent->syscall_frame,
 						    (uint64_t)(uint32_t)child_pid);
-		tls_set_base(process_tls_get(parent));
 	}
 	else
 		task_set_retval(&parent->task, (uint64_t)(uint32_t)child_pid);
@@ -46,7 +46,10 @@ int fork_prepare_child_return(struct process *child, struct process *parent)
 		return 0;
 	/* Linux fpu_clone(): the child starts with the parent's registers. */
 	if (parent && parent == process_get_current())
+	{
 		fpu_copy_current(&child->task);
+		segments_fork(&child->task, &parent->task);
+	}
 
 	if (parent && parent->mode == USER_MODE)
 	{
@@ -64,6 +67,8 @@ int process_set_tls(struct process *proc, uint64_t tls)
 	if (!proc)
 		return -EINVAL;
 	process_tls_set(proc, tls);
+	/* Linux do_set_thread_area_64(): a base goes with the null selector. */
+	proc->task.arch.fs = 0;
 	if (proc == process_get_current())
 		tls_set_base(tls);
 	return 0;

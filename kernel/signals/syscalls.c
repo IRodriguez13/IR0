@@ -799,8 +799,6 @@ int64_t sys_sigreturn(void)
 					    &process_get_current()->syscall_frame,
 					    syscall_frame_return(
 						    &process_get_current()->syscall_frame));
-	process_restore_user_task_segments(process_get_current());
-	tls_restore_current();
 	switch_to_user_task(&process_get_current()->task);
 	return 0;
 }

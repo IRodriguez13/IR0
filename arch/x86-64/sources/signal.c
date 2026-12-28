@@ -19,6 +19,7 @@
 #include <ir0/fpu_backend.h>
 #include <asm/debug_trap.h>
 #include <asm/processor-flags.h>
+#include <asm/segment.h>
 #include <config.h>
 #include <stddef.h>
 #include <string.h>
@@ -26,6 +27,10 @@
 
 /* Linux uc_flags: uc_mcontext.fpregs points at XSAVE state. */
 #define UC_FP_XSTATE 0x1UL
+/* The frame has SS, which rt_sigreturn restores. */
+#define UC_SIGCONTEXT_SS 0x2UL
+/* It restores it even when 64-bit code cannot run on it. */
+#define UC_STRICT_RESTORE_SS 0x4UL
 
 uint64_t sigcontext_ip(const struct sigcontext *ctx)
 {
@@ -39,18 +44,16 @@ uint64_t sigcontext_sp(const struct sigcontext *ctx)
 
 int signal_sigcontext_validate_and_sanitize(struct sigcontext *ctx)
 {
-    if (!ctx || ctx->rip < 0x00400000ULL ||
-        ctx->rip > 0x00007FFFFFFFFFFFULL ||
-        ctx->rsp < 0x00400000ULL || ctx->rsp > 0x00007FFFFFFFFFFFULL)
-        return 0;
-
-    if (!fpu_sanitize_sigcontext(ctx))
+    if (!ctx || !fpu_sanitize_sigcontext(ctx))
         return 0;
     ctx->rflags = ir0_rflags_sanitize_user(ctx->rflags | 2ULL | RFLAGS_IF);
-#if defined(USER_CODE_SEL) && defined(USER_DATA_SEL)
-    ctx->cs = (uint64_t)USER_CODE_SEL;
-    ctx->ss = (uint64_t)USER_DATA_SEL;
-#endif
+    /*
+     * Linux restore_sigcontext(): ring 3 whatever it says, and no more. An
+     * RIP, CS or SS that is no good faults in the return to it, and that is
+     * the program's SIGSEGV (isr_stubs_64.asm).
+     */
+    ctx->cs = (ctx->cs & 0xffffU) | SEGMENT_RPL_MASK;
+    ctx->ss = (ctx->ss & 0xffffU) | SEGMENT_RPL_MASK;
     return 1;
 }
 
@@ -81,10 +84,8 @@ void signal_fill_sigcontext_from_syscall_frame(struct sigcontext *ctx,
 	ctx->r13 = sf->r13;
 	ctx->r14 = sf->r14;
 	ctx->r15 = sf->r15;
-#if defined(USER_CODE_SEL) && defined(USER_DATA_SEL)
-	ctx->cs = (uint64_t)USER_CODE_SEL;
-	ctx->ss = (uint64_t)USER_DATA_SEL;
-#endif
+	ctx->cs = sf->cs;
+	ctx->ss = sf->ss;
 	fpu_save_sigcontext(ctx);
 }
 
@@ -112,6 +113,8 @@ void signal_fill_syscall_frame_from_sigcontext(struct arch_syscall_frame *sf,
 	sf->r15 = ctx->r15;
 	sf->rcx = ctx->rcx;
 	sf->r11 = ctx->r11;
+	sf->cs = (uint16_t)ctx->cs;
+	sf->ss = (uint16_t)ctx->ss;
 }
 
 void signal_fill_sigcontext_from_irq_frame(struct sigcontext *ctx,
@@ -144,6 +147,16 @@ void signal_fill_sigcontext_from_irq_frame(struct sigcontext *ctx,
 	fpu_save_sigcontext(ctx);
 }
 
+/*
+ * A handler is 64-bit code, whatever it interrupts. SS stays when 64-bit
+ * code can run on it: old DOSEMU reads there what the program had (Linux
+ * setup_rt_frame()).
+ */
+static uint16_t handler_ss(uint16_t ss)
+{
+	return ss == USER_DATA_SEL || user_ss_valid(ss) ? ss : USER_DATA_SEL;
+}
+
 uint64_t irq_frame_sp(const uint64_t *frame)
 {
 	return frame ? frame[5] : 0;
@@ -163,6 +176,8 @@ void signal_redirect_irq_frame(uint64_t *frame, void *handler, int sig,
 	/* Linux setup_rt_frame(): the handler starts with DF clear. */
 	frame[4] &= ~(uint64_t)X86_EFLAGS_DF;
 	frame[2] = (uint64_t)(uintptr_t)handler;
+	frame[3] = USER_CODE_SEL;
+	frame[6] = handler_ss((uint16_t)frame[6]);
 	frame[5] = new_sp;
 	frame[-7] = (uint64_t)(uint32_t)sig;
 	if (sa_siginfo)
@@ -183,8 +198,11 @@ void signal_set_return(struct arch_syscall_frame *sf, uint64_t restorer)
 	(void)restorer;
 	fpu_signal_enter();
 	/* Linux setup_rt_frame(): the handler starts with DF clear. */
-	if (sf)
-		sf->rflags &= ~(uint64_t)X86_EFLAGS_DF;
+	if (!sf)
+		return;
+	sf->rflags &= ~(uint64_t)X86_EFLAGS_DF;
+	sf->cs = USER_CODE_SEL;
+	sf->ss = handler_ss(sf->ss);
 }
 
 /* Linux x86-64 ucontext_t. gregs follow the sigcontext register order. */
@@ -263,6 +281,9 @@ void ucontext_export(const struct sigcontext *ctx, uint64_t user_va,
 	uc->fpregs = ucontext_fpregs_va(user_va);
 	if (fpu_xstate_features(0))
 		uc->uc_flags |= UC_FP_XSTATE;
+	uc->uc_flags |= UC_SIGCONTEXT_SS;
+	if (ctx->cs == USER_CODE_SEL)
+		uc->uc_flags |= UC_STRICT_RESTORE_SS;
 	uc->sigmask[0] = mask;
 }
 
@@ -291,6 +312,12 @@ void ucontext_import(const void *image, uint64_t user_va,
 	ctx->rsp = uc->gregs[15];
 	ctx->rip = uc->gregs[16];
 	ctx->rflags = uc->gregs[17];
+	/* cs, gs, fs, ss: 16 bits each. Linux restores neither gs nor fs. */
+	ctx->cs = (uc->gregs[18] & 0xffffU) | SEGMENT_RPL_MASK;
+	ctx->ss = (uc->gregs[18] >> 48) | SEGMENT_RPL_MASK;
+	if (!(uc->uc_flags & UC_STRICT_RESTORE_SS) &&
+	    ctx->cs == USER_CODE_SEL)
+		ctx->ss = handler_ss((uint16_t)ctx->ss);
 	if (uc->fpregs == ucontext_fpregs_va(user_va))
 		ucontext_fp_import(&ctx->fpstate);
 	*mask = uc->sigmask[0];

@@ -8,6 +8,7 @@ extern ret_from_fork
 extern _stext
 extern _etext
 extern switch_report_bad_ret
+extern return_to_user_iret
 
 ; Single source: arch/x86-64/include/asm/asm_offsets.h ↔ asm_offsets.inc
 %include "arch/x86-64/include/asm/asm_offsets.inc"
@@ -29,7 +30,7 @@ section .text
 ;   0x00 rax, 0x08 rbx, 0x10 rcx, 0x18 rdx, 0x20 rsi, 0x28 rdi,
 ;   0x30 r8,  0x38 r9,  0x40 r10, 0x48 r11, 0x50 r12, 0x58 r13,
 ;   0x60 r14, 0x68 r15, 0x70 rsp, 0x78 rbp, 0x80 rip, 0x88 rflags,
-;   0x90 cs,  0x92 ds,  0x94 es,  0x96 fs,  0x98 gs,  0x9A ss,
+;   0x90 cs,  0x9A ss,
 ;   0xB0 cr3
 ;
 switch_context_x64:
@@ -91,14 +92,6 @@ switch_context_x64:
 
     mov ax, cs
     mov [rdi + 0x90], ax
-    mov ax, ds
-    mov [rdi + 0x92], ax
-    mov ax, es
-    mov [rdi + 0x94], ax
-    mov ax, fs
-    mov [rdi + 0x96], ax
-    mov ax, gs
-    mov [rdi + 0x98], ax
     mov ax, ss
     mov [rdi + TASK_ARCH_SS_OFFSET], ax
 
@@ -117,8 +110,8 @@ switch_context_x64:
     ; CR3 vs stack ordering (x86-64):
     ; Loading next CR3 while RSP still points at prev's kstack requires every
     ; process mm to map every kstack (shared kernel-half PDPT). When that link
-    ; is missing, the next push #PF → #DF (seen in kernel_ret FSBASE scratch
-    ; pushes after a user task blocked). For ring-0 resume, switch to next's kstack first while
+    ; is missing, the next push #PF → #DF (seen
+    ; after a user task blocked). For ring-0 resume, switch to next's kstack first while
     ; prev CR3 still maps it, then load next CR3.
     ;
     movzx eax, word [r11 + 0x90]
@@ -160,24 +153,6 @@ switch_context_x64:
     mov r13, [r11 + 0x58]
     mov r14, [r11 + 0x60]
     mov r15, [r11 + 0x68]
-
-    push rax
-    push rcx
-    push rdx
-    mov rax, [r11 + PROC_FS_BASE_OFFSET]
-    mov rdx, rax
-    shr rdx, 32
-    mov ecx, 0xC0000100
-    wrmsr
-    ; The user GS base waits in IA32_KERNEL_GS_BASE until SWAPGS.
-    mov rax, [r11 + TASK_ARCH_USER_GS_BASE_OFFSET]
-    mov rdx, rax
-    shr rdx, 32
-    mov ecx, 0xC0000102
-    wrmsr
-    pop rdx
-    pop rcx
-    pop rax
 
     mov r10, [r11 + TASK_ARCH_RIP_OFFSET]
     lea r8, [rel _stext]
@@ -228,24 +203,8 @@ switch_to_user_task_asm:
     mov rax, [r11 + TASK_ARCH_CR3_OFFSET]
     mov cr3, rax
 
-    mov ax, 0x23
-    mov ds, ax
-    mov es, ax
-
-    ; Restore IA32_FS_BASE from process_t->fs_base. task is at offset 0 of
-    ; process_t, so r11 doubles as process_t*. Guarded by _Static_assert in
-    ; includes/ir0/process.h.
-    mov rax, [r11 + PROC_FS_BASE_OFFSET]
-    mov rdx, rax
-    shr rdx, 32
-    mov ecx, 0xC0000100
-    wrmsr
-    ; The user GS base waits in IA32_KERNEL_GS_BASE until the SWAPGS below.
-    mov rax, [r11 + TASK_ARCH_USER_GS_BASE_OFFSET]
-    mov rdx, rax
-    shr rdx, 32
-    mov ecx, 0xC0000102
-    wrmsr
+    ; DS, ES, FS, GS and the user bases are in place since the switch to
+    ; this task (sources/segment.c).
 
     ; iretq frame: SS, RSP, RFLAGS, CS, RIP. Force IF (0x200) + bit 1 and
     ; clear TF: saved rflags may be IF=0 under cli.
@@ -277,13 +236,8 @@ switch_to_user_task_asm:
     mov rbp, [r11 + 0x78]
     mov r11, [r11 + 0x48]
 
-    ; To ring 3 (CS at +8): user GS base in. Only RFLAGS changes here, and
-    ; iretq reloads it from the frame.
-    test byte [rsp + 8], 3
-    jz .aus_iret
-    swapgs
-.aus_iret:
-    iretq
+    ; switch_to_user_task() checked that CS is of ring 3.
+    jmp return_to_user_iret
 
 .aus_ret:
     ret

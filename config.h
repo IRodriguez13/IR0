@@ -244,8 +244,9 @@
 
 #define KERNEL_CODE_SEL     0x08
 #define KERNEL_DATA_SEL     0x10
-#define USER_CODE_SEL       0x1B
-#define USER_DATA_SEL       0x23
+/* Linux __USER_CS and __USER_DS (asm/segment.h). */
+#define USER_CODE_SEL       0x33
+#define USER_DATA_SEL       0x2B
 
 #define RFLAGS_IF           0x202
 /* PROCESS LIMITS */

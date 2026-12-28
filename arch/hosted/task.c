@@ -11,11 +11,16 @@
 
 #include "hosted.h"
 
+#include <arch/x86-64/sources/segment.h>
 #include <asm/memory.h>
+#include <asm/prctl.h>
+#include <asm/segment.h>
 #include <config.h>
 #include <ir0/context.h>
 #include <ir0/context_backend.h>
 #include <ir0/entry.h>
+#include <ir0/copy_user.h>
+#include <ir0/elf_core.h>
 #include <ir0/errno.h>
 #include <ir0/fpu_backend.h>
 #include <ir0/kasan.h>
@@ -210,15 +215,46 @@ void tls_set_base(uint64_t base)
 /* The host keeps the guest's GS base: IR0 Hosted does not set it. */
 int64_t tls_arch_prctl(struct task *t, int code, unsigned long addr)
 {
-	(void)t;
-	(void)code;
-	(void)addr;
-	return -EINVAL;
+	uint64_t base = process_tls_get(task_to_process(t));
+
+	if (code != ARCH_GET_FS)
+		return -EINVAL;
+	return copy_to_user((void *)(uintptr_t)addr, &base, sizeof(base)) ?
+		       -EFAULT :
+		       0;
 }
 
 void tls_flush_thread(struct task *t)
 {
 	(void)t;
+}
+
+/*
+ * The segment registers are the host's, that has its own descriptors in
+ * them: a program here has the flat 64-bit ones and no other.
+ */
+int user_ss_valid(uint16_t sel)
+{
+	return sel == USER_DATA_SEL;
+}
+
+void segments_fork(struct task *child, struct task *parent)
+{
+	(void)child;
+	(void)parent;
+}
+
+void elf_core_thread_gregs(const struct task *t, void *out)
+{
+	(void)t;
+	(void)out;
+}
+
+int elf_core_set_thread_gregs(struct task *t, const void *in)
+{
+	(void)t;
+	(void)in;
+	return 0;
 }
 
 /* A started task may resume on any CPU its affinity allows. */
