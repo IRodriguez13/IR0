@@ -117,7 +117,8 @@ static int ext2_may_take_block(const struct ext2_vol *v)
 		(resgid != ROOT_GID && cred_in_group(cred, resgid)));
 }
 
-int ext2_alloc_block(struct ext2_vol *v, uint32_t goal, uint32_t *block)
+/* alloc_lock held. */
+static int ext2_take_block(struct ext2_vol *v, uint32_t goal, uint32_t *block)
 {
 	uint32_t first = v->super.s_first_data_block;
 	uint32_t per_group = v->super.s_blocks_per_group;
@@ -156,6 +157,16 @@ int ext2_alloc_block(struct ext2_vol *v, uint32_t goal, uint32_t *block)
 	return -ENOSPC;
 }
 
+int ext2_alloc_block(struct ext2_vol *v, uint32_t goal, uint32_t *block)
+{
+	int ret;
+
+	mutex_lock(&v->alloc_lock);
+	ret = ext2_take_block(v, goal, block);
+	mutex_unlock(&v->alloc_lock);
+	return ret;
+}
+
 void ext2_free_blocks(struct ext2_vol *v, uint32_t block, uint32_t count)
 {
 	uint32_t first = v->super.s_first_data_block;
@@ -163,6 +174,7 @@ void ext2_free_blocks(struct ext2_vol *v, uint32_t block, uint32_t count)
 	if (block < first || block >= v->super.s_blocks_count ||
 	    count > v->super.s_blocks_count - block)
 		return;
+	mutex_lock(&v->alloc_lock);
 	while (count > 0)
 	{
 		uint32_t group = (block - first) / v->super.s_blocks_per_group;
@@ -180,6 +192,7 @@ void ext2_free_blocks(struct ext2_vol *v, uint32_t block, uint32_t count)
 		block += run;
 		count -= run;
 	}
+	mutex_unlock(&v->alloc_lock);
 }
 
 /*
@@ -211,8 +224,9 @@ static uint32_t ext2_inode_group(const struct ext2_vol *v, uint32_t parent,
 	return best;
 }
 
-int ext2_alloc_inode(struct ext2_vol *v, uint32_t parent, int directory,
-		     uint32_t *ino)
+/* alloc_lock held. */
+static int ext2_take_inode(struct ext2_vol *v, uint32_t parent, int directory,
+			   uint32_t *ino)
 {
 	uint32_t group = ext2_inode_group(v, parent, directory);
 	uint32_t i;
@@ -242,17 +256,31 @@ int ext2_alloc_inode(struct ext2_vol *v, uint32_t parent, int directory,
 	return -ENOSPC;
 }
 
+int ext2_alloc_inode(struct ext2_vol *v, uint32_t parent, int directory,
+		     uint32_t *ino)
+{
+	int ret;
+
+	mutex_lock(&v->alloc_lock);
+	ret = ext2_take_inode(v, parent, directory, ino);
+	mutex_unlock(&v->alloc_lock);
+	return ret;
+}
+
 void ext2_free_inode(struct ext2_vol *v, uint32_t ino, int directory)
 {
 	uint32_t group = (ino - 1) / v->super.s_inodes_per_group;
 	uint32_t bit = (ino - 1) % v->super.s_inodes_per_group;
 	struct ext2_group *g = &v->group[group];
 
-	if (ext2_bitmap_clear(v, g->bg_inode_bitmap, bit, 1) == 0)
-		return;
-	g->bg_free_inodes_count++;
-	v->super.s_free_inodes_count++;
-	if (directory && g->bg_used_dirs_count != 0)
-		g->bg_used_dirs_count--;
-	(void)ext2_write_super(v, group);
+	mutex_lock(&v->alloc_lock);
+	if (ext2_bitmap_clear(v, g->bg_inode_bitmap, bit, 1) != 0)
+	{
+		g->bg_free_inodes_count++;
+		v->super.s_free_inodes_count++;
+		if (directory && g->bg_used_dirs_count != 0)
+			g->bg_used_dirs_count--;
+		(void)ext2_write_super(v, group);
+	}
+	mutex_unlock(&v->alloc_lock);
 }

@@ -35,20 +35,26 @@ void ext2_set_owner(struct ext2_inode *inode, uid_t uid, gid_t gid)
 	inode->i_gid_high = (uint16_t)(gid >> 16);
 }
 
+/* @delta more names of @ino, or none: its change time moves too. */
 static int ext2_change_links(struct ext2_vol *v, uint32_t ino, int delta)
 {
 	struct ext2_inode inode;
-	int ret = ext2_read_inode(v, ino, &inode);
+	int ret;
 
-	if (ret != 0)
-		return ret;
-	if (delta > 0 && inode.i_links_count >= EXT2_LINK_MAX)
-		return -EMLINK;
-	if (delta < 0 && inode.i_links_count == 0)
-		return -EIO;
-	inode.i_links_count = (uint16_t)(inode.i_links_count + delta);
-	inode.i_ctime = ext2_now();
-	return ext2_write_inode(v, ino, &inode);
+	mutex_lock(&v->inode_lock);
+	ret = ext2_read_inode(v, ino, &inode);
+	if (ret == 0 && delta > 0 && inode.i_links_count >= EXT2_LINK_MAX)
+		ret = -EMLINK;
+	if (ret == 0 && delta < 0 && inode.i_links_count == 0)
+		ret = -EIO;
+	if (ret == 0)
+	{
+		inode.i_links_count = (uint16_t)(inode.i_links_count + delta);
+		inode.i_ctime = ext2_now();
+		ret = ext2_write_inode(v, ino, &inode);
+	}
+	mutex_unlock(&v->inode_lock);
+	return ret;
 }
 
 /*
@@ -162,19 +168,18 @@ int ext2_readlink_ino(struct ext2_vol *v, uint32_t ino, char *buf,
 }
 
 /* The file @ino, no directory, has one name less; the last one frees it. */
-static int ext2_lost_name(struct ext2_vol *v, uint32_t ino,
-			  struct ext2_inode *inode)
+static int ext2_lost_name(struct ext2_vol *v, uint32_t ino)
 {
-	if (inode->i_links_count > 0)
-		inode->i_links_count--;
-	inode->i_ctime = ext2_now();
+	struct ext2_inode inode;
+	int ret = ext2_change_links(v, ino, -1);
+
+	/* One that had no link left goes all the same. */
+	if (ret == 0 || ret == -EIO)
+		ret = ext2_read_inode(v, ino, &inode);
 	/* A file still open stays until ext2_ievict() (Linux evict()). */
-	if (inode->i_links_count == 0 && !inode_orphan(v->sb, ino))
-	{
-		ext2_delete_inode(v, ino, inode);
-		return 0;
-	}
-	return ext2_write_inode(v, ino, inode);
+	if (ret == 0 && inode.i_links_count == 0 && !inode_orphan(v->sb, ino))
+		ext2_delete_inode(v, ino, &inode);
+	return ret;
 }
 
 int ext2_unlink_in(struct ext2_vol *v, uint32_t parent, const char *name)
@@ -191,7 +196,7 @@ int ext2_unlink_in(struct ext2_vol *v, uint32_t parent, const char *name)
 	ret = ext2_dir_remove(v, parent, name);
 	if (ret != 0)
 		return ret;
-	return ext2_lost_name(v, ino, &inode);
+	return ext2_lost_name(v, ino);
 }
 
 int ext2_rmdir_in(struct ext2_vol *v, uint32_t parent, const char *name)
@@ -276,8 +281,7 @@ int ext2_rename_in(struct ext2_vol *v, uint32_t old_dir,
 			(void)ext2_change_links(v, new_dir, -links);
 		return ret;
 	}
-	inode.i_ctime = ext2_now();
-	ret = ext2_write_inode(v, ino, &inode);
+	ret = ext2_change_links(v, ino, 0);
 	if (ret == 0)
 		ret = ext2_dir_remove(v, old_dir, old_name);
 	if (ret == 0 && moves)
@@ -289,7 +293,7 @@ int ext2_rename_in(struct ext2_vol *v, uint32_t old_dir,
 	if (ret != 0 || !victim)
 		return ret;
 	if (!S_ISDIR(gone.i_mode))
-		return ext2_lost_name(v, victim, &gone);
+		return ext2_lost_name(v, victim);
 	ext2_delete_inode(v, victim, &gone);
 	return 0;
 }

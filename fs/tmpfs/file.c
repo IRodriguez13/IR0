@@ -21,8 +21,8 @@ void tmpfs_free_pages_from(tmpfs_file_t *file, size_t first)
         file->pages[i] = 0;
         file->nr_frames--;
         shmem_account_page(-1);
-        if (tmpfs && tmpfs->nr_pages > 0)
-            tmpfs->nr_pages--;
+        if (tmpfs)
+            atomic64_add(-1, &tmpfs->nr_pages);
     }
 }
 
@@ -107,25 +107,23 @@ uint8_t *tmpfs_page_for_write(tmpfs_file_t *file, size_t idx, int *err)
 
     if (file->pages[idx])
         return (uint8_t *)phys_to_virt(file->pages[idx]);
-    if (tmpfs && tmpfs->nr_pages >= tmpfs->max_pages)
-    {
-        *err = -ENOSPC;
-        return NULL;
-    }
-    /* The fs-op lock is held: reclaim may not come back into a filesystem. */
+    if (tmpfs && (uint64_t)atomic64_fetch_add(1, &tmpfs->nr_pages) >=
+                     tmpfs->max_pages)
+        goto full;
+    /* i_data_sem is held: reclaim may not come back into a filesystem. */
     phys = mm_alloc_frame(GFP_NOFS);
     if (!phys)
-    {
-        *err = -ENOSPC;
-        return NULL;
-    }
+        goto full;
     paging_zero_phys_page(phys);
     file->pages[idx] = phys;
     file->nr_frames++;
     shmem_account_page(1);
-    if (tmpfs)
-        tmpfs->nr_pages++;
     return (uint8_t *)phys_to_virt(phys);
+full:
+    if (tmpfs)
+        atomic64_add(-1, &tmpfs->nr_pages);
+    *err = -ENOSPC;
+    return NULL;
 }
 
 int tmpfs_file_write(tmpfs_file_t *file, const void *buf, size_t count,
@@ -287,7 +285,7 @@ int tmpfs_ifallocate(struct inode *inode, int mode, uint64_t offset,
 }
 
 const struct inode_io_operations tmpfs_io_ops = {
-    .shared_read = true,
+    .own_locks = true,
     .read = tmpfs_iread,
     .write = tmpfs_iwrite,
     .truncate = tmpfs_itruncate,

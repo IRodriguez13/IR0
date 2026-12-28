@@ -20,6 +20,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
 #include <sys/un.h>
 #include <netinet/in.h>
 #include <stddef.h>
@@ -2864,6 +2865,156 @@ int smp_read_storm(void)
 		return CONF_PASS;
 	EXPECT(S1(SYS_chdir, "ram"), 0);
 	r = read_storm_in(stop, 3);
+	EXPECT(S1(SYS_chdir, ".."), 0);
+	EXPECT(S2(SYS_umount2, "ram", 0), 0);
+	return r;
+}
+
+#define WRITERS	    3
+#define WRITE_PAGES 15 /* past the direct blocks of a 1 KB ext2 */
+
+/*
+ * One turn of a writer on its own file @fd: what it wrote is there, of the size
+ * it gave it, through read(2) and through a mapping, and what the mapping
+ * stores goes to the file.
+ */
+static int write_storm_turn(long fd, char *page, int turn, int who)
+{
+	struct stat st;
+	char fill = (char)('A' + (turn * WRITERS + who) % 26);
+	long map;
+	int i;
+
+	if (S2(SYS_ftruncate, fd, 0) != 0)
+		return 2;
+	for (i = 0; i < WRITE_PAGES; i++)
+	{
+		rt_fill(page, fill, PG);
+		if (S4(SYS_pwrite64, fd, page, PG, i * PG) != PG)
+			return 3;
+	}
+	if (S2(SYS_fstat, fd, &st) != 0 || st.st_size != WRITE_PAGES * PG)
+		return 4;
+	for (i = 0; i < WRITE_PAGES; i++)
+	{
+		if (S4(SYS_pread64, fd, page, PG, i * PG) != PG ||
+		    page[0] != fill || page[PG / 2] != fill || page[PG - 1] != fill)
+			return 5;
+	}
+	map = S6(SYS_mmap, 0, WRITE_PAGES * PG, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (map < 0)
+		return 6;
+	i = turn % WRITE_PAGES;
+	if (((volatile char *)map)[i * PG + 7] != fill)
+		return 7;
+	page[0] = '=';
+	if (S4(SYS_pwrite64, fd, page, 1, i * PG) != 1 ||
+	    ((volatile char *)map)[i * PG] != '=')
+		return 8;
+	((volatile char *)map)[i * PG + 1] = '+';
+	if (S2(SYS_munmap, map, WRITE_PAGES * PG) != 0 ||
+	    S4(SYS_pread64, fd, page, PG, i * PG) != PG || page[0] != '=' ||
+	    page[1] != '+' || page[2] != fill)
+		return 9;
+	return 0;
+}
+
+/* The mode and the names of a file being written are what was last asked. */
+static int write_storm_names(const char *name, int turn)
+{
+	struct stat st;
+	uint32_t mode = 0600 | (uint32_t)(turn % 64);
+
+	return S3(SYS_fchmodat, AT_FDCWD, name, mode) == 0 &&
+	       S5(SYS_linkat, AT_FDCWD, name, AT_FDCWD, "again", 0) == 0 &&
+	       S4(SYS_newfstatat, AT_FDCWD, name, &st, 0) == 0 &&
+	       (st.st_mode & 07777) == mode && st.st_nlink == 2 &&
+	       S3(SYS_unlinkat, AT_FDCWD, "again", 0) == 0 &&
+	       S4(SYS_newfstatat, AT_FDCWD, name, &st, 0) == 0 &&
+	       (st.st_mode & 07777) == mode && st.st_nlink == 1;
+}
+
+static int write_storm_in(volatile int *stop)
+{
+	static const char *const names[WRITERS] = { "w0", "w1", "w2" };
+	struct statfs before;
+	struct statfs after;
+	long pids[WRITERS];
+	long fds[WRITERS];
+	long page;
+	long end;
+	int turns = 0;
+	int i;
+
+	OK(page, S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	for (i = 0; i < WRITERS; i++)
+		OK(fds[i], S4(SYS_openat, AT_FDCWD, names[i], O_CREAT | O_RDWR, 0600));
+	EXPECT(S2(SYS_statfs, ".", &before), 0);
+	*stop = 0;
+	for (i = 0; i < WRITERS; i++)
+	{
+		OK(pids[i], rt_fork());
+		if (pids[i] == 0)
+		{
+			int r = 0;
+
+			for (turns = 0; r == 0 && !*stop; turns++)
+				r = write_storm_turn(fds[i], (char *)page, turns, i);
+			rt_exit(r);
+		}
+	}
+	end = rt_now_ms() + STORM_MS / 2;
+	while (rt_now_ms() < end)
+	{
+		CHECK(write_storm_names(names[turns % WRITERS], turns));
+		turns++;
+	}
+	*stop = 1;
+	rt_diag("changes=", turns);
+	for (i = 0; i < WRITERS; i++)
+	{
+		int status = 0;
+
+		EXPECT(conf_child_status(pids[i], &status, WAIT_MS), pids[i]);
+		EXPECT(status, 0);
+		EXPECT(S2(SYS_ftruncate, fds[i], 0), 0);
+	}
+	/* No block was given to two, nor lost. */
+	EXPECT(S2(SYS_statfs, ".", &after), 0);
+	EXPECT(after.f_bfree, before.f_bfree);
+	for (i = 0; i < WRITERS; i++)
+	{
+		EXPECT(S1(SYS_close, fds[i]), 0);
+		EXPECT(S3(SYS_unlinkat, AT_FDCWD, names[i], 0), 0);
+	}
+	EXPECT(S2(SYS_munmap, page, PG), 0);
+	return CONF_PASS;
+}
+
+/*
+ * write(2) and ftruncate(2) of several files at once, of one filesystem, while
+ * their modes and links change: each has its own bytes, size, mode and links,
+ * and the free blocks come back. On the root and on tmpfs.
+ */
+int smp_write_storm(void)
+{
+	volatile int *stop;
+	long page;
+	int cpu[2];
+	int r;
+
+	if (!two_cpus(&cpu[0], &cpu[1]))
+		return CONF_TCONF;
+	OK(page, S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+	stop = (volatile int *)page;
+	r = write_storm_in(stop);
+	if (r != CONF_PASS)
+		return r;
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "ram", 0755), 0);
+	if (S5(SYS_mount, "none", "ram", "tmpfs", 0, 0) != 0)
+		return CONF_PASS;
+	EXPECT(S1(SYS_chdir, "ram"), 0);
+	r = write_storm_in(stop);
 	EXPECT(S1(SYS_chdir, ".."), 0);
 	EXPECT(S2(SYS_umount2, "ram", 0), 0);
 	return r;

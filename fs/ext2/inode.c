@@ -50,6 +50,28 @@ int ext2_write_inode(struct ext2_vol *v, uint32_t ino,
 	return ret == 0 ? ext2_dev_write(v, pos, in, sizeof(*in)) : ret;
 }
 
+int ext2_write_inode_data(struct ext2_vol *v, uint32_t ino,
+			  const struct ext2_inode *in)
+{
+	struct ext2_inode disk;
+	int ret;
+
+	mutex_lock(&v->inode_lock);
+	ret = ext2_read_inode(v, ino, &disk);
+	if (ret == 0)
+	{
+		disk.i_size = in->i_size;
+		disk.i_size_high = in->i_size_high;
+		disk.i_blocks = in->i_blocks;
+		memcpy(disk.i_block, in->i_block, sizeof(disk.i_block));
+		disk.i_mtime = in->i_mtime;
+		disk.i_ctime = in->i_ctime;
+		ret = ext2_write_inode(v, ino, &disk);
+	}
+	mutex_unlock(&v->inode_lock);
+	return ret;
+}
+
 int ext2_init_inode(struct ext2_vol *v, uint32_t ino,
 		    const struct ext2_inode *in)
 {
@@ -83,8 +105,10 @@ int ext2_set_size(struct ext2_vol *v, struct ext2_inode *inode,
 	{
 		if (v->super.s_rev_level == 0)
 			return -EFBIG;
+		mutex_lock(&v->alloc_lock);
 		v->super.s_feature_ro_compat |= EXT2_FEATURE_RO_COMPAT_LARGE_FILE;
 		ret = ext2_write_super(v, 0);
+		mutex_unlock(&v->alloc_lock);
 	}
 	inode->i_size = (uint32_t)size;
 	if (S_ISREG(inode->i_mode))
@@ -337,8 +361,14 @@ void ext2_ievict(struct inode *inode)
 int ext2_isetattr(struct inode *inode, const struct iattr *ia)
 {
 	struct ext2_vol *v = ext2_vol_of(inode);
+	uint32_t ino = (uint32_t)inode->i_ino;
 	struct ext2_inode disk;
-	int ret = ext2_read_inode(v, (uint32_t)inode->i_ino, &disk);
+	int ret;
 
-	return ret != 0 ? ret : ext2_setattr_ino(v, (uint32_t)inode->i_ino, &disk, ia);
+	mutex_lock(&v->inode_lock);
+	ret = ext2_read_inode(v, ino, &disk);
+	if (ret == 0)
+		ret = ext2_setattr_ino(v, ino, &disk, ia);
+	mutex_unlock(&v->inode_lock);
+	return ret;
 }

@@ -360,32 +360,43 @@ void inode_state_change(struct inode *inode, unsigned int set,
 	ir0_spin_unlock_irqrestore(&icache_lock, flags);
 }
 
+/* The fs-op lock too, for a filesystem that relies on it. */
+static void inode_io_begin(struct inode *inode)
+{
+	if (!inode->i_sb->io_op->own_locks)
+		vfs_fs_op_acquire();
+}
+
+static void inode_io_end(struct inode *inode)
+{
+	if (!inode->i_sb->io_op->own_locks)
+		vfs_fs_op_release();
+}
+
 /* Around a read of @inode: its data stays, and so does what the backend uses. */
 static void inode_read_lock(struct inode *inode)
 {
-	if (!inode->i_sb->io_op->shared_read)
-		vfs_fs_op_acquire();
+	inode_io_begin(inode);
 	down_read(&inode->i_data_sem);
 }
 
 static void inode_read_unlock(struct inode *inode)
 {
 	up_read(&inode->i_data_sem);
-	if (!inode->i_sb->io_op->shared_read)
-		vfs_fs_op_release();
+	inode_io_end(inode);
 }
 
 /* Around a change of the data or size of @inode. */
 static void inode_change_lock(struct inode *inode)
 {
-	vfs_fs_op_acquire();
+	inode_io_begin(inode);
 	down_write(&inode->i_data_sem);
 }
 
 static void inode_change_unlock(struct inode *inode)
 {
 	up_write(&inode->i_data_sem);
-	vfs_fs_op_release();
+	inode_io_end(inode);
 }
 
 /* Backend I/O of @inode without the page cache, between those. */
@@ -506,36 +517,24 @@ int inode_fallocate(struct inode *inode, int mode, uint64_t offset, uint64_t len
 	return ret;
 }
 
+/* The page cache's own I/O: the fs-op lock and i_data_sem held. */
 int vfs_pagecache_read(struct inode *inode, void *buf, size_t count,
 		       off_t offset, size_t *done)
 {
-	int ret;
-
-	inode_read_lock(inode);
-	ret = inode_raw_read(inode, buf, count, done, offset);
-	inode_read_unlock(inode);
-	return ret;
+	return inode_raw_read(inode, buf, count, done, offset);
 }
 
 int vfs_pagecache_write(struct inode *inode, const void *buf, size_t count,
 			off_t offset, size_t *done)
 {
-	int ret;
-
-	inode_change_lock(inode);
-	ret = inode_raw_write(inode, buf, count, done, offset);
-	inode_change_unlock(inode);
-	return ret;
+	return inode_raw_write(inode, buf, count, done, offset);
 }
 
 int vfs_pagecache_size(struct inode *inode, size_t *size)
 {
 	stat_t st;
-	int ret;
+	int ret = inode_raw_stat(inode, &st);
 
-	vfs_fs_op_acquire();
-	ret = inode_raw_stat(inode, &st);
-	vfs_fs_op_release();
 	if (ret != 0)
 		return ret;
 	if (!S_ISREG(st.st_mode) || st.st_size < 0)

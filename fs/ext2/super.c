@@ -198,6 +198,8 @@ static int ext2_fill_super(struct super_block *sb, const struct fs_context *fc)
 	v = kcalloc(1, sizeof(*v));
 	if (!v)
 		return -ENOMEM;
+	mutex_init(&v->alloc_lock);
+	mutex_init(&v->inode_lock);
 	v->dev = ir0_block_lookup_by_name(fc->source + 5);
 	ret = ir0_block_is_present(v->dev) ? ext2_read_super(v) : -ENXIO;
 	if (ret != 0)
@@ -230,15 +232,18 @@ static void ext2_kill_sb(struct super_block *sb)
 static int ext2_remount(struct super_block *sb, int rdonly)
 {
 	struct ext2_vol *v = sb->s_fs_info;
-	int ret;
+	int ret = 0;
 
-	if (!rdonly || !v->dirtied)
-		return 0;
-	v->super.s_state = v->clean_state;
-	ret = ext2_write_super(v, 0);
-	/* The next write says again that the disk is in use. */
-	if (ret == 0)
-		v->dirtied = 0;
+	mutex_lock(&v->alloc_lock);
+	if (rdonly && v->dirtied)
+	{
+		v->super.s_state = v->clean_state;
+		ret = ext2_write_super(v, 0);
+		/* The next write says again that the disk is in use. */
+		if (ret == 0)
+			v->dirtied = 0;
+	}
+	mutex_unlock(&v->alloc_lock);
 	return ret;
 }
 

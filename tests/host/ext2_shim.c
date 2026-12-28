@@ -21,9 +21,32 @@
 #include <ir0/cred.h>
 #include <ir0/errno.h>
 #include <ir0/inode.h>
+#include <ir0/mutex.h>
 #include <ir0/statfs.h>
 #include <ir0/swap.h>
 #include <string.h>
+
+/* One thread: a lock taken twice, or left taken, is a bug of the driver. */
+static const struct mutex *held;
+
+void mutex_init(struct mutex *lock)
+{
+	memset(lock, 0, sizeof(*lock));
+}
+
+void mutex_lock(struct mutex *lock)
+{
+	if (held)
+		__builtin_trap();
+	held = lock;
+}
+
+void mutex_unlock(struct mutex *lock)
+{
+	if (held != lock)
+		__builtin_trap();
+	held = NULL;
+}
 
 /*
  * permissions.c is linked for generic_permission(). inode_permission()

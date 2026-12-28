@@ -400,7 +400,6 @@ int vfs_mnt_is_readonly(const struct vfs_mount *m)
 
 int vfs_mount_is_readonly(const char *path)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct vfs_mount *m = vfs_find_mount(path);
     int ret = m && vfs_mnt_is_readonly(m);
 

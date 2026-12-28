@@ -411,7 +411,6 @@ int vfs_read(struct vfs_file *f, char *buf, size_t count)
 
 int vfs_write(struct vfs_file *f, const char *buf, size_t count)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     off_t new_pos;
     if (!f)   return -EBADF;
     if (count == 0) return 0;
@@ -469,7 +468,6 @@ int vfs_pread(struct vfs_file *f, char *buf, size_t count, off_t offset)
 
 int vfs_pwrite(struct vfs_file *f, const char *buf, size_t count, off_t offset)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     if (!f)
         return -EBADF;
     if (count == 0)

@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <ir0/atomic.h>
 #include <ir0/clock.h>
 #include <ir0/cred.h>
 #include <ir0/errno.h>
@@ -102,7 +103,7 @@ typedef struct tmpfs_data
     tmpfs_inode_t *root;
     size_t nr_inodes;
     size_t max_inodes;
-    size_t nr_pages;
+    atomic64_t nr_pages; /* files are written at once */
     size_t max_pages;
 } tmpfs_data_t;
 

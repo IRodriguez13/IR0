@@ -54,9 +54,11 @@ struct filemap
 /*
  * The caches. filemap_lock guards the list, every field above and the
  * inodes' i_mapping; it is the only lock a fault on a resident page takes
- * here. Everything that changes a cache also holds the fs-op lock
- * (vfs_pagecache_lock), so code holding that lock may use a cache across
- * backend I/O, which runs without filemap_lock.
+ * here. A cache is made, used by one more mapping and dropped under the fs-op
+ * lock (vfs_pagecache_lock), so code holding that lock may use it across
+ * backend I/O, which runs without filemap_lock. What the cache says of the
+ * file, its size and pages, agrees with the backend for who holds the inode's
+ * i_data_sem: write(2) and truncate change both under it.
  */
 static struct filemap *filemap_list;
 static ir0_spinlock_t filemap_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
@@ -123,41 +125,55 @@ static int fm_get_page(struct inode *inode, uint64_t index, uintptr_t *phys)
 }
 
 /*
- * Read page @index, inside the file, unless it is resident. Nothing cached it,
- * so the backend has its contents. fs-op lock held.
+ * Read page @index unless it is resident or past the end of the file. Nothing
+ * cached it, so the backend has its contents; i_data_sem keeps a write from
+ * coming between those and the cache. fs-op lock held.
  */
 static int fm_read_page(struct filemap *fm, uint64_t index,
 			gfp_t gfp)
 {
 	size_t off = (size_t)index * FM_PAGE;
-	size_t want = fm->size - off;
 	size_t done = 0;
 	unsigned long flags;
 	uintptr_t phys;
-	int ret;
+	int ret = 0;
 
-	if (page_tree_load(&fm->pages, index))
-		return 0;
 	phys = mm_alloc_frame(gfp);
 	if (!phys)
 		return -ENOMEM;
 	paging_zero_phys_page(phys);
-	if (want > FM_PAGE)
-		want = FM_PAGE;
-	if (vfs_pagecache_read(fm->inode, fm_page_va(phys), want, (off_t)off,
-			       &done) != 0)
+	down_read(&fm->inode->i_data_sem);
+	if (index >= fm_pages(fm->size) || page_tree_load(&fm->pages, index))
+		goto unused;
+	if (vfs_pagecache_read(fm->inode, fm_page_va(phys),
+			       fm->size - off < FM_PAGE ? fm->size - off : FM_PAGE,
+			       (off_t)off, &done) != 0)
 	{
-		pmm_free_frame(phys);
-		return -EIO;
+		ret = -EIO;
+		goto unused;
 	}
 	flags = ir0_spin_lock_irqsave(&filemap_lock);
 	ret = page_tree_store(&fm->pages, index, phys);
 	ir0_spin_unlock_irqrestore(&filemap_lock, flags);
 	if (ret != 0)
-		pmm_free_frame(phys);
-	else
-		mod_node_page_state(NR_FILE_PAGES, 1);
+		goto unused;
+	up_read(&fm->inode->i_data_sem);
+	mod_node_page_state(NR_FILE_PAGES, 1);
+	return 0;
+unused:
+	up_read(&fm->inode->i_data_sem);
+	pmm_free_frame(phys);
 	return ret;
+}
+
+/* Whether page @index is resident. */
+static int fm_has_page(struct filemap *fm, uint64_t index)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&filemap_lock);
+	int has = page_tree_load(&fm->pages, index) != 0;
+
+	ir0_spin_unlock_irqrestore(&filemap_lock, flags);
+	return has;
 }
 
 /* Read page @index and, as memory allows, the window it is in. */
@@ -167,11 +183,9 @@ static int fm_read_around(struct filemap *fm, uint64_t index, int alone)
 	uint64_t end = i + FM_READ_AROUND;
 	int ret = fm_read_page(fm, index, GFP_NOFS);
 
-	if (end > fm_pages(fm->size))
-		end = fm_pages(fm->size);
-	for (; ret == 0 && !alone && i < end; i++)
+	for (; ret == 0 && !alone && i < end && i < fm_pages(fm->size); i++)
 	{
-		if (fm_read_page(fm, i, GFP_NOWAIT) != 0)
+		if (!fm_has_page(fm, i) && fm_read_page(fm, i, GFP_NOWAIT) != 0)
 			break;
 	}
 	return ret;
@@ -187,13 +201,17 @@ static int filemap_fault(struct mmap_region *vma, uint64_t pgoff,
 	if (ret != -EAGAIN || (flags & VMA_FAULT_CACHED))
 		return ret;
 	vfs_pagecache_lock();
-	/* The mapping keeps the cache; the file may have shrunk. */
-	ret = -EFAULT;
-	if (pgoff < fm_pages(fm_of(inode)->size))
+	/*
+	 * The mapping keeps the cache. The file may have shrunk, and shrink and
+	 * grow again between the read and the look.
+	 */
+	do
+	{
 		ret = fm_read_around(fm_of(inode), pgoff,
 				     (vma->vm_flags & VMA_RAND_READ) != 0);
-	if (ret == 0)
-		ret = fm_get_page(inode, pgoff, phys);
+		if (ret == 0)
+			ret = fm_get_page(inode, pgoff, phys);
+	} while (ret == -EAGAIN);
 	vfs_pagecache_unlock();
 	return ret;
 }
@@ -217,28 +235,46 @@ static int filemap_page_mkwrite(struct mmap_region *vma, uint64_t pgoff)
 	return page ? 0 : -EFAULT;
 }
 
+/* Write page @index back to the file if it is dirty and still in it. */
+static void fm_write_page(struct filemap *fm, uint64_t index)
+{
+	size_t off = (size_t)index * FM_PAGE;
+	size_t done = 0;
+	uintptr_t page;
+	size_t size;
+
+	down_write(&fm->inode->i_data_sem);
+	page = page_tree_load(&fm->pages, index);
+	/* Never past the end the backend has: the cache does not extend it. */
+	if ((page & FM_DIRTY) && vfs_pagecache_size(fm->inode, &size) == 0)
+	{
+		if (size > fm->size)
+			size = fm->size;
+		if (size > off)
+			(void)vfs_pagecache_write(fm->inode, fm_page_va(page),
+						  size - off < FM_PAGE ?
+							  size - off : FM_PAGE,
+						  (off_t)off, &done);
+	}
+	up_write(&fm->inode->i_data_sem);
+}
+
 /* Write the pages that mappings stored to back to the file. fs-op lock held. */
 static void fm_write_back(struct filemap *fm)
 {
 	uint64_t i = 0;
 	uintptr_t page;
-	size_t size;
 
-	/* Never past the end the backend has: the cache does not extend it. */
-	if (vfs_pagecache_size(fm->inode, &size) != 0)
-		return;
-	if (size > fm->size)
-		size = fm->size;
-	for (; (page = page_tree_next(&fm->pages, &i)) != 0 &&
-	       i < fm_pages(size); i++)
+	for (;; i++)
 	{
-		size_t off = (size_t)i * FM_PAGE;
-		size_t n = size - off < FM_PAGE ? size - off : FM_PAGE;
-		size_t done = 0;
+		unsigned long flags = ir0_spin_lock_irqsave(&filemap_lock);
 
+		page = page_tree_next(&fm->pages, &i);
+		ir0_spin_unlock_irqrestore(&filemap_lock, flags);
+		if (!page)
+			break;
 		if (page & FM_DIRTY)
-			(void)vfs_pagecache_write(fm->inode, fm_page_va(page), n,
-						  (off_t)off, &done);
+			fm_write_page(fm, i);
 	}
 }
 
@@ -298,14 +334,22 @@ static int filemap_punch(struct mmap_region *vma, uint64_t pgoff, size_t npages)
 	fm = fm_of(fm_vma_inode(vma));
 	for (; npages && pgoff < fm_pages(fm->size) && ret == 0; npages--, pgoff++)
 	{
+		unsigned long flags;
+		uintptr_t page;
+
 		ret = fm_read_page(fm, pgoff, GFP_NOFS);
-		if (ret == 0)
+		if (ret != 0)
+			break;
+		flags = ir0_spin_lock_irqsave(&filemap_lock);
+		/* None: a truncate took it, and what it held. */
+		page = page_tree_load(&fm->pages, pgoff);
+		if (page)
 		{
-			memset(fm_page_va(page_tree_load(&fm->pages, pgoff)), 0,
-			       FM_PAGE);
+			memset(fm_page_va(page), 0, FM_PAGE);
 			/* The zeros reach the file at the next write back. */
-			ret = filemap_page_mkwrite(vma, pgoff);
+			(void)page_tree_store(&fm->pages, pgoff, page | FM_DIRTY);
 		}
+		ir0_spin_unlock_irqrestore(&filemap_lock, flags);
 	}
 	vfs_pagecache_unlock();
 	return ret;
@@ -335,9 +379,12 @@ int generic_file_mmap(struct file *f, struct mmap_region *vma)
 	if (!fm)
 	{
 		fm = kcalloc(1, sizeof(*fm));
+		/* A write that ends after the look at the size sees the cache. */
+		down_read(&inode->i_data_sem);
 		ret = fm ? vfs_pagecache_size(inode, &size) : -ENOMEM;
 		if (ret != 0)
 		{
+			up_read(&inode->i_data_sem);
 			kfree(fm);
 			goto out;
 		}
@@ -349,6 +396,7 @@ int generic_file_mmap(struct file *f, struct mmap_region *vma)
 		filemap_list = fm;
 		inode->i_mapping = fm;
 		ir0_spin_unlock_irqrestore(&filemap_lock, flags);
+		up_read(&inode->i_data_sem);
 	}
 	fm->users++;
 	vma->vm_ops = &filemap_vm_ops;

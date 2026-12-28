@@ -16,6 +16,7 @@
 
 #include <fs/vfs.h>
 #include <ir0/inode.h>
+#include <ir0/mutex.h>
 #include <ir0/stat.h>
 #include <ir0/types.h>
 #include <ir0/vfs_backend.h>
@@ -133,7 +134,11 @@ struct ext2_dirent
 	char name[];
 } __attribute__((packed));
 
-/* A mounted volume. Every operation on it runs under the fs-op lock. */
+/*
+ * A mounted volume. Names and attributes change under the fs-op lock, the data
+ * of a file under its i_data_sem alone (ext2_io_ops.own_locks). What the two
+ * share has a lock here; neither is taken inside the other.
+ */
 struct ext2_vol
 {
 	dev_t dev;
@@ -147,6 +152,10 @@ struct ext2_vol
 	struct ext2_super super;
 	struct ext2_group *group;
 	struct super_block *sb; /* the VFS mount */
+	/* The bitmaps, @super, @group and @dirtied. */
+	struct mutex alloc_lock;
+	/* An inode on the medium, from its read to its write. */
+	struct mutex inode_lock;
 };
 
 /* super.c */
@@ -155,7 +164,7 @@ int ext2_dev_read(struct ext2_vol *v, uint64_t pos, void *buf, size_t len);
 int ext2_dev_write(struct ext2_vol *v, uint64_t pos, const void *buf,
 		   size_t len);
 int ext2_zero_block(struct ext2_vol *v, uint32_t block);
-/* The superblock, and the descriptor of @group, to the medium. */
+/* The superblock, and the descriptor of @group, to the medium. alloc_lock held. */
 int ext2_write_super(struct ext2_vol *v, uint32_t group);
 uint32_t ext2_now(void);
 
@@ -176,6 +185,9 @@ void ext2_free_inode(struct ext2_vol *v, uint32_t ino, int directory);
 int ext2_read_inode(struct ext2_vol *v, uint32_t ino, struct ext2_inode *out);
 int ext2_write_inode(struct ext2_vol *v, uint32_t ino,
 		     const struct ext2_inode *in);
+/* Of @in only what the data of the file changes: its size, blocks and times. */
+int ext2_write_inode_data(struct ext2_vol *v, uint32_t ino,
+			  const struct ext2_inode *in);
 /* ext2_write_inode() of a new inode: clears what a large one has after it. */
 int ext2_init_inode(struct ext2_vol *v, uint32_t ino,
 		    const struct ext2_inode *in);

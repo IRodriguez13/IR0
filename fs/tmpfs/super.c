@@ -196,12 +196,14 @@ static void tmpfs_kill_sb(struct super_block *sb)
 static int tmpfs_statfs(struct super_block *sb, struct ir0_statfs *buf)
 {
     const tmpfs_data_t *tmpfs = sb->s_fs_info;
+    /* A write that finds no room has counted its page for a moment. */
+    size_t used = (size_t)atomic64_read(&tmpfs->nr_pages);
 
     buf->f_type = IR0_TMPFS_MAGIC;
     buf->f_bsize = TMPFS_PAGE;
     buf->f_frsize = TMPFS_PAGE;
     buf->f_blocks = tmpfs->max_pages;
-    buf->f_bfree = tmpfs->max_pages - tmpfs->nr_pages;
+    buf->f_bfree = used < tmpfs->max_pages ? tmpfs->max_pages - used : 0;
     buf->f_bavail = buf->f_bfree;
     buf->f_files = tmpfs->max_inodes;
     buf->f_ffree = tmpfs->max_inodes - tmpfs->nr_inodes;

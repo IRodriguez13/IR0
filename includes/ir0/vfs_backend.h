@@ -144,11 +144,12 @@ struct inode_io_operations {
 	 */
 	bool unlocked_read;
 	/*
-	 * read needs only that the data and size of the file stay as they are
-	 * (inode.i_data_sem, shared): reads run at once, of this file and of
-	 * others, while names change. It may use nothing else that changes.
+	 * These calls need only what the VFS gives them: inode.i_data_sem, shared
+	 * for read and exclusive for the others. Files are read and written at
+	 * once, while names change; what files share in the filesystem has its
+	 * own lock, taken inside that one.
 	 */
-	bool shared_read;
+	bool own_locks;
 	int (*read)(struct inode *inode, void *buf, size_t count,
 		    size_t *bytes_read, off_t offset);
 	int (*write)(struct inode *inode, const void *buf, size_t count,

@@ -165,7 +165,7 @@ int ext2_file_write(struct ext2_vol *v, uint32_t ino, const void *buf,
 	}
 	if (*done > 0 || inode.i_blocks != sectors)
 	{
-		int err = ext2_write_inode(v, ino, &inode);
+		int err = ext2_write_inode_data(v, ino, &inode);
 
 		if (err != 0)
 		{
@@ -334,7 +334,7 @@ int ext2_file_truncate(struct ext2_vol *v, uint32_t ino, uint64_t length)
 		inode.i_mtime = ext2_now();
 		inode.i_ctime = inode.i_mtime;
 	}
-	err = ext2_write_inode(v, ino, &inode);
+	err = ext2_write_inode_data(v, ino, &inode);
 	return ret != 0 ? ret : err;
 }
 
@@ -396,7 +396,7 @@ static int ext2_imap_swap_extents(struct inode *inode,
 }
 
 const struct inode_io_operations ext2_io_ops = {
-	.shared_read = true,
+	.own_locks = true,
 	.read = ext2_iread,
 	.write = ext2_iwrite,
 	.truncate = ext2_itruncate,
