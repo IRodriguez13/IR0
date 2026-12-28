@@ -85,9 +85,14 @@ long conf_child_status(long pid, int *status, long timeout_ms);
 /* Write @range to /proc/sys/net/ipv4/ping_group_range: write(2)'s result. */
 long conf_ping_range(const char *range);
 
+/* The probe "x86-segments": 0 when exec(2) left clean segments. */
+int x86_seg_exec_probe(void);
+
 /* The case list; red selftests build the same runner with their own list. */
 #ifndef CONF_CASE_LIST
 #define CONF_CASE_LIST "suite.h"
+/* Probes that live with the cases: a red selftest does not link them. */
+#define CONF_SUITE_PROBES
 #endif
 
 #define CONF_CASE(name) int name(void);

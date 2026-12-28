@@ -583,6 +583,10 @@ static int probe(int argc, char **argv)
 		return argc == 5 &&
 		       S2(SYS_tkill, rt_atol(argv[4]), 0) == -ESRCH ? 0 : 2;
 	}
+#ifdef CONF_SUITE_PROBES
+	if (rt_streq(argv[2], "x86-segments"))
+		return x86_seg_exec_probe();
+#endif
 	if (rt_streq(argv[2], "heap"))
 		return large_heap();
 	if (rt_streq(argv[2], "itimer"))

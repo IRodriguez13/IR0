@@ -93,3 +93,18 @@ vdso_clock_gettime_no_syscall FAIL  # the hosted clocksource is the host clock, 
 x86_arch_prctl_gs_base FAIL  # hosted keeps the host GS base: ARCH_SET_GS is EINVAL (backlog)
 mm_fixed_below_4m FAIL  # hosted user addresses start at 4 MiB (mm_user_va_start())
 mm_mmap_min_addr FAIL  # hosted user addresses start at 4 MiB (mm_user_va_start())
+x86_seg_selectors TCONF  # hosted does not keep a program's segments
+x86_seg_preempt TCONF  # hosted does not keep a program's segments
+x86_seg_signal TCONF  # hosted does not keep a program's segments
+x86_seg_ia32_entries TCONF  # hosted does not keep a program's segments
+x86_seg_tls TCONF  # hosted does not keep a program's segments
+x86_ldt_calls TCONF  # hosted does not keep a program's segments
+x86_ldt_segments TCONF  # hosted does not keep a program's segments
+x86_seg_exec TCONF  # hosted does not keep a program's segments
+x86_ldt_shared_by_threads TCONF  # hosted does not keep a program's segments
+x86_ldt_revoked_under_thread TCONF  # hosted does not keep a program's segments
+x86_seg_bad_sigreturn TCONF  # hosted does not keep a program's segments
+x86_seg_lenient_ss TCONF  # hosted does not keep a program's segments
+x86_seg_hostile_flags TCONF  # a program's NT, AC or IOPL stops hosted (backlog)
+x86_seg_ptrace TCONF  # hosted does not keep a program's segments
+x86_ldt_churn TCONF  # hosted does not keep a program's segments
