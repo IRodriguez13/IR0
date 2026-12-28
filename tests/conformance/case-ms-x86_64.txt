@@ -772,3 +772,4 @@ netns_multicast 1500
 fs_posix_lock_deadlock 700
 fs_fat_rename 400
 notify_generated_files 200
+fs_tmpfs_many_mounts 400

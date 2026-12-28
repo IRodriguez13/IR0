@@ -43,7 +43,6 @@ TEST_SRCS  = test_runner.c test_example.c \
 	test_usercopy_contract.c \
 	test_procfs_linux_abi.c \
 	test_pseudo_fs_honesty.c \
-	test_mount_prefix_boundary.c \
 	test_backend_mock_contract.c
 TEST_SRCS += test_pmm_banks.c test_boot_memory.c test_no_mmu_policy.c
 TEST_SRCS += test_oom_policy.c test_mutex.c
@@ -82,8 +81,7 @@ KERNEL_HOST_OBJS = host_pseudo_fs_registry.o host_libfs.o host_heartfs.o host_sy
 	host_sysfs_attr_stub.o \
 	host_path.o host_pipe.o host_blockdev.o host_genhd.o \
 	host_arch_irq_stub.o host_arch_mm_stub.o host_spinlock.o \
-	host_ps2_set1.o host_kbd_translate.o host_keymap.o host_ps2_mouse_pkt.o \
-	host_mount_prefix.o
+	host_ps2_set1.o host_kbd_translate.o host_keymap.o host_ps2_mouse_pkt.o
 KERNEL_HOST_OBJS += host_pmm.o host_pmm_stubs.o host_boot_memory.o \
 	host_alloc_policy.o host_no_mmu.o
 KERNEL_HOST_OBJS += host_oom.o
@@ -236,9 +234,6 @@ host_cgroup_stub.o: host_cgroup_stub.c
 	$(CC) $(BASE_CFLAGS) -c -o $@ $<
 
 host_path.o: $(KERNEL_ROOT)/fs/path.c
-	$(KERNEL_CC)
-
-host_mount_prefix.o: $(KERNEL_ROOT)/fs/mount_prefix.c
 	$(KERNEL_CC)
 
 host_arm64_boot_info.o: $(KERNEL_ROOT)/arch/arm64/sources/boot_info.c

@@ -133,7 +133,6 @@ struct ext2_dirent
 /* A mounted volume. Every operation on it runs under the fs-op lock. */
 struct ext2_vol
 {
-	struct ext2_vol *next;
 	dev_t dev;
 	uint32_t block_size;
 	uint32_t ptrs;	      /* block numbers in a block */
@@ -145,7 +144,6 @@ struct ext2_vol
 	struct ext2_super super;
 	struct ext2_group *group;
 	struct super_block *sb; /* the VFS mount */
-	char mount_path[];
 };
 
 /* super.c */
@@ -218,8 +216,6 @@ void ext2_dir_cache_free(struct ext2_vol *v);
 
 /* namei.c */
 extern struct vfs_ops ext2_ops;
-/* The volume that holds @path, and what follows its mount point. */
-struct ext2_vol *ext2_vol_of_path(const char *path, const char **rel);
 int ext2_new_inode(struct ext2_vol *v, uint32_t parent, mode_t mode,
 		   uint16_t nlink, dev_t rdev, const char *target,
 		   uint32_t *out);

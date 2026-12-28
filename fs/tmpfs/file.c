@@ -71,21 +71,6 @@ int tmpfs_file_read(tmpfs_file_t *file, void *buf, size_t count,
     return 0;
 }
 
-int tmpfs_read_file(const char *path, void *buf, size_t count, size_t *read_count, off_t offset)
-{
-    tmpfs_file_t *file;
-    int err;
-
-    if (read_count)
-        *read_count = 0;
-    if (!path)
-        return -EINVAL;
-    file = tmpfs_file_at(path, &err);
-    if (!file)
-        return err;
-    return tmpfs_file_read(file, buf, count, read_count, offset);
-}
-
 /* Make pages[] hold at least @need slots (geometric growth). */
 int tmpfs_reserve_slots(tmpfs_file_t *file, size_t need)
 {
@@ -195,21 +180,6 @@ int tmpfs_file_write(tmpfs_file_t *file, const void *buf, size_t count,
         *written_count = done;
     
     return 0;
-}
-
-int tmpfs_write_file(const char *path, const void *buf, size_t count, size_t *written_count, off_t offset)
-{
-    tmpfs_file_t *file;
-    int err;
-
-    if (written_count)
-        *written_count = 0;
-    if (!path)
-        return -EINVAL;
-    file = tmpfs_file_at(path, &err);
-    if (!file)
-        return err;
-    return tmpfs_file_write(file, buf, count, written_count, offset);
 }
 
 /*

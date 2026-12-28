@@ -1823,7 +1823,6 @@ Candidates for `static` or a subsystem-private header. Symbols defined by both I
 - `mm_alloc.h`: `mm_alloc_frame`
 - `mm_diag.h`: `mm_diag_fault_hit`
 - `mm_struct.h`: `mm_create`, `mm_users`, `mm_init_root`, `process_mm_bind`, `process_mm_share`, `exec_detach_shared_mm`, `process_mm_owns_tables`
-- `mount_prefix.h`: `ir0_mount_prefix_boundary_ok`
 - `named_devnode.h`: `named_devnode_stat`
 - `named_fifo.h`: `named_fifo_is_runsv_supervise_path`, `named_fifo_create`
 - `named_socket.h`: `named_socket_stat`

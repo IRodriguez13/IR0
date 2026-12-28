@@ -367,31 +367,6 @@ int fat16_dir_is_empty(struct fat16_vol *v, uint16_t dir_cluster)
 	return 1;
 }
 
-char *fat16_strtok(char *s, char **save)
-{
-	char *start;
-
-	if (s)
-		*save = s;
-	if (!*save)
-		return NULL;
-	while (**save == '/')
-		(*save)++;
-	if (**save == '\0')
-		return NULL;
-	start = *save;
-	while (**save && **save != '/')
-		(*save)++;
-	if (**save == '/')
-	{
-		**save = '\0';
-		(*save)++;
-	}
-	else
-		*save = NULL;
-	return start;
-}
-
 int fat16_init_subdir(struct fat16_vol *v, uint16_t cluster, uint16_t parent_cluster,
 			     int parent_at_root)
 {

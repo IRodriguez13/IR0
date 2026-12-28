@@ -66,9 +66,9 @@ static void nsfs_release(struct inode *inode)
 		ns->ops->put(ns);
 }
 
-static int nsfs_statfs(const char *path, struct ir0_statfs *buf)
+static int nsfs_statfs(struct super_block *sb, struct ir0_statfs *buf)
 {
-	(void)path;
+	(void)sb;
 	buf->f_type = IR0_NSFS_MAGIC;
 	buf->f_bsize = 4096;
 	buf->f_frsize = 4096;
@@ -108,7 +108,7 @@ static int ns_get_inode(struct ns_common *ns, struct inode **out)
 
 	ns_fill_stat(ns, &st);
 	vfs_fs_op_acquire();
-	inode = iget(&nsfs_sb, "", &st);
+	inode = iget(&nsfs_sb, NULL, "", &st);
 	if (inode && !inode->i_private)
 	{
 		inode->i_private = ns;

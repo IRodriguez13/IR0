@@ -351,7 +351,6 @@ static int minix_fs_ensure_root_inode(void)
     }
   }
 
-  root_inode_cached = false;
   return 0;
 }
 
@@ -460,18 +459,38 @@ static int minix_fs_init(void)
 
   /* Valid filesystem found */
   minix_fs.initialized = true;
-  root_inode_cached = false; // Reset cache
   return 0;
 }
 
 /* The mount of the one MINIX instance (fill_super). */
 struct super_block *minix_sb;
 
-static int minix_fill_super(struct super_block *sb,
-                            const char *dir __attribute__((unused)))
+/* The driver reads the disk of the root, and has room for one mount. */
+static int minix_fill_super(struct super_block *sb, const struct fs_context *fc)
 {
+	struct vfs_bdev bdev;
+	int ret;
+
+	if (minix_sb)
+		return -EBUSY;
+	if (fc->source && lookup_bdev(fc->source, &bdev) == 0 &&
+	    bdev.dev != minix_root_dev_id())
+		return -ENOTSUPP;
+	ret = minix_fs_is_working() ? 0 : minix_fs_init();
+	if (ret != 0)
+	{
+		klog_error("MINIX", "mount: minix_fs_init failed");
+		return ret;
+	}
 	minix_sb = sb;
+	sb->s_root_ino = MINIX_ROOT_INODE;
 	return 0;
+}
+
+static void minix_kill_sb(struct super_block *sb)
+{
+	if (minix_sb == sb)
+		minix_sb = NULL;
 }
 
 static int minix_istat(struct inode *inode, stat_t *buf)
@@ -541,31 +560,15 @@ static const struct vfs_inode_ops minix_inode_ops = {
 };
 
 static struct vfs_ops minix_fs_ops = {
-	.stat    = minix_fs_stat,
 	.iops    = &minix_inode_ops,
 };
-
-static int minix_mount(const char *dev_name __attribute__((unused)), const char *dir_name)
-{
-	if (!dir_name || strcmp(dir_name, "/") != 0)
-		return -ENOTSUPP;
-
-	if (!minix_fs_is_working()) {
-		int ret = minix_fs_init();
-		if (ret != 0) {
-			klog_error("MINIX", "mount: minix_fs_init failed");
-			return ret;
-		}
-	}
-	return 0;
-}
 
 struct vfs_fstype minix_fs_type = {
 	.name = "minix",
 	.fs_flags = FS_REQUIRES_DEV,
 	.ops = &minix_fs_ops,
-	.mount = minix_mount,
 	.fill_super = minix_fill_super,
+	.kill_sb = minix_kill_sb,
 	.statfs = minix_fs_statfs,
 	.next = NULL,
 };

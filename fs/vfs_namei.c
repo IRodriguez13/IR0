@@ -139,7 +139,6 @@ static int nd_lookup(struct nameidata *nd, const char *name, size_t len,
     struct dentry *dir = nd_top(nd);
     struct super_block *sb = dir->d_sb;
     char cname[VFS_NAME_MAX + 1];
-    char *backend;
     struct inode *inode = NULL;
     struct dentry *d;
     stat_t st;
@@ -161,19 +160,9 @@ static int nd_lookup(struct nameidata *nd, const char *name, size_t len,
     ret = sb->s_op->iops->lookup(dir->d_inode, cname, &st);
     if (ret == 0)
     {
-        backend = kmalloc(VFS_PATH_MAX);
-        if (!backend)
+        inode = iget(sb, dir->d_inode, cname, &st);
+        if (!inode)
             return -ENOMEM;
-        ret = vfs_backend_path(sb->s_op, nd->path, backend, VFS_PATH_MAX);
-        if (ret == 0)
-        {
-            inode = iget(sb, backend, &st);
-            if (!inode)
-                ret = -ENOMEM;
-        }
-        kfree(backend);
-        if (ret != 0)
-            return ret;
     }
     else if (ret != -ENOENT)
     {

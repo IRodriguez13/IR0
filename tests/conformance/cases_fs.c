@@ -2750,6 +2750,29 @@ int fs_rename_dir_ext2(void)
 	return CONF_PASS;
 }
 
+/* mount(2) of tmpfs has no limit but memory: each one is a tree of its own. */
+int fs_tmpfs_many_mounts(void)
+{
+	enum { MOUNTS = 48 };
+	struct stat st;
+	int i;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t", 0755), 0);
+	for (i = 0; i < MOUNTS; i++)
+	{
+		EXPECT(S5(SYS_mount, "none", "t", "tmpfs", 0, 0), 0);
+		EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "t/f", &st, 0), ENOENT);
+		EXPECT(S1(SYS_close, conf_creat("t/f", hello)), 0);
+	}
+	for (i = 0; i < MOUNTS; i++)
+	{
+		EXPECT(S4(SYS_newfstatat, AT_FDCWD, "t/f", &st, 0), 0);
+		EXPECT(S2(SYS_umount2, "t", 0), 0);
+	}
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "t/f", &st, 0), ENOENT);
+	return CONF_PASS;
+}
+
 static int fat_holds(const char *path, const char *want, long len)
 {
 	char buf[16];

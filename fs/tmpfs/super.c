@@ -9,9 +9,6 @@
 
 #include "tmpfs_internal.h"
 
-tmpfs_data_t *tmpfs_instances[TMPFS_MAX_DIRS] = {NULL};
-int num_tmpfs_instances = 0;
-
 /*
  * Inode numbers are unique across mounts, so a regular file is found by
  * number alone (vfs_inode_ops) until mounts carry a super_block. Every
@@ -23,20 +20,7 @@ tmpfs_file_t *tmpfs_files[TMPFS_FILE_BUCKETS];
 /* Every directory but the mount roots (ino 1), by number, for lookup. */
 tmpfs_inode_t *tmpfs_dirs[TMPFS_FILE_BUCKETS];
 
-int tmpfs_copy_path(char *dest, size_t dest_size, const char *src)
-{
-    size_t len;
-
-    if (!dest || dest_size == 0 || !src)
-        return -EINVAL;
-    len = strlen(src);
-    if (len >= dest_size)
-        return -ENAMETOOLONG;
-    memcpy(dest, src, len + 1);
-    return 0;
-}
-
-/* Get TMPFS instance for a given mount point */
+/* Linux shmem_default_max_blocks/_inodes: half of RAM, in pages. */
 void tmpfs_default_limits(tmpfs_data_t *tmpfs)
 {
     size_t total = 0;
@@ -48,50 +32,6 @@ void tmpfs_default_limits(tmpfs_data_t *tmpfs)
     tmpfs->max_inodes = total / 2;
     if (tmpfs->max_inodes < 1)
         tmpfs->max_inodes = 1;
-}
-
-int tmpfs_mount(const char *dev_name __attribute__((unused)),
-                       const char *dir_name)
-{
-    if (!dir_name)
-        return -EINVAL;
-
-    if (strlen(dir_name) >= sizeof(((tmpfs_data_t *)0)->mount_point))
-        return -ENAMETOOLONG;
-
-    if (tmpfs_get_instance(dir_name))
-        return 0;
-
-    if (num_tmpfs_instances >= TMPFS_MAX_DIRS)
-        return -ENOSPC;
-
-    tmpfs_data_t *tmpfs = (tmpfs_data_t *)kmalloc(sizeof(tmpfs_data_t));
-    if (!tmpfs)
-        return -ENOMEM;
-
-    memset(tmpfs, 0, sizeof(tmpfs_data_t));
-    tmpfs_default_limits(tmpfs);
-    strncpy(tmpfs->mount_point, dir_name, sizeof(tmpfs->mount_point) - 1);
-    tmpfs->mount_point[sizeof(tmpfs->mount_point) - 1] = '\0';
-
-    tmpfs_inode_t *root_inode = tmpfs_alloc_inode(tmpfs);
-    if (!root_inode) {
-        kfree(tmpfs);
-        return -ENOMEM;
-    }
-
-    root_inode->mode = S_IFDIR | 0755;
-    root_inode->uid = ROOT_UID;
-    root_inode->gid = ROOT_GID;
-    root_inode->is_dir = true;
-    strncpy(root_inode->name, "/", TMPFS_MAX_NAME_LEN);
-    root_inode->name[TMPFS_MAX_NAME_LEN] = '\0';
-    root_inode->parent = NULL;
-    root_inode->ino = 1;
-    tmpfs->root = root_inode;
-
-    tmpfs_instances[num_tmpfs_instances++] = tmpfs;
-    return 0;
 }
 
 /*
@@ -178,14 +118,11 @@ int tmpfs_parse_one(tmpfs_data_t *tmpfs, const char *key, const char *val)
 }
 
 /* Linux shmem_parse_options(): comma-separated, each one checked. */
-int tmpfs_parse_options(const char *dir, const char *data)
+static int tmpfs_parse_options(tmpfs_data_t *tmpfs, const char *data)
 {
-    tmpfs_data_t *tmpfs = tmpfs_get_instance(dir);
     char opt[64];
     const char *p = data;
 
-    if (!tmpfs)
-        return -ENODEV;
     while (*p)
     {
         size_t len = 0;
@@ -212,95 +149,52 @@ int tmpfs_parse_options(const char *dir, const char *data)
     return 0;
 }
 
-int tmpfs_umount(const char *dir_name)
+static int tmpfs_fill_super(struct super_block *sb, const struct fs_context *fc)
 {
-    tmpfs_data_t *tmpfs = NULL;
-    int idx = -1;
-
-    if (!dir_name)
-        return -EINVAL;
-
-    for (int i = 0; i < num_tmpfs_instances; i++)
-    {
-        if (tmpfs_instances[i] &&
-            strcmp(tmpfs_instances[i]->mount_point, dir_name) == 0)
-        {
-            idx = i;
-            tmpfs = tmpfs_instances[i];
-            break;
-        }
-    }
+    tmpfs_data_t *tmpfs = kcalloc(1, sizeof(*tmpfs));
+    tmpfs_inode_t *root;
 
     if (!tmpfs)
-        return -ENOENT;
+        return -ENOMEM;
+    tmpfs->vsb = sb;
+    sb->s_fs_info = tmpfs;
+    sb->s_root_ino = TMPFS_ROOT_INO;
+    tmpfs_default_limits(tmpfs);
+    root = tmpfs_alloc_inode(tmpfs);
+    if (!root)
+        return -ENOMEM;
+    root->mode = S_IFDIR | 0755;
+    root->uid = ROOT_UID;
+    root->gid = ROOT_GID;
+    root->is_dir = true;
+    strcpy(root->name, "/");
+    root->ino = TMPFS_ROOT_INO;
+    tmpfs->root = root;
+    return fc->options ? tmpfs_parse_options(tmpfs, fc->options) : 0;
+}
 
-    if (tmpfs->root)
+/* devtmpfs takes the options of mount(2) and has none of its own. */
+static int devtmpfs_fill_super(struct super_block *sb,
+                               const struct fs_context *fc)
+{
+    const struct fs_context plain = { .source = fc->source };
+
+    return tmpfs_fill_super(sb, &plain);
+}
+
+static void tmpfs_kill_sb(struct super_block *sb)
+{
+    tmpfs_data_t *tmpfs = sb->s_fs_info;
+
+    if (tmpfs && tmpfs->root)
         tmpfs_free_inode(tmpfs, tmpfs->root);
-
     kfree(tmpfs);
-
-    for (int i = idx; i < num_tmpfs_instances - 1; i++)
-        tmpfs_instances[i] = tmpfs_instances[i + 1];
-
-    tmpfs_instances[num_tmpfs_instances - 1] = NULL;
-    num_tmpfs_instances--;
-    return 0;
 }
 
-struct vfs_fstype tmpfs_fs_type = {
-    .name  = "tmpfs",
-    .alias = "ramfs",
-    .fs_flags = FS_NOSUID_DEFAULT,
-    .ops   = &tmpfs_fs_ops,
-    .mount = tmpfs_mount,
-    .umount = tmpfs_umount,
-    .fill_super = tmpfs_fill_super,
-    .parse_options = tmpfs_parse_options,
-    .statfs = tmpfs_statfs,
-    .next  = NULL,
-};
-
-/*
- * devtmpfs (Linux drivers/base/devtmpfs.c over shmem): the tmpfs the
- * kernel mounts on /dev and fills with the registered device nodes. One
- * tree: mounting it again where it is changes nothing.
- */
-struct vfs_fstype devtmpfs_fs_type = {
-    .name  = "devtmpfs",
-    .fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE,
-    .ops   = &tmpfs_fs_ops,
-    .mount = tmpfs_mount,
-    .umount = tmpfs_umount,
-    .fill_super = tmpfs_fill_super,
-    .statfs = tmpfs_statfs,
-    .next  = NULL,
-};
-
-/* TMPFS API functions for VFS integration */
-
-int tmpfs_fill_super(struct super_block *vsb, const char *dir)
+static int tmpfs_statfs(struct super_block *sb, struct ir0_statfs *buf)
 {
-    tmpfs_data_t *tmpfs = tmpfs_get_instance(dir);
+    const tmpfs_data_t *tmpfs = sb->s_fs_info;
 
-    if (!tmpfs)
-        return -ENODEV;
-    tmpfs->vsb = vsb;
-    vsb->s_fs_info = tmpfs;
-    return 0;
-}
-
-int tmpfs_statfs(const char *path, struct ir0_statfs *buf)
-{
-    tmpfs_data_t *tmpfs;
-
-    if (!path || !buf)
-        return -EINVAL;
-
-    tmpfs = tmpfs_get_instance_for_path(path);
-    if (!tmpfs)
-        return -ENODEV;
-
-    memset(buf, 0, sizeof(*buf));
     buf->f_type = IR0_TMPFS_MAGIC;
     buf->f_bsize = TMPFS_PAGE;
     buf->f_frsize = TMPFS_PAGE;
@@ -313,10 +207,34 @@ int tmpfs_statfs(const char *path, struct ir0_statfs *buf)
     return 0;
 }
 
+struct vfs_fstype tmpfs_fs_type = {
+    .name  = "tmpfs",
+    .alias = "ramfs",
+    .fs_flags = FS_NOSUID_DEFAULT,
+    .ops   = &tmpfs_fs_ops,
+    .fill_super = tmpfs_fill_super,
+    .kill_sb = tmpfs_kill_sb,
+    .statfs = tmpfs_statfs,
+};
+
+/*
+ * devtmpfs (Linux drivers/base/devtmpfs.c over shmem): the tmpfs the
+ * kernel mounts on /dev and fills with the registered device nodes. One
+ * tree: mounting it again where it is changes nothing.
+ */
+struct vfs_fstype devtmpfs_fs_type = {
+    .name  = "devtmpfs",
+    .fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE,
+    .ops   = &tmpfs_fs_ops,
+    .fill_super = devtmpfs_fill_super,
+    .kill_sb = tmpfs_kill_sb,
+    .statfs = tmpfs_statfs,
+};
+
 /* devpts reports its own magic (Linux DEVPTS_SUPER_MAGIC). */
-int devpts_statfs(const char *path, struct ir0_statfs *buf)
+static int devpts_statfs(struct super_block *sb, struct ir0_statfs *buf)
 {
-    int ret = tmpfs_statfs(path, buf);
+    int ret = tmpfs_statfs(sb, buf);
 
     if (ret == 0)
         buf->f_type = IR0_DEVPTS_MAGIC;
@@ -333,5 +251,4 @@ struct vfs_fstype devpts_fs_type = {
     .ops   = &tmpfs_fs_ops,
     .statfs = devpts_statfs,
     .view_of = "/dev/pts",
-    .next  = NULL,
 };

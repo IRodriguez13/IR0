@@ -103,7 +103,7 @@ int e2_bfree(uint32_t *free_blocks, uint32_t *reserved)
 {
 	struct ir0_statfs sfs;
 
-	if (ext2_fs_type.statfs("/", &sfs) != 0)
+	if (ext2_fs_type.statfs(&sb, &sfs) != 0)
 		return -EIO;
 	*free_blocks = (uint32_t)sfs.f_bfree;
 	/* What is left for a user: f_bavail leaves the reserve out. */
@@ -120,55 +120,64 @@ struct inode *inode_orphan(struct super_block *sb, ino_t ino)
 
 int e2_mount(const char *path)
 {
+	const struct fs_context fc = { .source = "/dev/hdb" };
 	int ret;
 
 	image = open(path, 2);
 	if (image < 0)
 		return -EIO;
-	ret = ext2_fs_type.mount("/dev/hdb", "/");
+	memset(&sb, 0, sizeof(sb));
 	sb.s_op = ext2_fs_type.ops;
-	return ret != 0 ? ret : ext2_fs_type.fill_super(&sb, "/");
+	ret = ext2_fs_type.fill_super(&sb, &fc);
+	if (ret != 0)
+		sb.s_fs_info = NULL;
+	return ret;
 }
 
 /* -EIO when the free counts make no sense. */
 int e2_umount(void)
 {
 	struct ir0_statfs sfs;
-	int ret = ext2_fs_type.statfs("/", &sfs);
+	int ret = ext2_fs_type.statfs(&sb, &sfs);
 
 	if (ret == 0 && (sfs.f_bfree > sfs.f_blocks || sfs.f_ffree > sfs.f_files))
 		ret = -EIO;
-	if (ext2_fs_type.umount("/") != 0)
-		ret = -EIO;
+	ext2_fs_type.kill_sb(&sb);
 	return close(image) != 0 ? -EIO : ret;
 }
 
-int e2_stat(const char *path, struct e2_stat *out)
-{
-	stat_t st;
-	int ret = ext2_fs_type.ops->stat(path, &st);
-
-	if (ret == 0)
-	{
-		out->size = (uint64_t)st.st_size;
-		out->nlink = st.st_nlink;
-	}
-	return ret;
-}
-
-/* The inode of @path, as the VFS makes it. */
+/* The inode of @path, as the walk of the VFS finds it. */
 static int inode_at(const char *path, struct inode *inode)
 {
+	char name[256];
 	stat_t st;
-	int ret = ext2_fs_type.ops->stat(path, &st);
+	int ret;
 
 	memset(inode, 0, sizeof(*inode));
-	if (ret != 0)
-		return ret;
 	inode->i_sb = &sb;
-	inode->i_ino = st.st_ino;
-	inode->i_mode = st.st_mode & S_IFMT;
-	return 0;
+	inode->i_ino = sb.s_root_ino;
+	inode->i_mode = S_IFDIR;
+	for (;;)
+	{
+		size_t len;
+
+		path += strspn(path, "/");
+		len = strcspn(path, "/");
+		if (len == 0)
+			return 0;
+		if (len >= sizeof(name))
+			return -ENAMETOOLONG;
+		if (!S_ISDIR(inode->i_mode))
+			return -ENOTDIR;
+		memcpy(name, path, len);
+		name[len] = '\0';
+		ret = ext2_fs_type.ops->iops->lookup(inode, name, &st);
+		if (ret != 0)
+			return ret;
+		inode->i_ino = st.st_ino;
+		inode->i_mode = st.st_mode & S_IFMT;
+		path += len;
+	}
 }
 
 /* The directory that holds @path; *@name: its last component. */
@@ -186,6 +195,22 @@ static int parent_at(const char *path, struct inode *dir, const char **name)
 	*name = slash + 1;
 	ret = inode_at(parent, dir);
 	return ret == 0 && !S_ISDIR(dir->i_mode) ? -ENOTDIR : ret;
+}
+
+int e2_stat(const char *path, struct e2_stat *out)
+{
+	struct inode inode;
+	stat_t st;
+	int ret = inode_at(path, &inode);
+
+	if (ret == 0)
+		ret = ext2_fs_type.ops->iops->stat(&inode, &st);
+	if (ret == 0)
+	{
+		out->size = (uint64_t)st.st_size;
+		out->nlink = st.st_nlink;
+	}
+	return ret;
 }
 
 _Static_assert(sizeof(struct e2_dirent) == sizeof(struct vfs_dirent),

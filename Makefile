@@ -765,7 +765,6 @@ LIB_OBJS = \
     drivers/input/input.o \
     drivers/input/keymap.o \
     fs/utimens.o \
-    fs/mount_prefix.o \
     drivers/block/blockdev.o \
     drivers/block/genhd.o \
     drivers/block/buffer.o \

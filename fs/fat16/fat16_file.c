@@ -237,30 +237,3 @@ void fat16_fill_stat(const struct fat16_ent_ref *ref, stat_t *buf)
 	buf->st_nlink = ref->detached ? 0 : 1;
 	buf->st_ino = fat16_ref_ino(ref);
 }
-
-int fat16_disk_stat(const char *path, stat_t *buf)
-{
-	char rel[FAT16_MAX_PATH];
-	int at_root = 0;
-	struct fat16_vol *v;
-	struct fat16_ent_ref ref;
-	int ret;
-
-	if (!buf)
-		return -EFAULT;
-	v = fat16_find_mount(path, rel, sizeof(rel), &at_root);
-	if (!v)
-		return -ENODEV;
-	memset(buf, 0, sizeof(*buf));
-	if (at_root)
-	{
-		buf->st_mode = S_IFDIR | 0777;
-		buf->st_nlink = 1;
-		return 0;
-	}
-	ret = fat16_resolve_path(v, rel, 0, NULL, 0, &ref, NULL, NULL);
-	if (ret != 0)
-		return ret;
-	fat16_fill_stat(&ref, buf);
-	return 0;
-}

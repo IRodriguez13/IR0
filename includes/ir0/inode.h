@@ -38,8 +38,9 @@ struct super_block
 	int s_inodes; /* cached inodes: umount is EBUSY while any is held */
 	int s_orphans; /* of those, the ones without a name (I_ORPHAN) */
 	int s_detached; /* a mount of it left the tables (fs-op lock) */
-	/* The name its backend was mounted at, which umount gives it back. */
-	char *s_backend;
+	ino_t s_root_ino; /* the root directory; 0 for one without a number */
+	/* Generated files: the path of the root, NULL for "" (<ir0/libfs.h>). */
+	const char *s_root_name;
 };
 
 /*
@@ -85,11 +86,15 @@ struct inode
 /*
  * The inode of the file @st describes on @sb, which has inode operations,
  * with one more reference, or NULL. A new inode gets its backend state
- * from iops->open_inode for backend @path. Called under the fs-op lock
+ * from iops->open_inode, for name @name of directory @dir (NULL: the root
+ * of @sb). Called under the fs-op lock
  * that resolved @st. st_ino 0 is a file with no number (Linux new_inode()
  * for proc's pid entries): every call makes a new inode, never cached.
  */
-struct inode *iget(struct super_block *sb, const char *path, const stat_t *st);
+struct inode *iget(struct super_block *sb, struct inode *dir, const char *name,
+		   const stat_t *st);
+/* The root directory of @sb, with one more reference, or NULL. */
+struct inode *iget_root(struct super_block *sb);
 /*
  * The file cached as number @from of @sb, if any, is number @to now: a
  * filesystem that numbers a file by where its entry is moved it. Under the

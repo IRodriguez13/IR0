@@ -15,7 +15,6 @@
 #include <fs/vfs.h>
 
 static struct vfs_ops fat16_ops = {
-	.stat = fat16_disk_stat,
 	.iops = &fat16_inode_ops,
 };
 
@@ -23,8 +22,6 @@ struct vfs_fstype fat16_fs_type = {
 	.name = "fat16",
 	.fs_flags = FS_REQUIRES_DEV,
 	.ops = &fat16_ops,
-	.mount = fat16_disk_mount,
-	.umount = fat16_disk_umount,
-	.fill_super = fat16_disk_fill_super,
-	.next = NULL,
+	.fill_super = fat16_fill_super,
+	.kill_sb = fat16_kill_sb,
 };

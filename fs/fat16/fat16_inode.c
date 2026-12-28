@@ -34,32 +34,25 @@ int fat16_inode_ref(struct fat16_inode *fi)
 	return ret;
 }
 
-int fat16_iopen(struct inode *inode, const char *path)
+int fat16_iopen(struct inode *inode, struct inode *dir, const char *name)
 {
-	char rel[FAT16_MAX_PATH];
-	int at_root = 0;
-	struct fat16_vol *v;
-	struct fat16_inode *fi;
-	int ret;
+	const struct fat16_inode *parent = dir ? dir->i_private : NULL;
+	struct fat16_inode *fi = kcalloc(1, sizeof(*fi));
+	int ret = 0;
 
-	v = fat16_find_mount(path, rel, sizeof(rel), &at_root);
-	if (!v)
-		return -ENOENT;
-	fi = kcalloc(1, sizeof(*fi));
 	if (!fi)
 		return -ENOMEM;
-	fi->v = v;
-	if (at_root)
-	{
+	fi->v = inode->i_sb->s_fs_info;
+	if (!dir)
 		fi->root = 1;
-		inode->i_private = fi;
-		return 0;
-	}
-	ret = fat16_resolve_path(v, rel, 0, NULL, 0, &fi->ref, NULL, NULL);
+	else
+		ret = fat16_find_in_dir(fi->v, parent->root,
+					parent->root ? 0 : parent->ref.de.cluster_lo,
+					name, &fi->ref);
 	if (ret != 0)
 	{
 		kfree(fi);
-		return ret;
+		return -ENOENT;
 	}
 	inode->i_private = fi;
 	return 0;

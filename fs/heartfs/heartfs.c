@@ -504,33 +504,24 @@ static struct vfs_ops heartfs_ops = {
 };
 
 /*
- * Backend paths are absolute, so heartfs mounts only at /heart.
  * /heart/dennis stays on the filesystem that holds it (disk, with an
  * optional 9p share at /heart/dennis/src): bind it before /heart covers it.
  */
-static int heartfs_mount(const char *dev, const char *dir)
+static int heartfs_fill_super(struct super_block *sb, const struct fs_context *fc)
 {
-    int ret;
+    int ret = vfs_bind_mount(HEART_DENNIS, HEART_DENNIS, 0);
 
-    (void)dev;
-    if (!dir || strcmp(dir, HEART_ROOT) != 0)
-        return -EINVAL;
-    ret = vfs_bind_mount(HEART_DENNIS, HEART_DENNIS, 0);
+    (void)fc;
     if (ret != 0 && ret != -EBUSY)
         return ret;
+    sb->s_root_name = HEART_ROOT;
     heart_fill_meta_buffers();
     return 0;
 }
 
-static int heartfs_umount(const char *dir)
+static int heartfs_statfs(struct super_block *sb, struct ir0_statfs *buf)
 {
-    (void)dir;
-    return -EBUSY;
-}
-
-static int heartfs_statfs(const char *path, struct ir0_statfs *buf)
-{
-    (void)path;
+    (void)sb;
     buf->f_type = IR0_HEARTFS_MAGIC;
     buf->f_bsize = 4096;
     buf->f_frsize = 4096;
@@ -542,7 +533,6 @@ struct vfs_fstype heartfs_fs_type = {
     .name = "heartfs",
     .fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE,
     .ops = &heartfs_ops,
-    .mount = heartfs_mount,
-    .umount = heartfs_umount,
+    .fill_super = heartfs_fill_super,
     .statfs = heartfs_statfs,
 };

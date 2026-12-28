@@ -9,7 +9,6 @@
 #include <ir0/kmem.h>
 #include <ir0/errno.h>
 #include <ir0/inode.h>
-#include <ir0/mount_prefix.h>
 #include <ir0/stat.h>
 #include <string.h>
 
@@ -23,9 +22,7 @@
 
 struct fat16_vol
 {
-	int in_use;
 	dev_t dev;
-	char mount_path[FAT16_MAX_PATH];
 	uint32_t base_lba;
 	uint16_t bytes_per_sector;
 	uint8_t sectors_per_cluster;
@@ -40,7 +37,6 @@ struct fat16_vol
 	struct super_block *sb; /* the VFS mount (fill_super) */
 };
 
-extern struct fat16_vol g_vols[FAT16_MAX_MOUNTS];
 
 struct fat16_dirent
 {
@@ -105,7 +101,6 @@ int fat16_read_root_raw(struct fat16_vol *v, uint8_t **buf_out, uint32_t *bytes_
 int fat16_write_root_raw(struct fat16_vol *v, const uint8_t *buf);
 int fat16_write_dirent_at(struct fat16_vol *v, const struct fat16_ent_ref *ref);
 int fat16_dir_is_empty(struct fat16_vol *v, uint16_t dir_cluster);
-char *fat16_strtok(char *s, char **save);
 int fat16_ireaddir(struct inode *dir, struct vfs_dirent *entries, int max);
 int fat16_dir_where(struct fat16_inode *fi, int *at_root, uint16_t *cluster);
 int fat16_icreate(struct inode *dir, const char *name, mode_t mode);
@@ -117,17 +112,15 @@ int fat16_irename(struct inode *old_dir, const char *old_name,
 int fat16_ensure_size(struct fat16_vol *v, struct fat16_ent_ref *ref, size_t need);
 void fat16_fill_stat(const struct fat16_ent_ref *ref, stat_t *buf);
 int fat16_inode_ref(struct fat16_inode *fi);
-int fat16_iopen(struct inode *inode, const char *path);
+int fat16_iopen(struct inode *inode, struct inode *dir, const char *name);
 int fat16_istat(struct inode *inode, stat_t *buf);
 int fat16_itruncate(struct inode *inode, size_t length);
 int fat16_ilookup(struct inode *dir, const char *name, stat_t *st);
 void fat16_ievict(struct inode *inode);
 void fat16_irelease(struct inode *inode);
-struct fat16_vol *fat16_find_mount(const char *vfs_path, char *rel, size_t rel_sz, int *at_root);
 int fat16_read_sectors(struct fat16_vol *v, uint32_t rel_lba, uint8_t count, void *buf);
 int fat16_write_sectors(struct fat16_vol *v, uint32_t rel_lba, uint8_t count, const void *buf);
 int fat16_bad_83_char(char c);
-int fat16_resolve_path(struct fat16_vol *v, const char *rel, int want_parent, char *leaf_out, size_t leaf_sz, struct fat16_ent_ref *out, int *parent_at_root, uint16_t *parent_cluster);
 ino_t fat16_ref_ino(const struct fat16_ent_ref *ref);
 int fat16_load_dir_buf(struct fat16_vol *v, int at_root, uint16_t dir_cluster, uint8_t **buf_out, uint32_t *bytes_out);
 int fat16_store_dir_buf(struct fat16_vol *v, int at_root, uint16_t dir_cluster, const uint8_t *buf, uint32_t bytes);

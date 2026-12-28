@@ -9,39 +9,6 @@
 
 #include "simplefs_internal.h"
 
-int simplefs_relname(const char *mount_path, const char *full_path, char *name, size_t name_sz, int *at_root)
-{
-    const char *rel;
-    const char *slash;
-
-    *at_root = 0;
-    if (strcmp(full_path, mount_path) == 0)
-    {
-        *at_root = 1;
-        name[0] = '\0';
-        return 0;
-    }
-
-    rel = full_path + strlen(mount_path);
-    if (rel[0] == '/')
-        rel++;
-    if (rel[0] == '\0')
-    {
-        *at_root = 1;
-        name[0] = '\0';
-        return 0;
-    }
-
-    slash = strchr(rel, '/');
-    if (slash)
-        return -ENOTSUPP;
-    if (strlen(rel) >= name_sz)
-        return -ENAMETOOLONG;
-    strncpy(name, rel, name_sz - 1);
-    name[name_sz - 1] = '\0';
-    return 0;
-}
-
 simplefs_entry_t *simplefs_find_entry(simplefs_store_t *store, const char *name)
 {
     for (int i = 0; i < SIMPLEFS_MAX_ENTRIES; i++)

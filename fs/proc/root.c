@@ -195,40 +195,20 @@ static struct vfs_ops procfs_ops = {
 	.iops = &procfs_inode_ops,
 };
 
-static int procfs_mount(const char *dev, const char *dir)
-{
-	(void)dev;
-	/* Linux mounts proc on any directory, not only /proc. */
-	if (!dir || !dir[0])
-		return -EINVAL;
-	pseudo_fs_nodes_register_all();
-	return 0;
-}
-
-static int procfs_umount(const char *dir)
-{
-	(void)dir;
-	return -EBUSY;
-}
-
 /*
  * Linux proc_fill_super(): a proc mount shows the pid namespace of the
  * task that mounted it (proc_fs_info.pid_ns), whoever reads it.
  */
-static int procfs_fill_super(struct super_block *sb, const char *dir)
+static int procfs_fill_super(struct super_block *sb, const struct fs_context *fc)
 {
 	struct pid_namespace *ns = task_active_pid_ns(process_get_current());
 
-	(void)dir;
+	(void)fc;
+	pseudo_fs_nodes_register_all();
+	sb->s_root_name = "/proc";
 	get_pid_ns(ns);
 	sb->s_fs_info = ns;
 	return 0;
-}
-
-/* The proc at /proc already is the mounter's: nothing new is mounted. */
-static int procfs_test_super(struct super_block *sb)
-{
-	return sb->s_fs_info == task_active_pid_ns(process_get_current());
 }
 
 static void procfs_kill_sb(struct super_block *sb)
@@ -237,9 +217,9 @@ static void procfs_kill_sb(struct super_block *sb)
 	sb->s_fs_info = NULL;
 }
 
-static int procfs_statfs(const char *path, struct ir0_statfs *buf)
+static int procfs_statfs(struct super_block *sb, struct ir0_statfs *buf)
 {
-	(void)path;
+	(void)sb;
 	buf->f_type = IR0_PROC_SUPER_MAGIC;
 	buf->f_bsize = 4096;
 	buf->f_frsize = 4096;
@@ -249,12 +229,10 @@ static int procfs_statfs(const char *path, struct ir0_statfs *buf)
 
 struct vfs_fstype proc_fs_type = {
 	.name = "proc",
-	.fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE,
+	/* Not FS_SINGLE_INSTANCE: libselinux mounts another and detaches it. */
+	.fs_flags = FS_NOSUID_DEFAULT | FS_NO_DCACHE,
 	.ops = &procfs_ops,
-	.mount = procfs_mount,
-	.umount = procfs_umount,
 	.statfs = procfs_statfs,
 	.fill_super = procfs_fill_super,
-	.test_super = procfs_test_super,
 	.kill_sb = procfs_kill_sb,
 };

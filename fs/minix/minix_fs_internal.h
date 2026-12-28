@@ -49,7 +49,6 @@ typedef struct minix_fs_info
 } minix_fs_info_t;
 
 extern minix_fs_info_t minix_fs;
-extern bool root_inode_cached;
 
 /* Internal helpers shared across the split implementation. */
 void minix_dirent_name(const minix_dir_entry_t *e, char out[MINIX_NAME_LEN + 1]);
@@ -58,7 +57,6 @@ int minix_sync_zone_bitmap(void);
 bool minix_root_block_present(void);
 int minix_sync_inode_bitmap(void);
 int minix_read_inode(uint32_t inode_num, minix_inode_t *inode);
-int minix_lookup(const char *pathname, minix_inode_t *out, uint16_t *ino_out);
 void minix_inode_truncate_zones(minix_inode_t *inode, uint16_t inode_num,
                                 size_t old_size, size_t new_size);
 

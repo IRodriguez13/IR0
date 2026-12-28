@@ -31,33 +31,6 @@ void simplefs_root_stat(stat_t *buf)
     buf->st_nlink = 1;
 }
 
-int simplefs_stat(const char *path, stat_t *buf)
-{
-    char name[SIMPLEFS_MAX_NAME_LEN + 1];
-    int at_root = 0;
-    int rc = 0;
-    simplefs_mount_t *mnt;
-    simplefs_entry_t *e;
-
-    if (!buf)
-        return -EFAULT;
-    mnt = simplefs_context_mount(path, name, &at_root, &rc);
-    if (!mnt)
-        return rc;
-
-    memset(buf, 0, sizeof(*buf));
-    if (at_root)
-    {
-        simplefs_root_stat(buf);
-        return 0;
-    }
-
-    e = simplefs_find_entry(mnt->store, name);
-    if (!e)
-        return -ENOENT;
-    return simplefs_stat_entry(e, buf);
-}
-
 int simplefs_read_entry(simplefs_entry_t *e, void *buf, size_t count, size_t *bytes_read, off_t offset)
 {
     size_t avail;

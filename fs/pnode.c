@@ -83,7 +83,7 @@ static int pnode_join(char *out, const char *top, const char *rel)
 }
 
 /*
- * Where the directory @bp (a backend path of the filesystem of @sb) is
+ * Where the directory @bp (a path of the filesystem of @sb) is
  * under @t, into @where: 0, or -ENOENT when @t does not show it.
  */
 static int pnode_where(const char *bp, const struct super_block *sb,
@@ -93,7 +93,7 @@ static int pnode_where(const char *bp, const struct super_block *sb,
 
 	if (t->sb != sb)
 		return -ENOENT;
-	rel = pnode_below(t->backend_path, bp);
+	rel = pnode_below(t->root_path, bp);
 	/* Its root is no mountpoint of a mount of it. */
 	if (!rel || rel[0] == '\0')
 		return -ENOENT;
@@ -267,7 +267,7 @@ int propagate_mnt(struct vfs_mount *dest, struct vfs_mount *const *tree,
 	{
 		const char *rel = pnode_below(dest->path, tree[0]->path);
 
-		ret = rel ? pnode_join(ev.bp, dest->backend_path, rel) : -EINVAL;
+		ret = rel ? pnode_join(ev.bp, dest->root_path, rel) : -EINVAL;
 	}
 	if (ret == 0)
 	{
@@ -371,7 +371,7 @@ void propagate_umount(struct vfs_mount *parent, const char *mountpoint,
 		return;
 	rel = pnode_below(parent->path, mountpoint);
 	/* Too long a path for a copy under @parent: no copy has it. */
-	if (!rel || pnode_join(bp, parent->backend_path, rel))
+	if (!rel || pnode_join(bp, parent->root_path, rel))
 		return;
 	pnode_umount_group(parent, parent->mnt_group_id, bp, where);
 	for (ns = mnt_ns_list; ns; ns = ns->next_ns)

@@ -17,7 +17,6 @@
 #include <kernel/entry/syscalls.h>
 #include "../../drivers/storage/partition.h"
 #include "../../fs/devfs_internal.h"
-#include "../../fs/tmpfs/tmpfs.h"
 #include "../../net/ip.h"
 #include <config.h>
 #include <linux/fs.h>
@@ -563,7 +562,8 @@ void ktest_mount_tmpfs_contract(void)
 	memcpy(long_tmpfs_name, "/mntkt/", sizeof("/mntkt/") - 1);
 	memset(long_tmpfs_name + sizeof("/mntkt/") - 1, 'x', 256);
 	long_tmpfs_name[sizeof(long_tmpfs_name) - 1] = '\0';
-	KASSERT_EQ(tmpfs_create_file(long_tmpfs_name, 0644), -ENAMETOOLONG);
+	KASSERT_EQ(sys_open(long_tmpfs_name, KTEST_O_CREAT | KTEST_O_RDWR, 0644),
+		   -ENAMETOOLONG);
 
 	/* Linux mount(2) stacks a second tmpfs; umount peels the top. */
 	int64_t dup = sys_mount("none", "/mntkt", "tmpfs", 0, NULL);
@@ -580,15 +580,12 @@ void ktest_mount_tmpfs_contract(void)
 	int64_t w = sys_write((int)file_fd, msg, strlen(msg));
 	KASSERT_EQ(w, (int64_t)strlen(msg));
 	sys_close((int)file_fd);
-	size_t backend_count = 123;
-	char backend_byte = 0;
-	KASSERT_EQ(tmpfs_read_file("/mntkt/mount_probe.txt", &backend_byte, 1,
-				    &backend_count, (off_t)-1), -EINVAL);
-	KASSERT_EQ(backend_count, (size_t)0);
-	backend_count = 123;
-	KASSERT_EQ(tmpfs_write_file("/mntkt/mount_probe.txt", &backend_byte, 0,
-				     &backend_count, 4096), 0);
-	KASSERT_EQ(backend_count, (size_t)0);
+	struct vfs_file *probe;
+	char probe_byte = 0;
+	KASSERT_EQ(vfs_open("/mntkt/mount_probe.txt", IR0_O_RDWR, 0, &probe), 0);
+	KASSERT_EQ(vfs_pread(probe, &probe_byte, 1, (off_t)-1), -EINVAL);
+	KASSERT_EQ(vfs_pwrite(probe, &probe_byte, 0, 4096), 0);
+	vfs_close(probe);
 
 	struct ir0_statfs written_fs;
 	memset(&written_fs, 0, sizeof(written_fs));

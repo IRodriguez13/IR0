@@ -40,10 +40,8 @@ struct vfs_dirent;
 #define FS_REQUIRES_DEV   1 /* the mount source is a block device (Linux) */
 #define FS_NOSUID_DEFAULT 2 /* new mounts start MS_NOSUID (pseudo, in-RAM) */
 /*
- * Every mount of this type can show the same tree (Linux proc, sysfs).
- * A remount of the same superblock succeeds without a second record,
- * except proc: libselinux remounts /proc and later umount2(MNT_DETACH)s
- * it, so that remount stacks as Linux do_new_mount() does.
+ * Every mount of this type can show the same tree (Linux sysfs): mounting
+ * it where it already is succeeds without a second record.
  */
 #define FS_SINGLE_INSTANCE 4
 /* Names can change behind the VFS: no dentry is kept (super_block SB_NOCACHE). */
@@ -62,15 +60,24 @@ struct ir0_swap_extents;
 struct super_block;
 struct dentry;
 struct inode;
+/* What mount(2) was given (Linux struct fs_context). */
+struct fs_context {
+    const char *source;  /* the device, or a name without meaning; or NULL */
+    const char *options; /* "a=1,b", or NULL; -EINVAL for one not known */
+};
+
 struct vfs_fstype {
     const char *name;
     const char *alias;
     int fs_flags;
     struct vfs_ops *ops;
-    int (*mount)(const char *dev, const char *dir);
-    int (*umount)(const char *dir);
-    int (*statfs)(const char *path, struct ir0_statfs *buf);
-    int (*fill_super)(struct super_block *sb, const char *dir);
+    /*
+     * Read the filesystem @fc names into @sb, new and zeroed: s_fs_info is
+     * the filesystem's own, s_root_ino the number of its root directory. On
+     * an error kill_sb is called too, as in Linux.
+     */
+    int (*fill_super)(struct super_block *sb, const struct fs_context *fc);
+    int (*statfs)(struct super_block *sb, struct ir0_statfs *buf);
     /*
      * A single-instance type mounted where it is already: 1 when the mount
      * there, of @sb, is what a new one would be (nothing is mounted), 0
@@ -82,14 +89,11 @@ struct vfs_fstype {
      * or writable again (Linux reconfigure). Without it the VFS flag is all.
      */
     int (*remount)(struct super_block *sb, int rdonly);
-    /* The last mount of @sb went: what fill_super kept goes (Linux kill_sb). */
-    void (*kill_sb)(struct super_block *sb);
     /*
-     * The data of mount(2), a NUL-terminated string, for the mount just made
-     * on @dir, before fill_super: -EINVAL for an option it does not take
-     * fails the mount. A type without it ignores its data.
+     * The last mount of @sb went: write what is pending and free what
+     * fill_super kept, which may have got nowhere (s_fs_info NULL).
      */
-    int (*parse_options)(const char *dir, const char *data);
+    void (*kill_sb)(struct super_block *sb);
     /*
      * A type with no tree of its own: mounting it shows this directory of
      * another mount there (Linux's single-instance devpts). Its ops are
@@ -103,7 +107,7 @@ struct vfs_fstype {
 struct vfs_mount {
     int mnt_id; /* unique; 1 is above the root, and nobody's */
     char path[VFS_PATH_MAX];
-    char backend_path[VFS_PATH_MAX];
+    char root_path[VFS_PATH_MAX]; /* what it shows of its filesystem: "/", or a bind's */
     char dev[64];
     struct vfs_fstype *fs;
     struct super_block *sb; /* shared by the bind mounts of it */

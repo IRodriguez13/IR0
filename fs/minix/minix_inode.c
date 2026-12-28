@@ -59,107 +59,6 @@ int minix_read_inode(uint32_t inode_num, minix_inode_t *inode)
   return 0;
 }
 
-static minix_inode_t cached_root_inode;
-bool root_inode_cached = false;
-
-/*
- * Path walk that copies the inode onto the caller. find_inode() used to
- * return a pointer to one of two static buffers; a preempted stat() then
- * filled struct stat from whatever the next walk left there (or from a
- * second get_inode_number() walk that raced with exec/ls).
- */
-int minix_lookup(const char *pathname, minix_inode_t *out, uint16_t *ino_out)
-{
-  uint16_t current_inode_num = MINIX_ROOT_INODE;
-  minix_inode_t current_inode;
-  char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!path_copy)
-    return -ENOMEM;
-  char *token;
-  char *next;
-
-
-  if (!pathname || !out || !ino_out || !minix_fs.initialized)
-    return -EINVAL;
-
-  if (strcmp(pathname, "/") == 0)
-  {
-    int read_result = minix_read_inode(MINIX_ROOT_INODE, &cached_root_inode);
-
-    if (read_result != 0)
-    {
-      klog_debug_fmt("MINIX", "find_inode('/') read failed=%d", read_result);
-      return -EIO;
-    }
-    root_inode_cached = true;
-    memcpy(out, &cached_root_inode, sizeof(*out));
-    *ino_out = MINIX_ROOT_INODE;
-    return 0;
-  }
-
-  strncpy(path_copy, pathname, VFS_PATH_MAX - 1);
-  path_copy[VFS_PATH_MAX - 1] = '\0';
-
-  if (minix_read_inode(MINIX_ROOT_INODE, &current_inode) != 0)
-    return -EIO;
-
-  token = path_copy;
-  if (*token == '/')
-    token++;
-
-  if (*token == '\0')
-  {
-    memcpy(out, &current_inode, sizeof(*out));
-    *ino_out = current_inode_num;
-    return 0;
-  }
-
-  next = token;
-  while (*next && *next != '/')
-    next++;
-
-  if (*next == '/')
-    *next++ = '\0';
-  else
-    next = NULL;
-
-  while (token != NULL && *token != '\0')
-  {
-    uint16_t found_inode;
-
-    if ((current_inode.i_mode & MINIX_IFMT) != MINIX_IFDIR)
-      return -ENOTDIR;
-
-    found_inode = minix_fs_find_dir_entry(&current_inode, token);
-    if (found_inode == 0)
-      return -ENOENT;
-
-    current_inode_num = found_inode;
-    if (minix_read_inode(found_inode, &current_inode) != 0)
-      return -EIO;
-
-    if (next)
-    {
-      token = next;
-      while (*next && *next != '/')
-        next++;
-
-      if (*next == '/')
-        *next++ = '\0';
-      else
-        next = NULL;
-    }
-    else
-    {
-      token = NULL;
-    }
-  }
-
-  memcpy(out, &current_inode, sizeof(*out));
-  *ino_out = current_inode_num;
-  return 0;
-}
-
 uint16_t minix_fs_find_dir_entry(const minix_inode_t *dir_inode,
                                  const char *name)
 {
@@ -239,11 +138,6 @@ int minix_fs_write_inode(uint16_t inode_num, const minix_inode_t *inode)
     return -EIO;
   }
 
-  // Invalidate root cache if we wrote the root inode
-  if (inode_num == MINIX_ROOT_INODE)
-  {
-    root_inode_cached = false;
-  }
   return 0;
 }
 

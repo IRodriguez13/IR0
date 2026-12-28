@@ -158,6 +158,8 @@ void test_heartfs_vfs(void)
 		DT_REG, DT_REG, DT_DIR, DT_DIR, DT_DIR, DT_DIR, DT_DIR
 	};
 	const struct vfs_inode_ops *ops = heartfs_fs_type.ops->iops;
+	const struct fs_context fc = { .source = "heartfs" };
+	struct super_block sb = { 0 };
 	struct vfs_dirent ents[16];
 	struct ir0_statfs sfs;
 	char buf[64];
@@ -169,13 +171,12 @@ void test_heartfs_vfs(void)
 
 	ASSERT_STR_EQ(heartfs_fs_type.name, "heartfs");
 	ASSERT(heartfs_fs_type.fs_flags & FS_NOSUID_DEFAULT);
-	ASSERT_EQ(heartfs_fs_type.mount("heartfs", "/mnt"), -EINVAL);
-	ASSERT_EQ(heartfs_fs_type.mount("heartfs", "/heart"), 0);
+	ASSERT_EQ(heartfs_fs_type.fill_super(&sb, &fc), 0);
+	ASSERT_STR_EQ(sb.s_root_name, "/heart");
 	ASSERT_STR_EQ(g_bound_source, "/heart/dennis");
 	ASSERT_STR_EQ(g_bound_target, "/heart/dennis");
-	ASSERT_EQ(heartfs_fs_type.umount("/heart"), -EBUSY);
 	memset(&sfs, 0, sizeof(sfs));
-	ASSERT_EQ(heartfs_fs_type.statfs("/heart", &sfs), 0);
+	ASSERT_EQ(heartfs_fs_type.statfs(&(struct super_block){ 0 }, &sfs), 0);
 	ASSERT_EQ(sfs.f_type, IR0_HEARTFS_MAGIC);
 	ASSERT_EQ(sfs.f_blocks, 0U);
 

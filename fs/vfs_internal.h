@@ -85,9 +85,8 @@ int propagate_mnt(struct vfs_mount *dest, struct vfs_mount *const *tree,
 void propagate_umount(struct vfs_mount *parent, const char *mountpoint,
 		      char *scratch);
 
-/* Path of @path inside the filesystem that owns it (vfs.c). */
-int vfs_backend_path(struct vfs_ops *ops, const char *path,
-		     char *backend, size_t backend_size);
+/* What @path, a mounted name, is called in its filesystem ("/" its root). */
+int vfs_path_in_fs(const char *path, char *out, size_t size);
 
 /* Backend calls under the fs-op lock, on the backend path (vfs.c). */
 /*

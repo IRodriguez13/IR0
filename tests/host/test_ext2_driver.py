@@ -44,7 +44,6 @@ def build(tmp: Path) -> Path:
     sources = [(HERE / "ext2_stress.c", []), (HERE / "ext2_shim.c", KERNEL),
                (HERE / "host_kmem_stub.c", KERNEL),
                (HERE / "host_klog_stub.c", KERNEL),
-               (ROOT / "fs/mount_prefix.c", KERNEL),
                (ROOT / "mm/swap/swap_extents.c", KERNEL),
                (ROOT / "fs/permissions.c", KERNEL),
                (ROOT / "fs/posix_acl.c", KERNEL),

@@ -19,15 +19,16 @@
 #include <stdint.h>
 #include <ir0/types.h>
 
+struct fs_context;
+struct super_block;
+
 struct vfs_dirent;
 
-int fat16_disk_mount(const char *dev, const char *mount_dir);
-int fat16_disk_umount(const char *mount_dir);
+int fat16_fill_super(struct super_block *sb, const struct fs_context *fc);
+void fat16_kill_sb(struct super_block *sb);
 
-int fat16_disk_stat(const char *path, stat_t *buf);
 
 struct super_block;
 struct vfs_inode_ops;
 /* Inode operations (a file by its directory slot) and the mount hook. */
 extern const struct vfs_inode_ops fat16_inode_ops;
-int fat16_disk_fill_super(struct super_block *sb, const char *dir);

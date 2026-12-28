@@ -100,9 +100,9 @@ static inline bool minix_is_reg(const minix_inode_t *inode)
  * inicializar los builtins).
  */
 
-int minix_fs_stat(const char *pathname, stat_t *buf);
 /* Fill Linux-compatible statfs for the mounted MINIX volume (any @path). */
-int minix_fs_statfs(const char *path, struct ir0_statfs *buf);
+struct super_block;
+int minix_fs_statfs(struct super_block *sb, struct ir0_statfs *buf);
 
 // Operaciones de inodes
 /* Returns static storage. Copy immediately; prefer a VFS-serialized caller. */

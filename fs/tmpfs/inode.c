@@ -158,18 +158,6 @@ void tmpfs_node_stat(const tmpfs_inode_t *inode, stat_t *buf)
     tmpfs_times_to_stat(&inode->times, buf);
 }
 
-int tmpfs_stat(const char *path, stat_t *buf)
-{
-    if (!path || !buf)
-        return -EINVAL;
-    
-    tmpfs_inode_t *inode = tmpfs_find_inode(path);
-    if (!inode)
-        return -ENOENT;
-    tmpfs_node_stat(inode, buf);
-    return 0;
-}
-
 int tmpfs_istat(struct inode *inode, stat_t *buf)
 {
     tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);

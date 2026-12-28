@@ -97,7 +97,8 @@ struct vfs_inode_ops {
 	 */
 	bool unlocked_read;
 	int (*lookup)(struct inode *dir, const char *name, stat_t *st);
-	int (*open_inode)(struct inode *inode, const char *path);
+	int (*open_inode)(struct inode *inode, struct inode *dir,
+			  const char *name);
 	int (*stat)(struct inode *inode, stat_t *buf);
 	/*
 	 * Linux file_operations.open of a regular file: @f is open but for
@@ -157,11 +158,6 @@ struct vfs_inode_ops {
  * the byte count; backend read/write return 0 and set *bytes_*.
  */
 struct vfs_ops {
-	/*
-	 * The directory a mount shows, by its path in the filesystem. NULL
-	 * for generated files, whose inodes are paths (<ir0/libfs.h>).
-	 */
-	int (*stat)(const char *path, stat_t *buf);
 	const struct vfs_inode_ops *iops;
 };
 

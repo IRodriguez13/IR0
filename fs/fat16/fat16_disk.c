@@ -9,60 +9,6 @@
 
 #include "fat16_internal.h"
 
-struct fat16_vol g_vols[FAT16_MAX_MOUNTS];
-
-struct fat16_vol *fat16_find_mount(const char *vfs_path, char *rel, size_t rel_sz,
-					  int *at_root)
-{
-	size_t best = 0;
-	struct fat16_vol *best_vol = NULL;
-
-	if (!vfs_path || !rel || rel_sz == 0)
-		return NULL;
-
-	for (int i = 0; i < FAT16_MAX_MOUNTS; i++)
-	{
-		struct fat16_vol *v = &g_vols[i];
-		size_t mlen;
-
-		if (!v->in_use)
-			continue;
-		mlen = strlen(v->mount_path);
-		if (strncmp(vfs_path, v->mount_path, mlen) != 0)
-			continue;
-		if (!ir0_mount_prefix_boundary_ok(vfs_path, v->mount_path, mlen))
-			continue;
-		if (mlen >= best)
-		{
-			best = mlen;
-			best_vol = v;
-		}
-	}
-
-	if (!best_vol)
-		return NULL;
-
-	if (vfs_path[best] == '\0')
-	{
-		rel[0] = '\0';
-		*at_root = 1;
-		return best_vol;
-	}
-
-	if (vfs_path[best] == '/')
-		best++;
-
-	{
-		size_t rlen = strlen(vfs_path + best);
-
-		if (rlen >= rel_sz)
-			return NULL;
-		memcpy(rel, vfs_path + best, rlen + 1);
-	}
-	*at_root = 0;
-	return best_vol;
-}
-
 int fat16_read_sectors(struct fat16_vol *v, uint32_t rel_lba, uint8_t count,
 			      void *buf)
 {
@@ -326,142 +272,45 @@ int fat16_zero_cluster(struct fat16_vol *v, uint16_t cluster)
  * Resolve relative path under mount. If want_parent, fill leaf + parent dir
  * without requiring the leaf to exist (for create/mkdir).
  */
-int fat16_resolve_path(struct fat16_vol *v, const char *rel, int want_parent,
-			      char *leaf_out, size_t leaf_sz, struct fat16_ent_ref *out,
-			      int *parent_at_root, uint16_t *parent_cluster)
+/* A whole disk with no BPB: its first FAT partition. */
+static int fat16_read_super(struct fat16_vol *v, const char *source)
 {
-	char path[FAT16_MAX_PATH];
-	char *save = NULL;
-	char *tok;
-	int at_root = 1;
-	uint16_t cur_cluster = 0;
-	struct fat16_ent_ref cur;
-	int have = 0;
-	char *tokens[32];
-	int ntok = 0;
-	int i;
-
-	if (!rel || rel[0] == '\0')
-		return -EISDIR;
-	strncpy(path, rel, sizeof(path) - 1);
-	path[sizeof(path) - 1] = '\0';
-
-	tok = fat16_strtok(path, &save);
-	while (tok != NULL && ntok < 32)
-	{
-		tokens[ntok++] = tok;
-		tok = fat16_strtok(NULL, &save);
-	}
-
-	if (ntok == 0)
-		return -EISDIR;
-
-	for (i = 0; i < ntok; i++)
-	{
-		int last = (i == ntok - 1);
-
-		if (want_parent && last)
-		{
-			if (leaf_out && leaf_sz)
-			{
-				strncpy(leaf_out, tokens[i], leaf_sz - 1);
-				leaf_out[leaf_sz - 1] = '\0';
-			}
-			if (parent_at_root)
-				*parent_at_root = at_root;
-			if (parent_cluster)
-				*parent_cluster = cur_cluster;
-			return 0;
-		}
-
-		if (fat16_find_in_dir(v, at_root, cur_cluster, tokens[i], &cur) != 0)
-			return -ENOENT;
-		have = 1;
-		if (cur.de.attr & FAT_ATTR_DIR)
-		{
-			at_root = 0;
-			cur_cluster = cur.de.cluster_lo;
-		}
-		else if (!last)
-			return -ENOTDIR;
-	}
-
-	if (!have)
-		return -ENOENT;
-	if (out)
-		*out = cur;
-	return 0;
-}
-
-int fat16_disk_mount(const char *dev, const char *mount_dir)
-{
-	struct fat16_vol *slot = NULL;
 	struct vfs_bdev bdev;
-	dev_t disk;
-	uint32_t part_lba = 0;
 	uint8_t boot[512];
 	int ret;
-	char mount_norm[FAT16_MAX_PATH];
 
-	if (!dev || !mount_dir)
+	if (!source)
 		return -EINVAL;
-
-	for (int i = 0; i < FAT16_MAX_MOUNTS; i++)
+	ret = lookup_bdev(source, &bdev);
+	if (ret != 0)
+		return ret;
+	v->dev = bdev.dev;
+	if (bdev_read(v->dev, 0, 1, boot))
+		return -EIO;
+	if (fat16_disk_probe_bpb(boot, NULL) != 0)
 	{
-		if (!g_vols[i].in_use)
-		{
-			slot = &g_vols[i];
-			break;
-		}
+		if (fat16_find_fat16_partition(v->dev, &v->base_lba) != 0)
+			return -EINVAL;
+		if (bdev_read(v->dev, v->base_lba, 1, boot))
+			return -EIO;
 	}
-	if (!slot)
-		return -ENOSPC;
-
-	ret = lookup_bdev(dev, &bdev);
-	if (ret != 0)
-		return ret;
-	disk = bdev.dev;
-
-	/* A whole disk with no BPB: use its first FAT partition. */
-	if (bdev_read(disk, 0, 1, boot))
-		return -EIO;
-	if (fat16_disk_probe_bpb(boot, NULL) != 0 &&
-	    fat16_find_fat16_partition(disk, &part_lba) != 0)
-		return -EINVAL;
-
-	memset(slot, 0, sizeof(*slot));
-	slot->dev = disk;
-	slot->base_lba = part_lba;
-
-	if (bdev_read(disk, part_lba, 1, boot))
-		return -EIO;
-	ret = fat16_load_bpb(slot, boot);
-	if (ret != 0)
-		return ret;
-
-	strncpy(mount_norm, mount_dir, sizeof(mount_norm) - 1);
-	mount_norm[sizeof(mount_norm) - 1] = '\0';
-	if (mount_norm[0] != '/')
-		return -EINVAL;
-	strncpy(slot->mount_path, mount_norm, sizeof(slot->mount_path) - 1);
-	slot->mount_path[sizeof(slot->mount_path) - 1] = '\0';
-	slot->in_use = 1;
-	return 0;
+	return fat16_load_bpb(v, boot);
 }
 
-int fat16_disk_umount(const char *mount_dir)
+int fat16_fill_super(struct super_block *sb, const struct fs_context *fc)
 {
-	if (!mount_dir)
-		return -EINVAL;
-	for (int i = 0; i < FAT16_MAX_MOUNTS; i++)
-	{
-		if (g_vols[i].in_use && strcmp(g_vols[i].mount_path, mount_dir) == 0)
-		{
-			memset(&g_vols[i], 0, sizeof(g_vols[i]));
-			return 0;
-		}
-	}
-	return -ENOENT;
+	struct fat16_vol *v = kcalloc(1, sizeof(*v));
+
+	if (!v)
+		return -ENOMEM;
+	v->sb = sb;
+	sb->s_fs_info = v;
+	return fat16_read_super(v, fc->source);
+}
+
+void fat16_kill_sb(struct super_block *sb)
+{
+	kfree(sb->s_fs_info);
 }
 
 /*
@@ -473,18 +322,4 @@ ino_t fat16_ref_ino(const struct fat16_ent_ref *ref)
 	uint32_t dir = ref->at_root ? 0U : ref->dir_cluster;
 
 	return (ino_t)(((dir << 16) | (ref->index & 0xFFFFU)) + 1U);
-}
-
-int fat16_disk_fill_super(struct super_block *sb, const char *dir)
-{
-	for (int i = 0; i < FAT16_MAX_MOUNTS; i++)
-	{
-		if (g_vols[i].in_use && strcmp(g_vols[i].mount_path, dir) == 0)
-		{
-			g_vols[i].sb = sb;
-			sb->s_fs_info = &g_vols[i];
-			return 0;
-		}
-	}
-	return -ENODEV;
 }

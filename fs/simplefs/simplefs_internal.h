@@ -7,14 +7,12 @@
 #include <config.h>
 #include <ir0/kmem.h>
 #include <ir0/errno.h>
-#include <ir0/mount_prefix.h>
 #include <ir0/stat.h>
 #include <ir0/clock.h>
 #include <ir0/cred.h>
 #include <string.h>
 
 #define SIMPLEFS_MAX_STORES 16
-#define SIMPLEFS_MAX_MOUNTS 32
 #define SIMPLEFS_MAX_ENTRIES 128
 #define SIMPLEFS_MAX_NAME_LEN 63
 #define SIMPLEFS_MAX_FILE_SIZE 65536
@@ -45,7 +43,6 @@ typedef struct simplefs_store
 typedef struct simplefs_mount
 {
     int in_use;
-    char mount_path[256];
     simplefs_store_t *store;
     struct super_block *sb; /* the VFS mount (fill_super) */
 } simplefs_mount_t;
@@ -57,20 +54,12 @@ typedef struct simplefs_mount
  * and the image carries no 230 KiB array.
  */
 extern simplefs_store_t *g_stores[SIMPLEFS_MAX_STORES];
-extern simplefs_mount_t g_mounts[SIMPLEFS_MAX_MOUNTS];
 
 
 extern const struct vfs_inode_ops simplefs_inode_ops;
 simplefs_store_t *simplefs_find_store(const char *dev);
 void simplefs_store_release(simplefs_store_t *store);
 simplefs_store_t *simplefs_get_or_create_store(const char *dev);
-void simplefs_normalize_mount(const char *src, char *dst, size_t dst_sz);
-simplefs_mount_t *simplefs_find_mount_for_path(const char *path);
-int simplefs_umount(const char *dir);
-int simplefs_mount(const char *dev, const char *dir);
-simplefs_mount_t *simplefs_context_mount(const char *path, char *name, int *at_root, int *rc);
-int simplefs_fill_super(struct super_block *sb, const char *dir);
-int simplefs_relname(const char *mount_path, const char *full_path, char *name, size_t name_sz, int *at_root);
 simplefs_entry_t *simplefs_find_entry(simplefs_store_t *store, const char *name);
 simplefs_entry_t *simplefs_alloc_entry(simplefs_store_t *store);
 void simplefs_entry_free(simplefs_entry_t *e);
@@ -82,7 +71,6 @@ int simplefs_iunlink(struct inode *dir, const char *name);
 int simplefs_irmdir(struct inode *dir, const char *name);
 int simplefs_stat_entry(simplefs_entry_t *e, stat_t *buf);
 void simplefs_root_stat(stat_t *buf);
-int simplefs_stat(const char *path, stat_t *buf);
 int simplefs_read_entry(simplefs_entry_t *e, void *buf, size_t count, size_t *bytes_read, off_t offset);
 int simplefs_write_entry(simplefs_entry_t *e, const void *buf, size_t count, size_t *bytes_written, off_t offset);
 int simplefs_truncate_entry(simplefs_entry_t *e, size_t length);

@@ -20,12 +20,10 @@
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/klog.h>
-#include <ir0/mount_prefix.h>
 #include <ir0/statfs.h>
 #include <string.h>
 
 /* The mounted volumes (fs-op lock). */
-static struct ext2_vol *ext2_vols;
 
 uint32_t ext2_now(void)
 {
@@ -129,27 +127,6 @@ int ext2_write_super(struct ext2_vol *v, uint32_t group)
 		ret = ext2_dev_write(v, table + group * sizeof(*v->group),
 				     &v->group[group], sizeof(*v->group));
 	return ret;
-}
-
-struct ext2_vol *ext2_vol_of_path(const char *path, const char **rel)
-{
-	struct ext2_vol *best = NULL;
-	struct ext2_vol *v;
-	size_t best_len = 0;
-
-	for (v = ext2_vols; path && v; v = v->next)
-	{
-		size_t len = strlen(v->mount_path);
-
-		if (strncmp(path, v->mount_path, len) != 0 || len < best_len ||
-		    !ir0_mount_prefix_boundary_ok(path, v->mount_path, len))
-			continue;
-		best = v;
-		best_len = len;
-	}
-	if (best)
-		*rel = path + best_len;
-	return best;
 }
 
 /* Whether @group has a copy of the superblock and the descriptors. */
@@ -263,53 +240,42 @@ static void ext2_vol_free(struct ext2_vol *v)
 	kfree(v);
 }
 
-static int ext2_mount(const char *dev, const char *dir)
+static int ext2_fill_super(struct super_block *sb, const struct fs_context *fc)
 {
 	struct ext2_vol *v;
-	size_t len;
 	int ret;
 
-	if (!dev || !dir || strncmp(dev, "/dev/", 5) != 0)
+	if (!fc->source || strncmp(fc->source, "/dev/", 5) != 0)
 		return -EINVAL;
-	len = strlen(dir) + 1;
-	v = kmalloc(sizeof(*v) + len);
+	v = kcalloc(1, sizeof(*v));
 	if (!v)
 		return -ENOMEM;
-	memset(v, 0, sizeof(*v));
-	memcpy(v->mount_path, dir, len);
-	v->dev = ir0_block_lookup_by_name(dev + 5);
+	v->dev = ir0_block_lookup_by_name(fc->source + 5);
 	ret = ir0_block_is_present(v->dev) ? ext2_read_super(v) : -ENXIO;
 	if (ret != 0)
 	{
 		ext2_vol_free(v);
 		return ret;
 	}
-	v->next = ext2_vols;
-	ext2_vols = v;
+	v->sb = sb;
+	sb->s_fs_info = v;
+	sb->s_root_ino = EXT2_ROOT_INO;
 	klog_smoke("EXT2_MOUNT_OK");
 	return 0;
 }
 
-static int ext2_umount(const char *dir)
+static void ext2_kill_sb(struct super_block *sb)
 {
-	struct ext2_vol **link;
-	struct ext2_vol *v;
+	struct ext2_vol *v = sb->s_fs_info;
 
-	for (link = &ext2_vols; *link; link = &(*link)->next)
+	if (!v)
+		return;
+	if (v->dirtied)
 	{
-		v = *link;
-		if (strcmp(v->mount_path, dir) != 0)
-			continue;
-		if (v->dirtied)
-		{
-			v->super.s_state = v->clean_state;
-			(void)ext2_write_super(v, 0);
-		}
-		*link = v->next;
-		ext2_vol_free(v);
-		return 0;
+		v->super.s_state = v->clean_state;
+		(void)ext2_write_super(v, 0);
 	}
-	return -EINVAL;
+	ext2_vol_free(v);
 }
 
 /* Linux ext2_remount(): read-only, the disk says it was left clean. */
@@ -328,29 +294,10 @@ static int ext2_remount(struct super_block *sb, int rdonly)
 	return ret;
 }
 
-static int ext2_fill_super(struct super_block *sb, const char *dir)
+static int ext2_statfs(struct super_block *sb, struct ir0_statfs *buf)
 {
-	struct ext2_vol *v;
+	const struct ext2_vol *v = sb->s_fs_info;
 
-	for (v = ext2_vols; v; v = v->next)
-	{
-		if (strcmp(v->mount_path, dir) != 0)
-			continue;
-		v->sb = sb;
-		sb->s_fs_info = v;
-		return 0;
-	}
-	return -ENODEV;
-}
-
-static int ext2_statfs(const char *path, struct ir0_statfs *buf)
-{
-	const char *rel;
-	const struct ext2_vol *v = ext2_vol_of_path(path, &rel);
-
-	if (!v || !buf)
-		return v ? -EINVAL : -ENODEV;
-	memset(buf, 0, sizeof(*buf));
 	buf->f_type = EXT2_SUPER_MAGIC;
 	buf->f_bsize = v->block_size;
 	buf->f_frsize = v->block_size;
@@ -368,9 +315,8 @@ struct vfs_fstype ext2_fs_type = {
 	.name = "ext2",
 	.fs_flags = FS_REQUIRES_DEV,
 	.ops = &ext2_ops,
-	.mount = ext2_mount,
-	.umount = ext2_umount,
 	.statfs = ext2_statfs,
 	.fill_super = ext2_fill_super,
+	.kill_sb = ext2_kill_sb,
 	.remount = ext2_remount,
 };

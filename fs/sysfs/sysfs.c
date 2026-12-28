@@ -34,14 +34,9 @@
  * Linux sysfs_fs_context: a mount of sysfs shows the devices of the network
  * namespace of the task that mounted it, whoever reads it.
  */
-static const void *sysfs_ns(void)
+static const void *sysfs_ns(const struct inode *inode)
 {
-	struct vfs_mount *m = vfs_find_mount(SYS_ROOT);
-
-	if (m && strcmp(m->path, SYS_ROOT) == 0 && m->sb && m->sb->s_fs_info &&
-	    m->fs && strcmp(m->fs->name, "sysfs") == 0)
-		return m->sb->s_fs_info;
-	return current_net();
+	return inode->i_sb ? inode->i_sb->s_fs_info : current_net();
 }
 
 /* Path below /sys, trailing slashes stripped. "" is /sys itself. */
@@ -75,7 +70,7 @@ static int sysfs_stat(struct inode *inode, stat_t *st)
 	if (!st)
 		return -EINVAL;
 	ret = sysfs_rel(path, rel, sizeof(rel));
-	return ret ? ret : kernfs_path_stat(rel, sysfs_ns(), st);
+	return ret ? ret : kernfs_path_stat(rel, sysfs_ns(inode), st);
 }
 
 static int sysfs_readdir(struct inode *inode, struct vfs_dirent *entries, int max)
@@ -84,7 +79,7 @@ static int sysfs_readdir(struct inode *inode, struct vfs_dirent *entries, int ma
 	char rel[SYS_PATH_MAX];
 	int ret = sysfs_rel(path, rel, sizeof(rel));
 
-	return ret ? ret : kernfs_path_readdir(rel, sysfs_ns(), entries, max);
+	return ret ? ret : kernfs_path_readdir(rel, sysfs_ns(inode), entries, max);
 }
 
 static int sysfs_file_read(struct inode *inode, void *buf, size_t count, size_t *done, off_t offset)
@@ -94,7 +89,7 @@ static int sysfs_file_read(struct inode *inode, void *buf, size_t count, size_t 
 	int ret = sysfs_rel(path, rel, sizeof(rel));
 
 	*done = 0;
-	return ret ? ret : kernfs_path_read(rel, sysfs_ns(), buf, count, done, offset);
+	return ret ? ret : kernfs_path_read(rel, sysfs_ns(inode), buf, count, done, offset);
 }
 
 static int sysfs_file_write(struct inode *inode, const void *buf, size_t count, size_t *done,
@@ -105,7 +100,7 @@ static int sysfs_file_write(struct inode *inode, const void *buf, size_t count, 
 	int ret = sysfs_rel(path, rel, sizeof(rel));
 
 	*done = 0;
-	return ret ? ret : kernfs_path_write(rel, sysfs_ns(), buf, count, done, offset);
+	return ret ? ret : kernfs_path_write(rel, sysfs_ns(inode), buf, count, done, offset);
 }
 
 /* Attributes have no stored size; O_TRUNC is accepted and changes nothing. */
@@ -126,7 +121,7 @@ static int sysfs_readlink(struct inode *inode, char *buf, size_t buflen)
 	char rel[SYS_PATH_MAX];
 	int ret = sysfs_rel(path, rel, sizeof(rel));
 
-	return ret ? ret : kernfs_path_readlink(rel, sysfs_ns(), buf, buflen);
+	return ret ? ret : kernfs_path_readlink(rel, sysfs_ns(inode), buf, buflen);
 }
 
 static void sysfs_read_done(struct inode *inode, struct vfs_file *f)
@@ -134,7 +129,7 @@ static void sysfs_read_done(struct inode *inode, struct vfs_file *f)
 	char rel[SYS_PATH_MAX];
 
 	if (sysfs_rel(simple_name(inode), rel, sizeof(rel)) == 0)
-		kernfs_file_seen(rel, sysfs_ns(), f);
+		kernfs_file_seen(rel, sysfs_ns(inode), f);
 }
 
 static int sysfs_file_open(struct inode *inode, struct vfs_file *f)
@@ -150,7 +145,7 @@ static unsigned int sysfs_poll(struct inode *inode, struct file *file,
 
 	if (sysfs_rel(simple_name(inode), rel, sizeof(rel)) != 0)
 		return POLL_READABLE | POLL_WRITABLE;
-	return kernfs_file_poll(rel, sysfs_ns(), file, f, pt);
+	return kernfs_file_poll(rel, sysfs_ns(inode), file, f, pt);
 }
 
 static const struct vfs_inode_ops sysfs_inode_ops = {
@@ -173,24 +168,9 @@ static struct vfs_ops sysfs_ops = {
 	.iops = &sysfs_inode_ops,
 };
 
-static int sysfs_mount(const char *dev, const char *dir)
+static int sysfs_statfs(struct super_block *sb, struct ir0_statfs *buf)
 {
-	(void)dev;
-	/* Linux mounts sysfs on any directory, not only /sys. */
-	if (!dir || dir[0] != '/')
-		return -EINVAL;
-	return 0;
-}
-
-static int sysfs_umount(const char *dir)
-{
-	(void)dir;
-	return -EBUSY;
-}
-
-static int sysfs_statfs(const char *path, struct ir0_statfs *buf)
-{
-	(void)path;
+	(void)sb;
 	buf->f_type = IR0_SYSFS_MAGIC;
 	buf->f_bsize = 4096;
 	buf->f_frsize = 4096;
@@ -198,11 +178,12 @@ static int sysfs_statfs(const char *path, struct ir0_statfs *buf)
 	return 0;
 }
 
-static int sysfs_fill_super(struct super_block *sb, const char *dir)
+static int sysfs_fill_super(struct super_block *sb, const struct fs_context *fc)
 {
 	struct net *net = current_net();
 
-	(void)dir;
+	(void)fc;
+	sb->s_root_name = SYS_ROOT;
 	get_net(net);
 	sb->s_fs_info = net;
 	return 0;
@@ -224,8 +205,6 @@ struct vfs_fstype sysfs_fs_type = {
 	.name = "sysfs",
 	.fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE,
 	.ops = &sysfs_ops,
-	.mount = sysfs_mount,
-	.umount = sysfs_umount,
 	.statfs = sysfs_statfs,
 	.fill_super = sysfs_fill_super,
 	.test_super = sysfs_test_super,

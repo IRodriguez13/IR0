@@ -27,7 +27,7 @@
 #include <ir0/vmstat.h>
 
 #define TMPFS_MAX_NAME_LEN 255
-#define TMPFS_MAX_DIRS 32
+#define TMPFS_ROOT_INO 1 /* of every mount */
 #define TMPFS_PAGE ((size_t)IR0_MM_PAGE_SIZE)
 /* Linux FALLOC_FL_KEEP_SIZE and FALLOC_FL_PUNCH_HOLE. */
 #define TMPFS_FALLOC_KEEP_SIZE 0x1
@@ -104,7 +104,6 @@ typedef struct tmpfs_data
     size_t max_inodes;
     size_t nr_pages;
     size_t max_pages;
-    char mount_point[256];  /* Mount point path (e.g., "/tmp") */
 } tmpfs_data_t;
 
 void tmpfs_del_child(tmpfs_inode_t *inode);
@@ -151,19 +150,13 @@ static inline void tmpfs_acl_chmod_list(struct tmpfs_xattr **list, mode_t mode)
 }
 
 #define TMPFS_FILE_BUCKETS 64
-extern tmpfs_data_t *tmpfs_instances[TMPFS_MAX_DIRS];
-extern int num_tmpfs_instances;
 extern uint32_t tmpfs_last_ino;
 extern tmpfs_file_t *tmpfs_files[TMPFS_FILE_BUCKETS];
 extern tmpfs_inode_t *tmpfs_dirs[TMPFS_FILE_BUCKETS];
 extern struct vfs_ops tmpfs_fs_ops;
 extern const struct vfs_inode_ops tmpfs_inode_ops;
-const char *tmpfs_get_relative_path(const char *full_path, const char *mount_point);
 uint8_t *tmpfs_page_for_write(tmpfs_file_t *file, size_t idx, int *err);
 
-int tmpfs_copy_path(char *dest, size_t dest_size, const char *src);
-tmpfs_data_t *tmpfs_get_instance(const char *mount_point);
-tmpfs_data_t *tmpfs_get_instance_for_path(const char *path);
 void tmpfs_times_new(struct tmpfs_times *t);
 void tmpfs_times_modified(struct tmpfs_times *t);
 void tmpfs_times_to_stat(const struct tmpfs_times *t, stat_t *buf);
@@ -180,21 +173,11 @@ void tmpfs_file_unlink(tmpfs_file_t *file);
 void tmpfs_free_inode(tmpfs_data_t *tmpfs, tmpfs_inode_t *inode);
 void tmpfs_add_child(tmpfs_inode_t *parent, tmpfs_inode_t *inode);
 void tmpfs_del_child(tmpfs_inode_t *inode);
-tmpfs_inode_t *tmpfs_lookup_inode(tmpfs_data_t *tmpfs, const char *rel_path);
 void tmpfs_default_limits(tmpfs_data_t *tmpfs);
-int tmpfs_mount(const char *dev_name __attribute__((unused)),
-                       const char *dir_name);
 int tmpfs_memparse(const char *val, uint64_t *out);
 int tmpfs_parse_one(tmpfs_data_t *tmpfs, const char *key, const char *val);
-int tmpfs_parse_options(const char *dir, const char *data);
-int tmpfs_umount(const char *dir_name);
-tmpfs_inode_t *tmpfs_find_inode(const char *path);
 void tmpfs_file_stat(const tmpfs_file_t *file, stat_t *buf);
 void tmpfs_node_stat(const tmpfs_inode_t *inode, stat_t *buf);
-int tmpfs_stat(const char *path, stat_t *buf);
-int tmpfs_new_file(const char *path, mode_t mode, dev_t rdev,
-                          tmpfs_file_t **out);
-tmpfs_file_t *tmpfs_file_at(const char *path, int *err);
 int tmpfs_file_read(tmpfs_file_t *file, void *buf, size_t count,
                            size_t *read_count, off_t offset);
 int tmpfs_reserve_slots(tmpfs_file_t *file, size_t need);
@@ -214,7 +197,6 @@ void tmpfs_ievict(struct inode *inode);
 int tmpfs_itmpfile(struct inode *dir, mode_t mode, stat_t *st);
 int tmpfs_ilink(struct inode *inode, struct inode *dir,
                        const char *name);
-int tmpfs_fill_super(struct super_block *vsb, const char *dir);
 int tmpfs_isetattr(struct inode *inode, const struct iattr *ia);
 int tmpfs_isetxattr(struct inode *inode, const char *name, const void *value,
                     size_t size, int flags);
@@ -222,7 +204,6 @@ ssize_t tmpfs_igetxattr(struct inode *inode, const char *name, void *value,
                         size_t size);
 ssize_t tmpfs_ilistxattr(struct inode *inode, char *list, size_t size);
 int tmpfs_iremovexattr(struct inode *inode, const char *name);
-int devpts_statfs(const char *path, struct ir0_statfs *buf);
 int tmpfs_list_dir(tmpfs_inode_t *inode, struct vfs_dirent *entries,
 			  int max_entries);
 int tmpfs_ireaddir(struct inode *dir, struct vfs_dirent *entries, int max);

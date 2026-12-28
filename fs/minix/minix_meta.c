@@ -9,7 +9,7 @@
 
 #include "minix_fs_internal.h"
 
-int minix_fs_statfs(const char *path, struct ir0_statfs *buf)
+int minix_fs_statfs(struct super_block *sb, struct ir0_statfs *buf)
 {
 	uint32_t first;
 	uint32_t limit;
@@ -18,7 +18,7 @@ int minix_fs_statfs(const char *path, struct ir0_statfs *buf)
 	uint32_t free_i = 0;
 	uint32_t i;
 
-	(void)path;
+	(void)sb;
 
 	if (!buf)
 		return -EINVAL;
@@ -99,42 +99,6 @@ int minix_stat_ino(ino_t ino, stat_t *buf)
   if (minix_read_inode((uint32_t)ino, &inode) != 0)
     return -EIO;
   return minix_fill_stat((uint16_t)ino, &inode, buf);
-}
-
-int minix_fs_stat(const char *pathname, stat_t *buf)
-{
-  minix_inode_t inode;
-  uint16_t inode_num;
-  int rc;
-
-  if (!minix_fs.initialized || !pathname || !buf)
-  {
-    klog_debug_fmt("MINIX", "stat('%s') rejected: init=%d", pathname ? pathname : "(null)",
-                   minix_fs.initialized);
-    if (!minix_fs.initialized)
-      return -ENODEV;
-    return -EINVAL;
-  }
-
-  memset(buf, 0, sizeof(*buf));
-  rc = minix_lookup(pathname, &inode, &inode_num);
-  if (rc != 0)
-  {
-    klog_debug_fmt("MINIX", "stat('%s') inode not found", pathname);
-    return rc;
-  }
-
-  rc = minix_fill_stat(inode_num, &inode, buf);
-  if (rc != 0)
-  {
-    klog_debug_fmt("MINIX", "stat('%s') invalid mode 0x%x (stale)", pathname,
-                   inode.i_mode);
-    return rc;
-  }
-
-  if (strcmp(pathname, "/") == 0 && klog_trace_enabled(KLOG_TRACE_VFS_STAT))
-    klog_trace_fmt("MINIX", "stat('%s') OK ino=%u mode=0x%x", pathname, inode_num, buf->st_mode);
-  return 0;
 }
 
 /*

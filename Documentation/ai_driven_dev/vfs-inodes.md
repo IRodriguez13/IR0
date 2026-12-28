@@ -193,14 +193,19 @@ globals are rows of `tests/tools/smp_entry_gate/global_state.tsv` (SMP-0).
      heart) are inodes too, on the helpers of `<ir0/libfs.h>`: an inode for
      each lookup, numbered by its name. `open`, `poll` and `read_done` are
      hooks of the inode; the VFS core no longer asks for sysfs or for the
-     mount tables by path. `vfs_ops` is `stat`, for the root of a mount of
-     a stored filesystem, and `iops`.
-  3. The tables get their Linux names and split: `file_system_type`,
+     mount tables by path. 
+  3. *Done:* a filesystem does not know where it is mounted.
+     `fill_super(sb, fc)` reads it from `fc->source` into `sb->s_fs_info`
+     and says the number of its root, `kill_sb(sb)` lets it go; `mount`,
+     `umount`, `parse_options`, every table of mounts by path and
+     `vfs_ops.stat` are gone. `open_inode` gets the directory inode and the
+     name. A mount keeps `root_path`, what it shows of its filesystem.
+  4. The tables get their Linux names and split: `file_system_type`,
      `super_operations`, `inode_operations`, `file_operations`. The VFS
      core names no filesystem.
-  4. Every filesystem has the same files, those it needs: `super.c`,
+  5. Every filesystem has the same files, those it needs: `super.c`,
      `inode.c`, `namei.c`, `dir.c`, `file.c`, `xattr.c`, `balloc.c`.
-  5. `Documentation/` has one guide to write a filesystem: the contract,
+  6. `Documentation/` has one guide to write a filesystem: the contract,
      the files and what each is responsible for.
 
 Each step builds on both ISAs and keeps fs-abi, mm-abi and conformance

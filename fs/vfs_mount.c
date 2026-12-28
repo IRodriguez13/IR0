@@ -320,22 +320,9 @@ struct vfs_mount *vfs_mount_at(const char *path, size_t len)
  */
 static struct dentry *vfs_mount_root_dentry(struct vfs_mount *m)
 {
-    struct vfs_ops *ops = m->fs->ops;
-    struct inode *inode = NULL;
-    struct dentry *root;
-    stat_t st;
-    int ret;
+    struct inode *inode = iget_root(m->sb);
+    struct dentry *root = d_alloc_root(inode);
 
-    if (!ops || !ops->iops || !ops->iops->lookup)
-        return NULL;
-    memset(&st, 0, sizeof(st));
-    vfs_fs_op_acquire();
-    ret = ops->stat ? ops->stat(m->backend_path, &st)
-                    : simple_name_stat(m->sb, m->backend_path, &st);
-    if (ret == 0 && S_ISDIR(st.st_mode))
-        inode = iget(m->sb, m->backend_path, &st);
-    vfs_fs_op_release();
-    root = d_alloc_root(inode);
     if (!root)
         iput(inode);
     return root;
@@ -613,63 +600,6 @@ int vfs_mount(const char *dev, const char *path, const char *fstype,
     return ret;
 }
 
-/* A filesystem of type @ops, in any namespace, answers to backend name @key. */
-static int vfs_backend_key_in_use(const struct vfs_ops *ops, const char *key)
-{
-    const struct mnt_namespace *ns;
-    const struct vfs_mount *m;
-
-    for (ns = mnt_ns_list; ns; ns = ns->next_ns)
-        for (m = ns->mounts; m; m = m->next)
-            if (m->sb && m->sb->s_op == ops && m->sb->s_backend &&
-                strcmp(m->sb->s_backend, key) == 0)
-                return 1;
-    for (m = detached_mounts; m; m = m->next)
-        if (m->sb && m->sb->s_op == ops && m->sb->s_backend &&
-            strcmp(m->sb->s_backend, key) == 0)
-            return 1;
-    return 0;
-}
-
-/*
- * The name the backend of a new mount @m at @path answers to: @path, or,
- * while a filesystem of the same type of another namespace (or a bind of an
- * unmounted one) still answers to @path, one of its own. Backends find
- * their instance by this name, so two instances never share it; a
- * single-instance type has one tree whatever name it is mounted at.
- */
-static int vfs_new_backend_key(struct vfs_mount *m, const char *path)
-{
-    int n;
-
-    /*
-     * proc and sysfs look up names under /proc and /sys. A mount on
-     * another directory (systemd's staging path) still uses that tree.
-     */
-    if (m->fs && strcmp(m->fs->name, "proc") == 0)
-        n = snprintf(m->backend_path, sizeof(m->backend_path), "%s",
-                     "/proc");
-    else if (m->fs && strcmp(m->fs->name, "sysfs") == 0)
-        n = snprintf(m->backend_path, sizeof(m->backend_path), "%s",
-                     "/sys");
-    else if ((m->fs->fs_flags & FS_SINGLE_INSTANCE) ||
-             !vfs_backend_key_in_use(m->fs->ops, path))
-        n = snprintf(m->backend_path, sizeof(m->backend_path), "%s", path);
-    else if (strcmp(path, "/") == 0)
-        n = snprintf(m->backend_path, sizeof(m->backend_path), "/.mnt%d",
-                     m->mnt_id);
-    else
-        n = snprintf(m->backend_path, sizeof(m->backend_path), "%s.mnt%d",
-                     path, m->mnt_id);
-    if (n < 0 || (size_t)n >= sizeof(m->backend_path))
-        return -ENAMETOOLONG;
-    m->sb->s_backend = kmalloc((size_t)n + 1);
-    if (!m->sb->s_backend)
-        return -ENOMEM;
-    memcpy(m->sb->s_backend, m->backend_path, (size_t)n + 1);
-    return 0;
-}
-
 /* Drop @m's hold on its filesystem and free it (fs-op lock held). */
 static void vfs_mount_free(struct vfs_mount *m)
 {
@@ -678,7 +608,6 @@ static void vfs_mount_free(struct vfs_mount *m)
     {
         if (m->fs && m->fs->kill_sb)
             m->fs->kill_sb(m->sb);
-        kfree(m->sb->s_backend);
         kfree(m->sb);
     }
     kfree(m);
@@ -705,15 +634,6 @@ static int vfs_sb_idle(struct vfs_mount *m)
     /* The bind of a file that is open has no other inode either. */
     return !m->mnt_root || S_ISDIR(m->mnt_root->d_inode->i_mode) ||
            inode_users(m->mnt_root->d_inode) <= 1;
-}
-
-/* @m's backend is told it is unmounted when @m is its filesystem's last mount. */
-static int vfs_sb_umount(struct vfs_mount *m)
-{
-    if (!m->sb || m->sb->s_count != 1 || !m->sb->s_backend || !m->fs ||
-        !m->fs->umount)
-        return 0;
-    return m->fs->umount(m->sb->s_backend);
 }
 
 /*
@@ -792,7 +712,6 @@ void vfs_reap(void)
         /* Freeing one may drop others: the list is walked anew each time. */
         while ((m = vfs_detached_idle()) != NULL)
         {
-            (void)vfs_sb_umount(m);
             vfs_mount_free(m);
         }
     }
@@ -804,6 +723,8 @@ static int vfs_mount_locked(const char *dev, const char *path,
     char *mount_path __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!mount_path)
         return -ENOMEM;
+
+    const struct fs_context fc = { .source = dev, .options = data };
 
     if (!fstype || !path)
         return -EINVAL;
@@ -833,11 +754,9 @@ static int vfs_mount_locked(const char *dev, const char *path,
          * mountpoint. systemd's sd-mkdcreds mounts a private tmpfs
          * (or ramfs) on /dev/shm; EBUSY there made every service
          * that sets up credentials fail with EPROTO.
-         * A single-instance remount of the same superblock is still
-         * a no-op, except proc (libselinux remount + MNT_DETACH).
+         * A single-instance type mounted where it is changes nothing.
          */
         if (existing->fs == ft && (ft->fs_flags & FS_SINGLE_INSTANCE) &&
-            strcmp(ft->name, "proc") != 0 &&
             (!ft->test_super || ft->test_super(existing->sb)))
             return 0;
         break;
@@ -872,21 +791,13 @@ static int vfs_mount_locked(const char *dev, const char *path,
     m->flags = vfs_default_mount_flags(ft);
     m->next = *mount_head();
 
-    ret = vfs_new_backend_key(m, mount_path);
+    strcpy(m->root_path, "/");
+    ret = ft->fill_super(m->sb, &fc);
     if (ret == 0)
-        ret = ft->mount(dev, m->backend_path);
-    /* Linux vfs_parse_fs_string(): the options, before the superblock. */
-    if (ret == 0 && data && ft->parse_options)
     {
-        ret = ft->parse_options(m->backend_path, data);
-        if (ret != 0 && ft->umount)
-            (void)ft->umount(m->backend_path);
-    }
-    if (ret == 0 && ft->fill_super)
-    {
-        ret = ft->fill_super(m->sb, m->backend_path);
-        if (ret != 0 && ft->umount)
-            (void)ft->umount(m->backend_path);
+        m->mnt_root = vfs_mount_root_dentry(m);
+        if (!m->mnt_root)
+            ret = -ENOMEM;
     }
     if (ret != 0)
     {
@@ -894,7 +805,6 @@ static int vfs_mount_locked(const char *dev, const char *path,
         return ret;
     }
 
-    m->mnt_root = vfs_mount_root_dentry(m);
     m->mnt_parent = vfs_parent_for_new(current_mnt_ns(), m->path, m);
     *mount_head() = m;
     return 0;
@@ -1128,8 +1038,7 @@ static int vfs_bind_mount_locked(const char *source, const char *target)
     if (!src || !src->fs || !src->fs->ops || src->mnt_unbindable)
         ret = -EINVAL;
     if (ret == 0)
-        ret = vfs_backend_path(src->fs->ops, source, b->backend_path,
-                               sizeof(b->backend_path));
+        ret = vfs_path_in_fs(source, b->root_path, sizeof(b->root_path));
     if (ret != 0)
     {
         kfree(b);
@@ -1173,7 +1082,7 @@ int vfs_bind_inode(struct vfs_fstype *fs, struct inode *inode,
         kfree(b);
         return -ENOMEM;
     }
-    strncpy(b->backend_path, name, sizeof(b->backend_path) - 1);
+    strncpy(b->root_path, name, sizeof(b->root_path) - 1);
     strncpy(b->dev, fs->name, sizeof(b->dev) - 1);
     vfs_bind_link(b, fs, inode->i_sb, root, 0);
     ret = vfs_mount_propagate(&b, 1);
@@ -1388,9 +1297,6 @@ static int vfs_umount_locked(const char *path, int flags)
         victim->mnt_expiry_mark = 1;
         return -EAGAIN;
     }
-    ret = vfs_sb_umount(victim);
-    if (ret != 0)
-        return ret;
     vfs_unhash_mount(victim);
     vfs_mount_free(victim);
     propagate_umount(vfs_find_mount(mount_path), mount_path, scratch);
@@ -1782,17 +1688,7 @@ int vfs_statfs(const char *path, struct ir0_statfs *buf)
 
 	memset(buf, 0, sizeof(*buf));
 	if (m->fs->statfs)
-	{
-		/* A bind names its source's directory to the filesystem. */
-		char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-
-		if (!backend)
-			return -ENOMEM;
-		ret = vfs_backend_path(m->fs->ops, path, backend, VFS_PATH_MAX);
-		if (ret != 0)
-			return ret;
-		return m->fs->statfs(backend, buf);
-	}
+		return m->fs->statfs(m->sb, buf);
 
 	/* No statfs: honest empty stats (df skips f_blocks==0 unless -a). */
 	buf->f_bsize = 1024;

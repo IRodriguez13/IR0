@@ -732,28 +732,6 @@ static int proc_mount_parent(const struct vfs_mount *mounts,
 	return id;
 }
 
-/*
- * What of its filesystem @m shows: "/", but for a bind mount, whose view
- * is a directory below the name its filesystem's backend answers to.
- */
-static const char *proc_mount_root(const struct vfs_mount *m)
-{
-	const char *key = m->sb ? m->sb->s_backend : NULL;
-	size_t len;
-
-	if (!(m->flags & IR0_MS_BIND))
-		return "/";
-	if (!key)
-		return m->backend_path;
-	len = strlen(key);
-	if (len == 1)
-		return m->backend_path;
-	if (strncmp(m->backend_path, key, len) == 0 &&
-	    (m->backend_path[len] == '/' || !m->backend_path[len]))
-		return m->backend_path[len] ? m->backend_path + len : "/";
-	return m->backend_path;
-}
-
 /* Linux show_mountinfo(): the optional fields of @m's propagation. */
 static void proc_mount_propagation(const struct vfs_mount *m, char *buf,
 				   size_t count, size_t *off)
@@ -804,7 +782,7 @@ int proc_pid_mountinfo_read(char *buf, size_t count, pid_t pid)
 					  m->mnt_id,
 					  proc_mount_parent(ns->mounts, m),
 					  IR0_MAJOR(dev), IR0_MINOR(dev));
-			proc_append_name(buf, count, &off, proc_mount_root(m));
+			proc_append_name(buf, count, &off, m->root_path);
 			(void)proc_append(buf, count, &off, " ");
 			proc_append_name(buf, count, &off, m->path);
 			(void)proc_append(buf, count, &off, " %s",

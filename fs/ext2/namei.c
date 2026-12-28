@@ -19,51 +19,6 @@
 #include <ir0/swap.h>
 #include <string.h>
 
-/*
- * Follow @path from the root of its volume; the VFS has followed the
- * symlinks. With @last the final name is copied there, NAME_MAX + 1 bytes,
- * and @ino is its directory.
- */
-static int ext2_walk(const char *path, struct ext2_vol **vol, uint32_t *ino,
-		     char *last)
-{
-	const char *p;
-	struct ext2_vol *v = ext2_vol_of_path(path, &p);
-	uint32_t at = EXT2_ROOT_INO;
-
-	if (!v)
-		return -ENOENT;
-	*vol = v;
-	while (*p == '/')
-		p++;
-	if (last && *p == '\0')
-		return -EBUSY;
-	while (*p != '\0')
-	{
-		const char *end = strchr(p, '/');
-		size_t len = end ? (size_t)(end - p) : strlen(p);
-		const char *next = p + len;
-		int ret;
-
-		while (*next == '/')
-			next++;
-		if (len > EXT2_NAME_MAX)
-			return -ENAMETOOLONG;
-		if (last && *next == '\0')
-		{
-			memcpy(last, p, len);
-			last[len] = '\0';
-			break;
-		}
-		ret = ext2_dir_find(v, at, p, len, &at);
-		if (ret != 0)
-			return ret;
-		p = next;
-	}
-	*ino = at;
-	return 0;
-}
-
 /* -EEXIST when @dir has @name, 0 when it does not. */
 static int ext2_name_free(struct ext2_vol *v, uint32_t dir, const char *name)
 {
@@ -335,16 +290,6 @@ int ext2_setattr_ino(struct ext2_vol *v, uint32_t ino,
 	return ext2_write_inode(v, ino, inode);
 }
 
-static int ext2_stat(const char *path, stat_t *st)
-{
-	struct ext2_vol *v;
-	uint32_t ino;
-	int ret = ext2_walk(path, &v, &ino, NULL);
-
-	return ret == 0 ? ext2_stat_inode(v, ino, st) : ret;
-}
-
 struct vfs_ops ext2_ops = {
-	.stat = ext2_stat,
 	.iops = &ext2_inode_ops,
 };

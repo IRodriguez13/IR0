@@ -90,46 +90,22 @@ int vfs_validate_path(const char *path)
     return 0;
 }
 
-int vfs_backend_path(struct vfs_ops *ops, const char *path,
-		     char *backend, size_t backend_size)
+int vfs_path_in_fs(const char *path, char *out, size_t size)
 {
-    struct vfs_mount *m;
-    const char *suffix;
-    size_t base_len;
-    size_t suffix_len;
+    const struct vfs_mount *m = path ? vfs_find_mount(path) : NULL;
+    const char *below;
+    int n;
 
-    if (!ops || !path || !backend || backend_size == 0)
-        return -EINVAL;
-    m = vfs_find_mount(path);
-    if (!m || !m->fs || m->fs->ops != ops)
+    if (!m)
         return -ENODEV;
-
-    if (strcmp(m->path, "/") == 0)
-        suffix = path;
+    below = strcmp(m->path, "/") == 0 ? path : path + strlen(m->path);
+    if (strcmp(below, "/") == 0)
+        below = "";
+    if (strcmp(m->root_path, "/") != 0)
+        n = snprintf(out, size, "%s%s", m->root_path, below);
     else
-        suffix = path + strlen(m->path);
-
-    base_len = strlen(m->backend_path);
-    suffix_len = strlen(suffix);
-    if (strcmp(m->backend_path, "/") == 0)
-    {
-        if (suffix[0] == '\0')
-            suffix = "/";
-        else if (suffix[0] == '/')
-            suffix++;
-        suffix_len = strlen(suffix);
-        if (suffix_len + 2 > backend_size)
-            return -ENAMETOOLONG;
-        backend[0] = '/';
-        memcpy(backend + 1, suffix, suffix_len + 1);
-        return 0;
-    }
-
-    if (base_len + suffix_len + 1 > backend_size)
-        return -ENAMETOOLONG;
-    memcpy(backend, m->backend_path, base_len);
-    memcpy(backend + base_len, suffix, suffix_len + 1);
-    return 0;
+        n = snprintf(out, size, "%s", *below ? below : "/");
+    return n < 0 || (size_t)n >= size ? -ENAMETOOLONG : 0;
 }
 
 /**

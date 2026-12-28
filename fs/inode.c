@@ -94,34 +94,32 @@ static void icache_unhash(struct inode *inode)
 }
 
 /*
- * The number of the file named @path on a filesystem that keeps none
- * (<ir0/libfs.h>): the same for a name each time, never its directory's.
+ * The number of generated file @inode, by its name (<ir0/libfs.h>): the same
+ * each time, never that of the root.
  */
-static ino_t name_ino(const struct super_block *sb, const char *path)
+static ino_t name_ino(const struct inode *inode)
 {
 	uint32_t hash = NAME_INO_BASIS;
+	const char *path;
 
-	if (sb->s_backend && strcmp(path, sb->s_backend) == 0)
-		return NAME_INO_ROOT;
-	for (; *path; path++)
+	for (path = simple_name(inode); *path; path++)
 		hash = (hash ^ (unsigned char)*path) * NAME_INO_PRIME;
 	return hash > NAME_INO_ROOT ? hash : hash + NAME_INO_ROOT + 1;
 }
 
-struct inode *iget(struct super_block *sb, const char *path, const stat_t *st)
+struct inode *iget(struct super_block *sb, struct inode *dir, const char *name,
+		   const stat_t *st)
 {
 	struct inode *inode;
 	struct inode *fresh;
 	unsigned long flags;
-	if (!sb || !sb->s_op->iops || !path || !st)
+	if (!sb || !sb->s_op->iops || !name || !st)
 		return NULL;
 	fresh = kcalloc(1, sizeof(*fresh));
 	if (!fresh)
 		return NULL;
 	fresh->i_sb = sb;
 	fresh->i_ino = st->st_ino;
-	if (st->st_ino == 0 && inode_is_generated(fresh))
-		fresh->i_ino = name_ino(sb, path);
 	fresh->i_mode = st->st_mode & S_IFMT;
 	fresh->i_count = 1;
 	mutex_init(&fresh->i_mutex);
@@ -129,11 +127,13 @@ struct inode *iget(struct super_block *sb, const char *path, const stat_t *st)
 	{
 		/* Not numbered by its filesystem: one inode for each lookup. */
 		if (sb->s_op->iops->open_inode &&
-		    sb->s_op->iops->open_inode(fresh, path) != 0)
+		    sb->s_op->iops->open_inode(fresh, dir, name) != 0)
 		{
 			kfree(fresh);
 			return NULL;
 		}
+		if (inode_is_generated(fresh))
+			fresh->i_ino = dir ? name_ino(fresh) : NAME_INO_ROOT;
 		flags = ir0_spin_lock_irqsave(&icache_lock);
 		sb->s_inodes++;
 		ir0_spin_unlock_irqrestore(&icache_lock, flags);
@@ -151,7 +151,7 @@ struct inode *iget(struct super_block *sb, const char *path, const stat_t *st)
 	}
 	/* Backend per-file state; the fs-op lock keeps the key unclaimed. */
 	if (sb->s_op->iops->open_inode &&
-	    sb->s_op->iops->open_inode(fresh, path) != 0)
+	    sb->s_op->iops->open_inode(fresh, dir, name) != 0)
 	{
 		kfree(fresh);
 		return NULL;
@@ -178,6 +178,13 @@ struct inode *iget(struct super_block *sb, const char *path, const stat_t *st)
 		sb->s_op->iops->release(fresh);
 	kfree(fresh);
 	return inode;
+}
+
+struct inode *iget_root(struct super_block *sb)
+{
+	stat_t st = { .st_ino = sb->s_root_ino, .st_mode = S_IFDIR };
+
+	return iget(sb, NULL, "", &st);
 }
 
 void ihold(struct inode *inode)

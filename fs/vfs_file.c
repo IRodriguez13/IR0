@@ -138,7 +138,7 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
                             &st);
     if (ret == 0)
     {
-        inode = iget(dir->i_sb, nd.path, &st);
+        inode = iget(dir->i_sb, dir, "", &st);
         if (!inode)
         {
             struct inode lost = { .i_sb = dir->i_sb, .i_ino = st.st_ino,

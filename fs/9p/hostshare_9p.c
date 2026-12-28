@@ -9,25 +9,6 @@
 
 #include "hostshare_internal.h"
 
-char g_mount_point[VFS_PATH_MAX];
-int g_mounted;
-
-const char *rel_of(const char *path)
-{
-	size_t mlen;
-
-	if (!path || !g_mounted)
-		return NULL;
-	mlen = strlen(g_mount_point);
-	if (strncmp(path, g_mount_point, mlen) != 0)
-		return NULL;
-	if (path[mlen] == '\0')
-		return "";
-	if (path[mlen] != '/')
-		return NULL;
-	return path + mlen + 1;
-}
-
 /*
  * The server's qid.path names the file; folded to ino_t like Linux v9fs
  * does where ino_t is 32 bits (QEMU derives it from the host inode).
@@ -70,30 +51,6 @@ void hs_root_stat(stat_t *buf)
 	buf->st_mode = S_IFDIR | 0777;
 }
 
-int hs_stat(const char *path, stat_t *buf)
-{
-	uint64_t size = 0;
-	uint64_t qid = 0;
-	uint32_t mode = 0;
-	int rc;
-	const char *rel = rel_of(path);
-
-	if (!buf)
-		return -EFAULT;
-	if (!rel)
-		return -ENOENT;
-	if (rel[0] == '\0')
-	{
-		hs_root_stat(buf);
-		return 0;
-	}
-	rc = virtio_9p_stat_file(rel, &size, &mode, &qid);
-	if (rc < 0)
-		return rc;
-	hs_fill_stat(buf, size, mode, qid, 1);
-	return 0;
-}
-
 int hs_mkdir_one(const char *rel, mode_t mode)
 {
 	uint64_t size = 0;
@@ -113,70 +70,52 @@ int hs_mkdir_one(const char *rel, mode_t mode)
 }
 
 /* vfs_inode_ops: a file through the fid its inode holds (Linux v9fs). */
-int hs_iopen(struct inode *inode, const char *path)
+int hs_iopen(struct inode *inode, struct inode *dir, const char *name)
 {
-	const char *rel = rel_of(path);
-	struct hs_node *node;
+	const struct hs_node *parent = dir ? dir->i_private : NULL;
+	const char *base = parent ? parent->rel : "";
+	size_t size = strlen(base) + 1 + strlen(name) + 1;
+	struct hs_node *node = kcalloc(1, sizeof(*node));
+	char *rel = kmalloc(size);
 	uint32_t fid;
-	int rc;
+	int rc = -ENOMEM;
 
-	if (!rel)
-		return -ENOENT;
+	if (!node || !rel)
+		goto fail;
+	(void)snprintf(rel, size, "%s%s%s", base, *base ? "/" : "", name);
 	/* Only a regular file is opened for I/O; 9P walks from unopened fids. */
 	if (S_ISREG(inode->i_mode))
 		rc = virtio_9p_open(rel, &fid);
 	else
 		rc = virtio_9p_walk(rel, &fid);
 	if (rc < 0)
-		return rc;
-	node = kmalloc(sizeof(*node));
-	if (!node)
-	{
-		(void)virtio_9p_close(fid);
-		return -ENOMEM;
-	}
+		goto fail;
 	node->fid = fid;
-	node->rel = kmalloc(strlen(rel) + 1);
-	if (!node->rel)
-	{
-		(void)virtio_9p_close(fid);
-		kfree(node);
-		return -ENOMEM;
-	}
-	memcpy(node->rel, rel, strlen(rel) + 1);
+	node->rel = rel;
 	inode->i_private = node;
 	return 0;
+fail:
+	kfree(rel);
+	kfree(node);
+	return rc;
 }
 
 struct vfs_ops hs_ops = {
-	.stat = hs_stat,
 	.iops = &hs_inode_ops,
 };
 
-int hs_mount(const char *dev, const char *dir)
+static int hs_fill_super(struct super_block *sb, const struct fs_context *fc)
 {
-	(void)dev;
-	if (!dir || !virtio_9p_ready())
-		return -ENODEV;
-	strncpy(g_mount_point, dir, sizeof(g_mount_point) - 1);
-	g_mount_point[sizeof(g_mount_point) - 1] = '\0';
-	g_mounted = 1;
-	return 0;
+	(void)sb;
+	(void)fc;
+	return virtio_9p_ready() ? 0 : -ENODEV;
 }
 
-int hs_umount(const char *dir)
-{
-	(void)dir;
-	g_mounted = 0;
-	g_mount_point[0] = '\0';
-	return 0;
-}
-
-int hs_statfs(const char *path, struct ir0_statfs *buf)
+static int hs_statfs(struct super_block *sb, struct ir0_statfs *buf)
 {
 	struct virtio_9p_statfs h;
 
-	(void)path;
+	(void)sb;
 	buf->f_type = IR0_9P_MAGIC;
 	buf->f_bsize = 4096;
 	buf->f_frsize = 4096;
@@ -208,8 +147,6 @@ struct vfs_fstype v9fs_fs_type = {
 	.name = "9p",
 	.fs_flags = FS_NO_DCACHE,
 	.ops = &hs_ops,
-	.mount = hs_mount,
-	.umount = hs_umount,
+	.fill_super = hs_fill_super,
 	.statfs = hs_statfs,
-	.next = NULL,
 };

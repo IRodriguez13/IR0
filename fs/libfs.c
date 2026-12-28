@@ -17,16 +17,27 @@
 #include <ir0/libfs.h>
 #include <string.h>
 
-int simple_name_open_inode(struct inode *inode, const char *path)
+int simple_name_open_inode(struct inode *inode, struct inode *dir,
+			   const char *name)
 {
-	size_t size = strlen(path) + 1;
-	char *copy = kmalloc(size);
+	const char *root = inode->i_sb->s_root_name;
+	size_t size;
+	char *path;
 
-	if (!copy)
-		return -ENOMEM;
-	memcpy(copy, path, size);
-	inode->i_private = copy;
-	return 0;
+	if (dir)
+	{
+		path = simple_name_child(dir, name);
+	}
+	else
+	{
+		root = root ? root : "";
+		size = strlen(root) + 1;
+		path = kmalloc(size);
+		if (path)
+			memcpy(path, root, size);
+	}
+	inode->i_private = path;
+	return path ? 0 : -ENOMEM;
 }
 
 void simple_name_release(struct inode *inode)
@@ -50,18 +61,15 @@ char *simple_name_child(const struct inode *dir, const char *name)
 	return path;
 }
 
-int simple_name_stat(struct super_block *sb, const char *path, stat_t *st)
-{
-	struct inode inode = { .i_sb = sb, .i_private = (void *)path };
-
-	return sb->s_op->iops->stat(&inode, st);
-}
-
 int simple_name_lookup(struct inode *dir, const char *name, stat_t *st)
 {
-	char *path = simple_name_child(dir, name);
-	int ret = path ? simple_name_stat(dir->i_sb, path, st) : -ENOMEM;
+	struct inode inode = { .i_sb = dir->i_sb };
+	int ret;
 
-	kfree(path);
+	inode.i_private = simple_name_child(dir, name);
+	if (!inode.i_private)
+		return -ENOMEM;
+	ret = dir->i_sb->s_op->iops->stat(&inode, st);
+	kfree(inode.i_private);
 	return ret;
 }
