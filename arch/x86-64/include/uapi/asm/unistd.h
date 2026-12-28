@@ -110,6 +110,7 @@
 #define __NR_umask           95
 #define __NR_gettimeofday    96
 #define __NR_getrlimit       97
+#define __NR_setrlimit       160
 #define __NR_getrusage       98
 #define __NR_sysinfo         99
 #define __NR_times           100

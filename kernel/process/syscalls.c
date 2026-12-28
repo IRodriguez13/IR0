@@ -1270,47 +1270,81 @@ int64_t sys_set_tid_address(int *tidptr)
   return (int64_t)process_get_current()->task.pid;
 }
 
-int64_t sys_prlimit64(pid_t pid, unsigned int resource, const void *new_limit,
-                      void *old_limit)
+/*
+ * Linux check_prlimit_permission(): the caller's own process, one whose three
+ * user and group ids are the caller's real ones, or any with
+ * CAP_SYS_RESOURCE.
+ */
+static bool prlimit_allowed(const process_t *p)
 {
-  process_t *target = process_get_current();
-  uint64_t lim[2];
+	const process_t *self = process_get_current();
 
-  if (!process_get_current())
-    return -ESRCH;
+	return p->tgid == self->tgid ||
+	       (self->uid == p->euid && self->uid == p->suid &&
+		self->uid == p->uid && self->gid == p->egid &&
+		self->gid == p->sgid && self->gid == p->gid) ||
+	       capable(CAP_SYS_RESOURCE);
+}
 
-  if (pid != 0 && pid != (pid_t)process_get_current()->task.pid)
-    return -ESRCH;
+/*
+ * prlimit64(2). The limits are of the process: each thread has a copy and
+ * they change together, under the registry lock (Linux signal->rlim).
+ */
+int64_t sys_prlimit64(pid_t pid, unsigned int resource, const void *new_limit,
+		      void *old_limit)
+{
+	uint64_t lim[2];
+	uint64_t old[2];
+	uint64_t flags;
+	process_t *t;
+	process_t *p __free(put_task) = NULL;
 
-  if (resource >= IR0_RLIM_NLIMITS)
-    return -EINVAL;
+	if (!process_get_current())
+		return -ESRCH;
+	if (new_limit && copy_from_user(lim, new_limit, sizeof(lim)) != 0)
+		return -EFAULT;
+	p = pid ? find_get_task_by_vpid(pid)
+		: find_get_task_by_pid(process_get_current()->task.pid);
+	if (!p)
+		return -ESRCH;
+	if (!prlimit_allowed(p))
+		return -EPERM;
+	if (resource >= IR0_RLIM_NLIMITS)
+		return -EINVAL;
+	if (new_limit)
+	{
+		if (lim[0] > lim[1])
+			return -EINVAL;
+		/* Same ceiling as Linux sysctl_nr_open: nobody may exceed it. */
+		if (resource == IR0_RLIMIT_NOFILE &&
+		    lim[1] > (uint64_t)IR0_NOFILE_CEILING)
+			return -EPERM;
+	}
 
-  if (old_limit)
-  {
-    lim[0] = target->rlimits[resource].rlim_cur;
-    lim[1] = target->rlimits[resource].rlim_max;
-    if (copy_to_user(old_limit, lim, 16) != 0)
-      return -EFAULT;
-  }
+	flags = process_registry_lock();
+	old[0] = p->rlimits[resource].rlim_cur;
+	old[1] = p->rlimits[resource].rlim_max;
+	if (new_limit && lim[1] > old[1] && !capable(CAP_SYS_RESOURCE))
+	{
+		process_registry_unlock(flags);
+		return -EPERM;
+	}
+	for (t = new_limit ? process_list : NULL; t; t = t->next)
+	{
+		if (t->tgid != p->tgid)
+			continue;
+		t->rlimits[resource].rlim_cur = lim[0];
+		t->rlimits[resource].rlim_max = lim[1];
+	}
+	process_registry_unlock(flags);
+	if (old_limit && copy_to_user(old_limit, old, sizeof(old)) != 0)
+		return -EFAULT;
+	return 0;
+}
 
-  if (new_limit)
-  {
-    if (copy_from_user(lim, new_limit, 16) != 0)
-      return -EFAULT;
-    if (lim[0] > lim[1])
-      return -EINVAL;
-    /* Same ceiling as Linux sysctl_nr_open: nobody may exceed it. */
-    if (resource == IR0_RLIMIT_NOFILE &&
-	lim[1] > (uint64_t)IR0_NOFILE_CEILING)
-      return -EPERM;
-    if (lim[1] > target->rlimits[resource].rlim_max &&
-	!capable(CAP_SYS_RESOURCE))
-      return -EPERM;
-    target->rlimits[resource].rlim_cur = lim[0];
-    target->rlimits[resource].rlim_max = lim[1];
-  }
-
-  return 0;
+int64_t sys_setrlimit(unsigned int resource, const void *rlim)
+{
+	return rlim ? sys_prlimit64(0, resource, rlim, NULL) : -EFAULT;
 }
 
 int64_t sys_getrlimit(unsigned int resource, void *rlim)

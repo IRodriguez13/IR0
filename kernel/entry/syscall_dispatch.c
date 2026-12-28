@@ -296,6 +296,7 @@ WRAP2(sys_set_robust_list, struct robust_list_head *, size_t)
 WRAP3(sys_get_robust_list, int, struct robust_list_head **, size_t *)
 WRAP4(sys_prlimit64, pid_t, unsigned int, const void *, void *)
 WRAP2(sys_getrlimit, unsigned int, void *)
+WRAP2(sys_setrlimit, unsigned int, const void *)
 WRAP4(sys_reboot, int, int, unsigned int, void *)
 WRAP4(sys_kexec_load, unsigned long, unsigned long, struct kexec_segment *, unsigned long)
 WRAP2(sys_pipe2, int *, int)
@@ -488,6 +489,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_GETRESGID] = wrap_sys_getresgid;
   syscall_semantic_table[IR0_SYSCALL_GETRESUID] = wrap_sys_getresuid;
   syscall_semantic_table[IR0_SYSCALL_GETRLIMIT] = wrap_sys_getrlimit;
+  syscall_semantic_table[IR0_SYSCALL_SETRLIMIT] = wrap_sys_setrlimit;
   syscall_semantic_table[IR0_SYSCALL_GETSID] = wrap_sys_getsid;
   syscall_semantic_table[IR0_SYSCALL_GETTID] = wrap_sys_gettid;
   syscall_semantic_table[IR0_SYSCALL_GETTIMEOFDAY] = wrap_sys_gettimeofday;

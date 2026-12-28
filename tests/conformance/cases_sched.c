@@ -21,6 +21,8 @@
 #define WAIT_MS 20000L
 #define PG 4096L
 #define USER_UID 1000
+/* Linux uapi/linux/sched.h: VM, FS, FILES, SIGHAND, THREAD. */
+#define THREAD_FLAGS 0x00010f00UL
 /* Linux uapi/linux/sched.h */
 #define POL_NORMAL 0
 #define POL_FIFO 1
@@ -180,6 +182,68 @@ int sched_attr_sizes(void)
 	a.size = ATTR_SIZE_VER0 - 1;
 	EXPECT_ERR(S3(SYS_sched_setattr, 0, &a, 0), E2BIG);
 	EXPECT_ERR(S3(SYS_sched_setattr, 0, 0, 0), EINVAL);
+	return CONF_PASS;
+}
+
+static int limit_thread(void *arg)
+{
+	struct rlimit lim = { 3000, 4000 };
+
+	(void)arg;
+	return S2(SYS_setrlimit, RLIMIT_RTTIME, &lim) == 0 ? 0 : 1;
+}
+
+/* A thread sets a limit of its process; then what another user may not. */
+static int limit_child(const int *go)
+{
+	static char stack[16384] __attribute__((aligned(16)));
+	struct rlimit lim = { 0, 0 };
+	char c;
+	int i;
+
+	if (S3(SYS_read, go[0], &c, 1) != 1 ||
+	    S2(SYS_getrlimit, RLIMIT_RTTIME, &lim) != 0 ||
+	    lim.rlim_cur != 5000 || lim.rlim_max != 6000)
+		return 1;
+	if (rt_clone_fn(THREAD_FLAGS, stack + sizeof(stack), limit_thread, 0) < 0)
+		return 2;
+	for (i = 0; i < 200 && lim.rlim_cur != 3000; i++)
+	{
+		rt_sleep_ms(10);
+		S2(SYS_getrlimit, RLIMIT_RTTIME, &lim);
+	}
+	if (lim.rlim_cur != 3000 || lim.rlim_max != 4000)
+		return 3;
+	if (S1(SYS_setuid, USER_UID) != 0)
+		return 4;
+	if (S4(SYS_prlimit64, 1, RLIMIT_RTTIME, 0, &lim) != -EPERM)
+		return 5;
+	lim.rlim_max = 5000;
+	return S2(SYS_setrlimit, RLIMIT_RTTIME, &lim) == -EPERM ? 0 : 6;
+}
+
+/* prlimit64(2) on another process, and limits that all its threads share. */
+int prlimit_other_process(void)
+{
+	struct rlimit lim = { 5000, 6000 };
+	struct rlimit old = { 0, 0 };
+	int go[2];
+	int status = 0;
+	long pid;
+
+	EXPECT(S2(SYS_pipe2, go, 0), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(limit_child(go));
+	EXPECT(S4(SYS_prlimit64, pid, RLIMIT_RTTIME, &lim, &old), 0);
+	EXPECT(old.rlim_cur == RLIM_INFINITY, 1);
+	EXPECT(S4(SYS_prlimit64, pid, RLIMIT_RTTIME, 0, &old), 0);
+	EXPECT(old.rlim_cur, 5000);
+	EXPECT(old.rlim_max, 6000);
+	EXPECT_ERR(S4(SYS_prlimit64, 999999, RLIMIT_RTTIME, 0, &old), ESRCH);
+	EXPECT(S3(SYS_write, go[1], "", 1), 1);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
 	return CONF_PASS;
 }
 
