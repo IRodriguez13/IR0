@@ -122,8 +122,8 @@ Piloto nuevo: `tests/ktm/userdev/ktm_*_case.c` + target `build-ktm-*-case` /
 `init_hostshare_exec` en disco + payload `ir0_payload` en virtio-9p
 (`make smoke-hostshare-exec`); `--legacy-disk-init` para el path antiguo.
 
-**Híbrido producto:** wrapper `tests/tools/ktm_userdev_runit_run.sh` (T3 checklist /
-`smoke-t3-prep`); PID1 **runit** + `runit_hostshare_payload_run` + `--disk`.
+**Híbrido producto:** `ktm_prepare_runit_hostshare_disk.sh` y
+`ktm_userdev_runner.py --disk`; PID1 **runit** + `runit_hostshare_payload_run` + `--disk`.
 Stub `ktm-userdev-*-run` = lab. Detalle: [`../KTM.md`](../KTM.md) §5.4.
 
 ```bash

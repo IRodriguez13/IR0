@@ -134,7 +134,7 @@
 
 | Item | Proof |
 |------|-------|
-| Wrapper `--inject` / `--host-file` | [`tests/tools/ktm_userdev_runit_run.sh`](../tests/tools/ktm_userdev_runit_run.sh); runner applies inject on `--disk` |
+| Wrapper `--inject` / `--host-file` | `ktm_userdev_runit_run.sh` (since removed); runner applies inject on `--disk` |
 | Drains/storms → runit | `make smoke-ktm-drains-runit` (fork/exec/reap/pseudofs/input + init-exit stub residual) |
 | RTL8139 OWN + ring cursor | Host-owns polarity (QEMU `TxHostOwns`); TX only on `currTxDesc` cursor; `smoke-f8-net` with **0** `Failed to send IP` / **0** `TX path recovered` |
 
@@ -142,7 +142,7 @@
 
 | Item | Proof |
 |------|-------|
-| Wrapper runit+9p | `tests/tools/ktm_userdev_runit_run.sh` → `ktm_prepare_runit_hostshare_disk.sh` + `ktm_userdev_runner.py --disk` |
+| Wrapper runit+9p | `ktm_userdev_runit_run.sh` (since removed) → `ktm_prepare_runit_hostshare_disk.sh` + `ktm_userdev_runner.py --disk` |
 | T3 prep aliases → runit | `make smoke-t3-prep` PASS (`RUNIT_STAGE2_OK` + done tags); stub residual `ktm-userdev-socketpair-run` OK |
 | RTL8139 TX recover hygiene | Rate-limit full recover (~100ms); force-release → `LOG_DEBUG`; `make smoke-f8-net` PASS; ≤1 `TX path recovered` WARN per TCP smoke (no storm) |
 
@@ -490,7 +490,7 @@ migration. Do not mark T1 “done” for new ports until **STO-2** or explicit M
 
 ## T3 prep checklist (no WM in kernel)
 
-Canonical path: **runit PID1 + 9p** via `tests/tools/ktm_userdev_runit_run.sh` (`make smoke-t3-prep`).
+Canonical path: **runit PID1 + 9p** with `ktm_prepare_runit_hostshare_disk.sh` and `ktm_userdev_runner.py --disk`.
 Stub `ktm-userdev-*-run` remains lab-only.
 
 | Prerequisite | Status | Evidence |

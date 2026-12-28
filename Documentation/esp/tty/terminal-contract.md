@@ -23,7 +23,7 @@ Lo que falta está en `Documentation/mandocs/esp/tty.md`, sección 5.
 | Ctrl-C | SIGINT con ISIG |
 | Flechas | CSI vía set-1 E0 |
 
-Probe: `setup/pid1/tty_raw_probe.c` + `tests/smoke/smoke_tty_raw_probe.py`.
+Probe: `setup/pid1/tty_raw_probe.c`.
 
 ## TERM — Partial
 

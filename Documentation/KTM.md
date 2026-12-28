@@ -2,10 +2,10 @@
 
 > **Last verified:** 2026-11-06
 > **Source of truth:** `includes/ir0/ktm/*`, `ktm/*.c`, `ktm/include/klog.h`,
-> `mm/fault/page_fault.c`, `tests/smoke/smoke_session_soak.py`,
+> `mm/fault/page_fault.c`,
 > `includes/ir0/klog_event.h`, [`KLOG.md`](KLOG.md),
 > `tests/ktm/`, `setup/Kconfig` (`CONFIG_KTM*`), `scripts/ktm_*.py`,
-> `tests/tools/ktm_userdev_runit_run.sh`, `tests/tools/smoke_autokill.py`,
+> `tests/tools/smoke_autokill.py`,
 > `scripts/make/ktm.mk`
 >
 > **Build-system note (2026-10-29):** the QA smoke catalog was removed. Targets
@@ -317,18 +317,9 @@ regression remains `smoke-stream-sock` (**runit PID1 piloto** via
 Product PID1 is **runit** (`make smoke-runit-boot`). Large ELF pilots that still need
 virtio-9p should **not** replace `/sbin/init` with the stub.
 
-**Wrapper (canonical for T3 / product-shaped KTM):**
-
-```bash
-tests/tools/ktm_userdev_runit_run.sh --init BIN --log LOG --done TAG --require TAG …
-```
-
-Prepares a temp runit disk (`ktm_prepare_runit_hostshare_disk.sh`) and invokes
-`ktm_userdev_runner.py --disk`. Supports `--inject SRC:DEST` (e.g. `f41true` for
-exec-drain) and `--host-file` / `--host-grep`. Makefile targets
-`ktm-userdev-*-runit-run` use this; `make smoke-t3-prep` and
-`make smoke-ktm-drains-runit` point here. Stub `ktm-userdev-*-run` remains lab
-residual. **Exception:** `init-exit-drain` stays stub/virtfs (SUT is PID1 `_exit`).
+`tests/tools/ktm_prepare_runit_hostshare_disk.sh` makes a runit disk for it, and
+`tests/tools/ktm_userdev_runner.py --disk` boots it with the payload shared.
+**Exception:** `init-exit-drain` stays stub/virtfs (SUT is PID1 `_exit`).
 
 Manual pattern (same as the wrapper):
 
@@ -426,19 +417,6 @@ pointer; it is in fact the first address past the top of the stack, which means
 something walked off the end of the initial image.
 
 Source: `mm/fault/page_fault.c` (`pf_user_segv`).
-
-### 7.4 Soak harness
-
-`python3 tests/smoke/smoke_session_soak.py --rounds N` drives many rounds of
-pipelines, heavy `readdir` and set-id exec over one console. It needs an
-ISD-built disk (or `--disk`/`--iso` overrides) and is not a make target anymore.
-It fails **only** on the watchdogs above; a stalled command or a session segv is
-counted and reported, not treated as the verdict.
-
-Relogin is off by default (`--relogin-every 0`): the harness stalls after a few
-logout cycles, which cut every run short before the soak accumulated any uptime.
-
-Source: `tests/smoke/smoke_session_soak.py`.
 
 ---
 

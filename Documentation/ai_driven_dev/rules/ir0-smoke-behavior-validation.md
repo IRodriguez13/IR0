@@ -29,8 +29,7 @@ Complementa `ir0-smoke-autokill.md`, `ir0-unit-tests-policy.md`, `ir0-code-sourc
    - supervisor: `RUNSV_CONSOLE_START` mid-session, `DELIVER_CTX sig=17` a `run`
 3. **Ventana de log** — aplicar guards sobre el tramo **desde el mark de sesión**, no solo
    al final; un `PIPESTDININTOK` tras `CONSOLE_SESSION_SEGV` sigue siendo FAIL.
-4. **Multi-trial** — smokes de login/teclado: repetir wizard + login + comandos (p. ej.
-   `smoke_firstboot_login_typing.py`: 3 trials).
+4. **Multi-trial** — smokes de login/teclado: repetir wizard + login + comandos (p. ej. 3 trials).
 5. **Autokill** — `$(SMOKE_QEMU_RUN)` con `--done`; timeout = techo, no runtime esperado
    (`ir0-smoke-autokill.md`).
 6. **Baterías** — al endurecer un área (p. ej. `smoke-keyboard-stability`), incluir todos

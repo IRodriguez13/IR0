@@ -1,5 +1,5 @@
 > **Última verificación:** 2026-07-25
-> **Fuente de verdad:** `drivers/tty/tty_io.c`, `drivers/tty/console.c`, `drivers/video/console.c`, `tests/smoke/smoke_desktop_nano_mnt.py`
+> **Fuente de verdad:** `drivers/tty/tty_io.c`, `drivers/tty/console.c`, `drivers/video/console.c`
 
 # Terminal / TTY contract
 
@@ -32,7 +32,7 @@ What is missing is listed in `Documentation/mandocs/en/tty.md`, section 5.
 | Ctrl-C | SIGINT when ISIG |
 | Arrows | CSI sequences via set-1 E0 prefix |
 
-Probe: `setup/pid1/tty_raw_probe.c` + `tests/smoke/smoke_tty_raw_probe.py`.
+Probe: `setup/pid1/tty_raw_probe.c`.
 
 ## TERM — Partial
 
@@ -59,7 +59,6 @@ halt without realloc.
 | Test | Coverage |
 |------|----------|
 | `tests/host/test_ps2_set1_*` | Modifiers / Ctrl-X |
-| `smoke_tty_raw_probe.py` | QEMU HMP Ctrl-X + arrow |
 | `smoke-desktop-nano` | Edit + Ctrl-X save path |
 | `ktest_tty_canon_read_immediate` | Canon line ready in buffer |
 

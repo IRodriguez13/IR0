@@ -181,7 +181,7 @@ input, stalling the soak at relogin.
 - MINIX `--format-large`: wipe inode table + rebuild imap (stale inodes from a
   prior pack broke `/etc` inject → `ROOTFS_VERIFY_FAIL … missing component 'etc'`);
   large images use 2048 inodes.
-- Smokes: `tests/smoke/smoke_proc_stat_top.py`; `smoke_proc_coherence.py` checks
+- Smokes: `smoke_proc_stat_top.py`; `smoke_proc_coherence.py` checks
   `/proc/stat`. Docs: [`VIRTUAL_FILESYSTEMS.md`](VIRTUAL_FILESYSTEMS.md),
   [`PROCESSES.md`](PROCESSES.md) (reparent-to-init note).
 
