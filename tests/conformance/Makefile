@@ -99,25 +99,31 @@ conformance: $(CONF_BIN)
 # The file-system cases alone (fs_* of suite.h): what a different root file
 # system changes (ir0-conformance-x86-minix-root).
 CONF_FS_LIST := $(BUILD_DIR)/fs_cases.h
+# Two gates that run at once may both build a binary, and one copies it to its
+# disk while the other links: each links its own ($$PPID, its make) and puts it
+# in place whole.
+install_static = @file $(1).$$PPID | grep -qi 'statically linked' && mv -f $(1).$$PPID $(1)
+
 CONF_FS_BIN := $(BUILD_DIR)/conformance-fs
 
 conformance-fs: $(CONF_FS_BIN)
 
 $(CONF_FS_LIST): suite.h cases.h $(RED_DIR)/linux_abi_fs.h Makefile | $(BUILD_DIR)
-	@cat cases.h $(ABI_GROUPS:%=$(RED_DIR)/linux_abi_%.h) | grep '^CONF_CASE(fs_' > $@
+	@cat cases.h $(ABI_GROUPS:%=$(RED_DIR)/linux_abi_%.h) | grep '^CONF_CASE(fs_' > $@.$$PPID
+	@mv -f $@.$$PPID $@
 
 $(CONF_FS_BIN): $(CONF_FS_LIST) $(CONF_SRCS) $(RT_SRCS) $(CONF_HDRS) Makefile | $(BUILD_DIR)
 	$(need_cc)
 	@echo "  CC      $(ARCH) conformance (fs cases)"
-	@$(CC) $(CFLAGS) $(CONF_LINK) -I$(RED_DIR) -I$(BUILD_DIR) -DCONF_CASE_LIST='"fs_cases.h"' -o $@ \
+	@$(CC) $(CFLAGS) $(CONF_LINK) -I$(RED_DIR) -I$(BUILD_DIR) -DCONF_CASE_LIST='"fs_cases.h"' -o $@.$$PPID \
 		$(CONF_SRCS) $(RT_SRCS) $(LDLIBS)
-	@file $@ | grep -qi 'statically linked'
+	$(call install_static,$@)
 
 $(CONF_BIN): $(CONF_SRCS) $(RT_SRCS) $(CONF_HDRS) Makefile | $(BUILD_DIR)
 	$(need_cc)
 	@echo "  CC      $(ARCH) conformance"
-	@$(CC) $(CFLAGS) $(CONF_LINK) -I$(RED_DIR) -o $@ $(CONF_SRCS) $(RT_SRCS) $(LDLIBS)
-	@file $@ | grep -qi 'statically linked'
+	@$(CC) $(CFLAGS) $(CONF_LINK) -I$(RED_DIR) -o $@.$$PPID $(CONF_SRCS) $(RT_SRCS) $(LDLIBS)
+	$(call install_static,$@)
 
 fuzz: $(FUZZ_BIN)
 
