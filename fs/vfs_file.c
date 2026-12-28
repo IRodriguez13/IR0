@@ -178,18 +178,23 @@ static int may_open(const struct vfs_name *n, int flags)
     stat_t st;
     int ret;
 
+    if ((flags & IR0_O_CREAT) && (flags & IR0_O_EXCL))
+        return -EEXIST;
+    /* A link to follow, or a file that opens its own way: not from here. */
+    if (S_ISLNK(inode->i_mode) &&
+        !((flags & IR0_O_PATH) && (flags & IR0_O_NOFOLLOW)))
+        return -ESTALE;
+    if (inode->i_sb->io_op->open_fd && !(flags & IR0_O_PATH))
+        return -ESTALE;
     /* O_CREAT never replaces a directory, which only opens to read. */
     if (S_ISDIR(inode->i_mode) &&
         ((flags & IR0_O_CREAT) || accmode != IR0_O_RDONLY))
         return -EISDIR;
-    if ((flags & IR0_O_CREAT) && (flags & IR0_O_EXCL))
-        return -EEXIST;
     if ((flags & IR0_O_DIRECTORY) && !S_ISDIR(inode->i_mode))
         return -ENOTDIR;
     /* O_PATH names any file and asks no access to it (Linux do_o_path()). */
     if (flags & IR0_O_PATH)
         return 0;
-    /* The caller looked before, and the name was not special then. */
     if (!S_ISREG(inode->i_mode) && !S_ISDIR(inode->i_mode))
         return -ESTALE;
     if (accmode != IR0_O_RDONLY && vfs_mount_is_readonly(n->path))

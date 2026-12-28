@@ -396,8 +396,8 @@ int vfs_symlink(const char *target, const char *linkpath);
 /*
  * mknod(2) of a regular file, FIFO, socket or device node @path: @mode
  * holds the type and the permissions, the umask already applied. EEXIST,
- * those of the directory, EROFS, or EPERM when the filesystem stores no
- * such node.
+ * EROFS, EACCES when the directory may not be written, or EPERM when the
+ * filesystem stores no such node.
  */
 int vfs_mknod(const char *path, mode_t mode, dev_t rdev);
 /*

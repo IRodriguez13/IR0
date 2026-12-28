@@ -360,23 +360,41 @@ static int64_t open_tmpfile_fd(const char *dir, int ir0_flags, mode_t mode)
   return open_vfs_install(fd, ret, vfs_file, ir0_flags);
 }
 
-/* One walk of @path_to_use; ESTALE when the name changed type meanwhile. */
-static int64_t open_resolved_once(char *path_to_use, int ir0_flags,
-                                  mode_t mode)
+/* open(2) of the name @path as a file or directory; ESTALE when it is neither. */
+static int64_t open_plain(const char *path, int ir0_flags, mode_t mode)
 {
-  int flags;
-  int64_t open_ret;
-  int path_rc;
-  int fd;
   struct vfs_file *vfs_file = NULL;
+  int fd = get_unused_fd_flags(0, ir0_flags);
   int ret;
 
-  if (!path_to_use || path_to_use[0] != '/')
-    return -EINVAL;
+  if (fd < 0)
+    return fd;
+  ret = vfs_open(path, ir0_flags, mode, &vfs_file);
+  return open_vfs_install(fd, ret, vfs_file, ir0_flags);
+}
 
-  flags = ir0_flags;
-  if (flags & IR0_O_TMPFILE)
-    return open_tmpfile_fd(path_to_use, flags, mode);
+/* Resolve the directories of @path, in place. */
+static int open_name_dirs(char *path)
+{
+  char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  int ret;
+
+  if (!name)
+    return -ENOMEM;
+  ret = vfs_resolve_dirs(path, name, VFS_PATH_MAX);
+  if (ret == 0)
+    strcpy(path, name);
+  return ret;
+}
+
+/*
+ * open(2) of a name that open_plain() found to be a link or a special file;
+ * ESTALE when the name changed type meanwhile.
+ */
+static int64_t open_special(char *path_to_use, int ir0_flags, mode_t mode)
+{
+  int64_t open_ret;
+  int path_rc;
 
   /*
    * open(2) O_NOFOLLOW: a symlink as the last component is ELOOP, unless
@@ -389,6 +407,10 @@ static int64_t open_resolved_once(char *path_to_use, int ir0_flags,
     if (!(ir0_flags & IR0_O_PATH) && vfs_stat(path_to_use, &lst) == 0 &&
         S_ISLNK(lst.st_mode))
       return -ELOOP;
+    /* What a device or FIFO is called: no ".." or link on the way. */
+    path_rc = open_name_dirs(path_to_use);
+    if (path_rc != 0)
+      return path_rc;
   }
   else
   {
@@ -462,15 +484,11 @@ static int64_t open_resolved_once(char *path_to_use, int ir0_flags,
     }
   }
 
-  fd = get_unused_fd_flags(0, flags);
-  if (fd < 0)
-    return fd;
-  ret = vfs_open(path_to_use, flags, mode, &vfs_file);
-  return open_vfs_install(fd, ret, vfs_file, flags);
+  return open_plain(path_to_use, ir0_flags, mode);
 }
 
-static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
-                                     mode_t mode)
+/* open(2) of the global name @path_to_use, which it may rewrite. */
+static int64_t open_name(char *path_to_use, int ir0_flags, mode_t mode)
 {
   size_t len = strlen(path_to_use);
   stat_t st;
@@ -486,9 +504,12 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
     if (ret != 0)
       return ret;
   }
-  do
-    ret = open_resolved_once(path_to_use, ir0_flags, mode);
-  while (ret == -ESTALE && ++tries < VFS_MAXSYMLINKS);
+  if (ir0_flags & IR0_O_TMPFILE)
+    return open_tmpfile_fd(path_to_use, ir0_flags, mode);
+  /* Most names are files: one walk. */
+  ret = open_plain(path_to_use, ir0_flags, mode);
+  while (ret == -ESTALE && tries++ < VFS_MAXSYMLINKS)
+    ret = open_special(path_to_use, ir0_flags, mode);
   return ret;
 }
 
@@ -505,50 +526,13 @@ int64_t file_open_fd(const char *kpath, int flags)
   ir0_flags = linux_open_flags_to_ir0(flags);
   if (!ir0_open_flags_ok_for_vfs(ir0_flags))
     return -EINVAL;
-  return sys_open_vfs_resolved(path, ir0_flags, 0);
+  return open_name(path, ir0_flags, 0);
 }
 
 /* Open file and return file descriptor */
 int64_t sys_open(const char *pathname, int flags, mode_t mode)
 {
-  /* Linux force_o_largefile(): every open is large on 64-bit. */
-  flags |= (int)LINUX_O_LARGEFILE;
-  char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!path_copy)
-    return -ENOMEM;
-  char *resolved_path __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!resolved_path)
-    return -ENOMEM;
-  int ir0_flags;
-  long len;
-  int path_rc;
-
-  if (!process_get_current())
-    return -ESRCH;
-  if (!pathname)
-    return -EFAULT;
-
-  len = copy_path_from_user(path_copy, pathname, IR0_PATH_MAX);
-  if (len < 0)
-    return len;
-
-  if (len == 0)
-    return -ENOENT;
-
-  ir0_flags = linux_open_flags_to_ir0(flags);
-  ir0_open_flags_log_translation(flags, ir0_flags);
-  if (!ir0_open_flags_ok_for_vfs(ir0_flags))
-  {
-    return -EINVAL;
-  }
-
-
-  path_rc = ir0_resolve_kpath_at(NULL, path_copy, resolved_path,
-                                 VFS_PATH_MAX);
-  if (path_rc != 0)
-    return path_rc;
-
-  return sys_open_vfs_resolved(resolved_path, ir0_flags, mode);
+  return sys_openat(IR0_AT_FDCWD, pathname, flags, mode);
 }
 
 /*
@@ -567,11 +551,8 @@ int64_t sys_openat(int dirfd, const char *pathname, int flags, mode_t mode)
 {
   /* Linux force_o_largefile(): every open is large on 64-bit. */
   flags |= (int)LINUX_O_LARGEFILE;
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!resolved)
-    return -ENOMEM;
-  char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!path_copy)
+  char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!name)
     return -ENOMEM;
   int ir0_flags;
   int rc;
@@ -581,12 +562,9 @@ int64_t sys_openat(int dirfd, const char *pathname, int flags, mode_t mode)
   if (!pathname)
     return -EFAULT;
 
-  rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
+  rc = ir0_user_name_at(dirfd, pathname, name, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
-
-  strncpy(path_copy, resolved, VFS_PATH_MAX - 1);
-  path_copy[VFS_PATH_MAX - 1] = '\0';
 
   ir0_flags = linux_open_flags_to_ir0(flags);
   ir0_open_flags_log_translation(flags, ir0_flags);
@@ -595,7 +573,7 @@ int64_t sys_openat(int dirfd, const char *pathname, int flags, mode_t mode)
     return -EINVAL;
   }
 
-  return sys_open_vfs_resolved(resolved, ir0_flags, mode);
+  return open_name(name, ir0_flags, mode);
 }
 
 /*

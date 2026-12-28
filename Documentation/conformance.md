@@ -239,7 +239,7 @@ in its group, so it cannot hide the others.
 | F10 | openat, newfstatat | fs_open_errors, stat_empty_path / fs_file_component_enotdir | regular file as a path component → ENOTDIR | ENOENT | both | fs/vfs_namei.c `vfs_stat`, fs/vfs_file.c `vfs_open` |
 | F11 | unlinkat AT_REMOVEDIR | dir_mkdir_rmdir / fs_rmdir_nonempty_enotempty | non-empty → ENOTEMPTY | tree removed | both | fs/meta_sys.c `sys_unlinkat` |
 | F12 | execve | — / fs_execve_long_arg, fs_execve_e2big | strings up to MAX_ARG_STRLEN; overflow → E2BIG | 256-byte copies, EFAULT | both | fs/exec.c `sys_exec` |
-| F13 | openat O_NOFOLLOW | stat_symlink / fs_open_nofollow_eloop | symlink → ELOOP | opens the target | both | fs/open_sys.c `sys_open_vfs_resolved` |
+| F13 | openat O_NOFOLLOW | stat_symlink / fs_open_nofollow_eloop | symlink → ELOOP | opens the target | both | fs/open_sys.c `open_special` |
 | F14 | openat O_DIRECTORY | fs_open_errors / fs_open_directory_on_file_enotdir | arm64 values (040000) → ENOTDIR | x86_64 values, flag lost | arm64 | includes/ir0/open_flags.h |
 | F15 | unlinkat, openat on a directory | fs_open_errors, dir_mkdir_rmdir / fs_unlink_dir_eisdir, fs_open_dir_for_write_eisdir | EISDIR | tree removed / fd / replaced by a file | both | fs/meta_sys.c, fs/vfs_file.c |
 | S1 | rt_sigprocmask | sig_kill_stop_uncatchable / sig_kill_stop_not_blockable | SIGKILL/SIGSTOP never blocked | **fixed**: every user mask goes through `set_current_blocked()` | both | kernel/signals/signals.c `set_current_blocked` |

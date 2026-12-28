@@ -2534,6 +2534,9 @@ static long scale_op(int kind, int id, long fd, char *page)
 		return ret < 0 ? ret : 0;
 	case 2:
 		return S4(SYS_newfstatat, AT_FDCWD, name, &st, 0);
+	case 3:
+		ret = S4(SYS_openat, AT_FDCWD, name, O_RDWR, 0);
+		return ret < 0 ? ret : S1(SYS_close, ret);
 	default:
 		name[4] = 'n';
 		ret = S4(SYS_openat, AT_FDCWD, name, O_CREAT | O_RDWR, 0600);
@@ -2602,7 +2605,8 @@ static long scale_run(int kind, int workers, volatile long *shared)
  */
 int smp_fs_scale(void)
 {
-	static const char *const names[] = { "read", "write", "stat", "create" };
+	static const char *const names[] = { "read", "write", "stat", "open",
+					     "create" };
 	volatile long *shared;
 	long page;
 	int where;
@@ -2620,7 +2624,7 @@ int smp_fs_scale(void)
 				break;
 			EXPECT(S1(SYS_chdir, "ram"), 0);
 		}
-		for (kind = 0; kind < 4; kind++)
+		for (kind = 0; kind < 5; kind++)
 		{
 			char line[128];
 
