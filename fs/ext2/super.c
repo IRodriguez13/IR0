@@ -7,23 +7,19 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: super.c
- * Description: ext2 volumes: mount, superblock, disk access
+ * Description: ext2: mounting, its options and the tables.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "ext2.h"
-
+#include <ir0/errno.h>
+#include <string.h>
+#include <ir0/klog.h>
+#include <ir0/kmem.h>
 #include <ir0/blockdev.h>
 #include <ir0/buffer.h>
 #include <ir0/clock.h>
-#include <ir0/errno.h>
-#include <ir0/kmem.h>
-#include <ir0/klog.h>
-#include <ir0/statfs.h>
-#include <string.h>
-
-/* The mounted volumes (fs-op lock). */
 
 uint32_t ext2_now(void)
 {

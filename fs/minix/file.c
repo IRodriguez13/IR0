@@ -3,16 +3,19 @@
  * IR0 Kernel — Core system software
  * Copyright (C) 2026  Iván Rodriguez
  *
- * File: fs/minix/minix_file.c
- * Description: MINIX file data path: zone mapping, read/write/truncate.
+ * File: file.c
+ * Description: MINIX v1: the contents of a file.
  */
 
 #include "minix_fs_internal.h"
-#include <ir0/kmem.h>
 
-// ===============================================================================
-// FUNCIÓN PARA ESCRIBIR CONTENIDO A ARCHIVOS
-// ===============================================================================
+static int minix_offset_read_classified;
+
+struct minix_swap_file
+{
+	minix_inode_t inode;
+	uint16_t ino;
+};
 
 static void minix_inode_free_indirect_block(uint32_t ind_zone)
 {
@@ -463,8 +466,6 @@ static int minix_inode_zero_range(minix_inode_t *inode, uint16_t inode_num,
   return 0;
 }
 
-static int minix_offset_read_classified;
-
 /* inode_io_operations.read: file @ino, named or not (pread semantics). */
 int minix_read_ino(ino_t ino, void *buf, size_t count, size_t *read_count,
                    off_t offset)
@@ -672,110 +673,6 @@ int minix_write_ino(ino_t ino, const void *buf, size_t count,
   return 0;
 }
 
-static int minix_new_at(struct inode *dir, const char *name, mode_t mode,
-			dev_t rdev, uint16_t *ino_out)
-{
-  minix_inode_t parent;
-  minix_inode_t created;
-  uint16_t ino;
-  const struct ir0_task_cred *cr = ir0_current_cred();
-
-  if (!minix_fs.initialized || !minix_root_block_present())
-    return -ENODEV;
-  if (!name || !name[0] || strlen(name) > MINIX_NAME_LEN)
-    return -EINVAL;
-  if (!dir || dir->i_ino == 0 || dir->i_ino > UINT16_MAX)
-    return -EINVAL;
-  if (minix_read_inode((uint32_t)dir->i_ino, &parent) != 0)
-    return -EIO;
-  if ((parent.i_mode & MINIX_IFMT) != MINIX_IFDIR)
-    return -ENOTDIR;
-  if (minix_fs_find_dir_entry(&parent, name) != 0)
-    return -EEXIST;
-  ino = minix_alloc_inode();
-  if (ino == 0)
-    return -ENOSPC;
-  if (minix_sync_inode_bitmap() != 0)
-  {
-    minix_fs_free_inode(ino);
-    return -EIO;
-  }
-  memset(&created, 0, sizeof(created));
-  created.i_mode = (uint16_t)((mode & MINIX_IFMT) | (mode & 07777));
-  created.i_uid = cr ? (uint16_t)cr->euid : 0;
-  created.i_gid = cr ? (uint8_t)cr->egid : 0;
-  created.i_time = minix_now_seconds();
-  created.i_nlinks = 1;
-  if (S_ISCHR(mode) || S_ISBLK(mode))
-    created.i_zone[0] = (uint16_t)rdev;
-  if (minix_fs_write_inode(ino, &created) != 0 ||
-      minix_fs_add_dir_entry(&parent, name, ino) != 0)
-  {
-    minix_fs_free_inode(ino);
-    (void)minix_sync_inode_bitmap();
-    return -EIO;
-  }
-  parent.i_time = minix_now_seconds();
-  (void)minix_fs_write_inode((uint16_t)dir->i_ino, &parent);
-  if (ino_out)
-    *ino_out = ino;
-  return 0;
-}
-
-int minix_icreate(struct inode *dir, const char *name, mode_t mode)
-{
-  const struct ir0_task_cred *cr = ir0_current_cred();
-  mode_t effective = mode & ~(cr ? cr->umask : (mode_t)0);
-
-  return minix_new_at(dir, name, MINIX_IFREG | (effective & 07777), 0, NULL);
-}
-
-int minix_imknod(struct inode *dir, const char *name, mode_t mode, dev_t rdev)
-{
-  if ((S_ISCHR(mode) || S_ISBLK(mode)) && rdev > 0xFFFF)
-    return -EINVAL;
-  return minix_new_at(dir, name, mode, rdev, NULL);
-}
-
-int minix_isymlink(struct inode *dir, const char *name, const char *target)
-{
-  size_t len = strlen(target);
-  size_t done = 0;
-  uint16_t ino = 0;
-  int ret;
-
-  if (len >= MINIX_BLOCK_SIZE)
-    return -ENAMETOOLONG;
-  ret = minix_new_at(dir, name, MINIX_IFLNK | 0777, 0, &ino);
-  if (ret != 0 || len == 0)
-    return ret;
-  ret = minix_write_ino(ino, target, len, &done, 0);
-  if (ret == 0 && done != len)
-    ret = -ENOSPC;
-  if (ret != 0)
-    (void)minix_iunlink(dir, name);
-  return ret;
-}
-
-int minix_ireadlink(struct inode *inode, char *buf, size_t buflen)
-{
-  minix_inode_t disk;
-  size_t done = 0;
-  int ret;
-
-  if (!inode || inode->i_ino == 0 || inode->i_ino > UINT16_MAX)
-    return -ENOENT;
-  if (minix_read_inode((uint32_t)inode->i_ino, &disk) != 0)
-    return -EIO;
-  if ((disk.i_mode & MINIX_IFMT) != MINIX_IFLNK)
-    return -EINVAL;
-  ret = minix_read_ino(inode->i_ino, buf, buflen - 1, &done, 0);
-  if (ret != 0)
-    return ret;
-  buf[done] = '\0';
-  return (int)disk.i_size;
-}
-
 /* inode_io_operations.truncate: file @ino, named or not. */
 int minix_truncate_ino(ino_t ino, size_t length)
 {
@@ -848,12 +745,6 @@ int minix_truncate_ino(ino_t ino, size_t length)
   return 0;
 }
 
-struct minix_swap_file
-{
-	minix_inode_t inode;
-	uint16_t ino;
-};
-
 static int minix_swap_lba(void *ctx, uint64_t index, uint64_t *lba)
 {
 	struct minix_swap_file *file = ctx;
@@ -881,3 +772,27 @@ int minix_imap_swap_extents(struct inode *inode, struct ir0_swap_extents *out,
 	map.blocks = file.inode.i_size / MINIX_BLOCK_SIZE;
 	return ir0_swap_extents_build(out, &map);
 }
+
+static int minix_iread(struct inode *inode, void *buf, size_t count,
+		       size_t *done, off_t offset)
+{
+	return minix_read_ino(inode->i_ino, buf, count, done, offset);
+}
+
+static int minix_iwrite(struct inode *inode, const void *buf, size_t count,
+			size_t *done, off_t offset)
+{
+	return minix_write_ino(inode->i_ino, buf, count, done, offset);
+}
+
+static int minix_itruncate(struct inode *inode, size_t length)
+{
+	return minix_truncate_ino(inode->i_ino, length);
+}
+
+const struct inode_io_operations minix_io_ops = {
+	.read = minix_iread,
+	.write = minix_iwrite,
+	.truncate = minix_itruncate,
+	.map_swap_extents = minix_imap_swap_extents,
+};

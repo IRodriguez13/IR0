@@ -60,7 +60,7 @@ int minix_read_inode(uint32_t inode_num, minix_inode_t *inode);
 void minix_inode_truncate_zones(minix_inode_t *inode, uint16_t inode_num,
                                 size_t old_size, size_t new_size);
 
-/* VFS backend entry points defined outside fs/minix/minix_fs.c. */
+/* VFS backend entry points defined outside fs/minix/super.c. */
 int minix_ireaddir(struct inode *dir, struct vfs_dirent *entries, int max);
 int minix_imkdir(struct inode *dir, const char *name, mode_t mode);
 int minix_iunlink(struct inode *dir, const char *name);
@@ -76,7 +76,7 @@ int minix_isetattr(struct inode *inode, const struct iattr *ia);
 int minix_imap_swap_extents(struct inode *inode, struct ir0_swap_extents *out,
 			    dev_t *dev);
 
-/* Inode-addressed operations (inode_operations), minix_fs.c owns the table. */
+/* Inode-addressed operations (inode_operations), super.c, namei.c and file.c own the tables. */
 extern struct super_block *minix_sb;
 int minix_stat_ino(ino_t ino, stat_t *buf);
 int minix_read_ino(ino_t ino, void *buf, size_t count, size_t *read_count,
@@ -86,3 +86,14 @@ int minix_write_ino(ino_t ino, const void *buf, size_t count,
 int minix_truncate_ino(ino_t ino, size_t length);
 void minix_evict_ino(ino_t ino);
 int minix_inode_release(uint16_t inode_num, minix_inode_t *inode);
+
+extern int minix_zmap_dirty;
+extern uint32_t minix_zmap_search_start;
+size_t minix_zmap_bytes(void);
+int minix_fs_ensure_root_inode(void);
+int minix_istat(struct inode *inode, stat_t *buf);
+void minix_ievict(struct inode *inode);
+int minix_dir_set_entry(const minix_inode_t *dir, const char *name, uint16_t ino);
+int minix_parent_dir(struct inode *dir, minix_inode_t *out);
+extern const struct inode_operations minix_inode_ops;
+extern const struct inode_io_operations minix_io_ops;

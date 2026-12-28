@@ -2,7 +2,7 @@
 #
 # Filesystem registry. Each filesystem lives in fs/<name>/ and has one
 # fragment, scripts/make/fs/<name>.mk, that adds its objects to fs-obj-y and
-# its struct vfs_fstype to fs-type-y when .config enables it (Kbuild
+# its struct file_system_type to fs-type-y when .config enables it (Kbuild
 # obj-$(CONFIG_...) style). Adding a filesystem is a directory, a fragment
 # and an entry in FILESYSTEMS; the VFS core is never edited for it.
 #

@@ -3,8 +3,8 @@
  * IR0 Kernel — Core system software
  * Copyright (C) 2026  Iván Rodriguez
  *
- * File: fat16_file.c
- * Description: FAT16 file contents
+ * File: file.c
+ * Description: FAT16: the contents of a file.
  */
 
 #include "fat16_internal.h"
@@ -228,12 +228,46 @@ int fat16_write_file(struct fat16_vol *v, struct fat16_ent_ref *ref,
 	return fat16_write_dirent_at(v, ref);
 }
 
-void fat16_fill_stat(const struct fat16_ent_ref *ref, stat_t *buf)
+int fat16_iread(struct inode *inode, void *buf, size_t count,
+		       size_t *done, off_t offset)
 {
-	memset(buf, 0, sizeof(*buf));
-	buf->st_mode = (ref->de.attr & FAT_ATTR_DIR) ? (S_IFDIR | 0777)
-						     : (S_IFREG | 0666);
-	buf->st_size = ref->de.size;
-	buf->st_nlink = ref->detached ? 0 : 1;
-	buf->st_ino = fat16_ref_ino(ref);
+	struct fat16_inode *fi = inode->i_private;
+	int ret = fat16_inode_ref(fi);
+
+	if (ret != 0)
+		return ret;
+	if (fi->ref.de.attr & FAT_ATTR_DIR)
+		return -EISDIR;
+	return fat16_read_file(fi->v, &fi->ref.de, buf, count, done, offset);
 }
+
+int fat16_iwrite(struct inode *inode, const void *buf, size_t count,
+			size_t *done, off_t offset)
+{
+	struct fat16_inode *fi = inode->i_private;
+	int ret = fat16_inode_ref(fi);
+
+	if (ret != 0)
+		return ret;
+	if (fi->ref.de.attr & FAT_ATTR_DIR)
+		return -EISDIR;
+	return fat16_write_file(fi->v, &fi->ref, buf, count, done, offset);
+}
+
+int fat16_itruncate(struct inode *inode, size_t length)
+{
+	struct fat16_inode *fi = inode->i_private;
+	int ret = fat16_inode_ref(fi);
+
+	if (ret != 0)
+		return ret;
+	if (fi->ref.de.attr & FAT_ATTR_DIR)
+		return -EISDIR;
+	return fat16_ensure_size(fi->v, &fi->ref, length);
+}
+
+const struct inode_io_operations fat16_io_ops = {
+	.read = fat16_iread,
+	.write = fat16_iwrite,
+	.truncate = fat16_itruncate,
+};

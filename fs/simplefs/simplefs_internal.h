@@ -42,7 +42,6 @@ typedef struct simplefs_store
 
 typedef struct simplefs_mount
 {
-    int in_use;
     simplefs_store_t *store;
     struct super_block *sb; /* the VFS mount (fill_super) */
 } simplefs_mount_t;
@@ -54,7 +53,6 @@ typedef struct simplefs_mount
  * and the image carries no 230 KiB array.
  */
 extern simplefs_store_t *g_stores[SIMPLEFS_MAX_STORES];
-
 
 extern const struct inode_operations simplefs_inode_ops;
 extern const struct inode_io_operations simplefs_io_ops;
@@ -82,3 +80,4 @@ void simplefs_ievict(struct inode *inode);
 int simplefs_iread(struct inode *inode, void *buf, size_t count, size_t *done, off_t offset);
 int simplefs_iwrite(struct inode *inode, const void *buf, size_t count, size_t *done, off_t offset);
 int simplefs_itruncate(struct inode *inode, size_t length);
+int simplefs_isetattr(struct inode *inode, const struct iattr *ia);

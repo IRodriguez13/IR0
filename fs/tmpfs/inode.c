@@ -4,10 +4,59 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: inode.c
- * Description: tmpfs inodes and the inode operations
+ * Description: tmpfs: inodes and their attributes.
  */
 
 #include "tmpfs_internal.h"
+
+/* A new file or directory: the three times are now. */
+tmpfs_inode_t *tmpfs_alloc_inode(tmpfs_data_t *tmpfs)
+{
+    tmpfs_inode_t *inode;
+
+    if (!tmpfs || tmpfs->nr_inodes >= tmpfs->max_inodes)
+        return NULL;
+    inode = (tmpfs_inode_t *)kmalloc(sizeof(*inode));
+    if (!inode)
+        return NULL;
+    memset(inode, 0, sizeof(*inode));
+    inode->ino = ++tmpfs_last_ino;
+    tmpfs_times_new(&inode->times);
+    tmpfs->nr_inodes++;
+    return inode;
+}
+
+tmpfs_inode_t *tmpfs_dir_by_ino(tmpfs_data_t *tmpfs, ino_t ino)
+{
+    tmpfs_inode_t *dir;
+
+    if (ino == TMPFS_ROOT_INO)
+        return tmpfs ? tmpfs->root : NULL;
+    for (dir = tmpfs_dirs[ino % TMPFS_FILE_BUCKETS]; dir; dir = dir->hnext)
+    {
+        if (dir->ino == ino)
+            return dir;
+    }
+    return NULL;
+}
+
+/* Give back an inode that was never linked into a directory. */
+tmpfs_file_t **tmpfs_file_slot(uint32_t ino)
+{
+    return &tmpfs_files[ino % TMPFS_FILE_BUCKETS];
+}
+
+tmpfs_file_t *tmpfs_file_by_ino(ino_t ino)
+{
+    tmpfs_file_t *file;
+
+    for (file = *tmpfs_file_slot((uint32_t)ino); file; file = file->hnext)
+    {
+        if (file->ino == ino)
+            return file;
+    }
+    return NULL;
+}
 
 void tmpfs_times_new(struct tmpfs_times *t)
 {
@@ -28,28 +77,6 @@ void tmpfs_times_to_stat(const struct tmpfs_times *t, stat_t *buf)
     buf->st_atime = t->atime;
     buf->st_mtime = t->mtime;
     buf->st_ctime = t->ctime;
-}
-
-void tmpfs_dir_hash(tmpfs_inode_t *dir)
-{
-    tmpfs_inode_t **slot = &tmpfs_dirs[dir->ino % TMPFS_FILE_BUCKETS];
-
-    dir->hnext = *slot;
-    *slot = dir;
-}
-
-void tmpfs_dir_unhash(tmpfs_inode_t *dir)
-{
-    tmpfs_inode_t **link = &tmpfs_dirs[dir->ino % TMPFS_FILE_BUCKETS];
-
-    for (; *link; link = &(*link)->hnext)
-    {
-        if (*link == dir)
-        {
-            *link = dir->hnext;
-            return;
-        }
-    }
 }
 
 /* The directory of mount @tmpfs numbered @ino, or NULL. */
@@ -177,25 +204,6 @@ int tmpfs_istat(struct inode *inode, stat_t *buf)
     return 0;
 }
 
-/* inode_operations.lookup: the name @name in directory @dir. */
-int tmpfs_ilookup(struct inode *dir, const char *name, stat_t *buf)
-{
-    tmpfs_inode_t *node = tmpfs_dir_by_ino(dir->i_sb->s_fs_info, dir->i_ino);
-    tmpfs_inode_t *child;
-
-    if (!node || !node->is_dir)
-        return -ENOTDIR;
-    for (child = node->children; child; child = child->sibling)
-    {
-        if (strcmp(child->name, name) == 0)
-        {
-            tmpfs_node_stat(child, buf);
-            return 0;
-        }
-    }
-    return -ENOENT;
-}
-
 void tmpfs_ievict(struct inode *inode)
 {
     tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
@@ -204,87 +212,24 @@ void tmpfs_ievict(struct inode *inode)
         tmpfs_file_free(file);
 }
 
-/*
- * inode_operations.tmpfile (Linux shmem_tmpfile()): a file in no directory,
- * link count 0, freed by tmpfs_ievict() unless tmpfs_ilink() names it.
- */
-int tmpfs_itmpfile(struct inode *dir, mode_t mode, stat_t *st)
+/* What @ia names, and the change time (Linux shmem_setattr()). */
+int tmpfs_isetattr(struct inode *inode, const struct iattr *ia)
 {
-    tmpfs_data_t *tmpfs = dir->i_sb->s_fs_info;
-    tmpfs_inode_t *node = tmpfs_dir_by_ino(tmpfs, dir->i_ino);
-    const struct ir0_task_cred *cr = ir0_current_cred();
-    tmpfs_file_t *file;
-
-    if (!node || !node->is_dir)
-        return -ENOTDIR;
-    file = kmalloc(sizeof(*file));
-    if (!file)
-        return -ENOMEM;
-    file->ino = ++tmpfs_last_ino;
-    file->mode = (uint16_t)(S_IFREG | (mode & 07777));
-    file->uid = cr ? cr->euid : ROOT_UID;
-    file->gid = cr ? cr->egid : ROOT_GID;
-    tmpfs_times_new(&file->times);
-    file->nlink = 0;
-    file->sb = tmpfs;
-    file->hnext = *tmpfs_file_slot(file->ino);
-    *tmpfs_file_slot(file->ino) = file;
-    tmpfs_file_stat(file, st);
-    return 0;
-}
-
-/* inode_operations.link: the name @name in @dir for the open file @inode. */
-int tmpfs_ilink(struct inode *inode, struct inode *dir,
-                       const char *name)
-{
-    tmpfs_data_t *tmpfs = dir->i_sb->s_fs_info;
-    tmpfs_inode_t *parent = tmpfs_dir_by_ino(tmpfs, dir->i_ino);
     tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
-    tmpfs_inode_t *dst;
+    tmpfs_inode_t *dir;
 
-    if (!parent || !parent->is_dir)
-        return -ENOTDIR;
-    if (!file)
-        return -EPERM;
-    if (strlen(name) > TMPFS_MAX_NAME_LEN)
-        return -ENAMETOOLONG;
-    dst = tmpfs_alloc_inode(tmpfs);
-    if (!dst)
-        return -ENOSPC;
-    dst->is_dir = false;
-    dst->file = file;
-    file->nlink++;
-    file->times.ctime = clock_get_current_time();
-    strncpy(dst->name, name, TMPFS_MAX_NAME_LEN);
-    dst->name[TMPFS_MAX_NAME_LEN] = '\0';
-    tmpfs_add_child(parent, dst);
+    if (file)
+    {
+        tmpfs_apply_attr(&file->mode, &file->uid, &file->gid, &file->times, ia);
+        if (ia->ia_valid & ATTR_MODE)
+            tmpfs_acl_chmod_list(&file->xattrs, ia->ia_mode);
+        return 0;
+    }
+    dir = tmpfs_dir_by_ino(inode->i_sb->s_fs_info, inode->i_ino);
+    if (!dir)
+        return -ENOENT;
+    tmpfs_apply_attr(&dir->mode, &dir->uid, &dir->gid, &dir->times, ia);
+    if (ia->ia_valid & ATTR_MODE)
+        tmpfs_acl_chmod_list(&dir->xattrs, ia->ia_mode);
     return 0;
 }
-
-const struct inode_operations tmpfs_inode_ops = {
-    .lookup = tmpfs_ilookup,
-    .stat = tmpfs_istat,
-    .tmpfile = tmpfs_itmpfile,
-    .link = tmpfs_ilink,
-    .setattr = tmpfs_isetattr,
-    .setxattr = tmpfs_isetxattr,
-    .getxattr = tmpfs_igetxattr,
-    .listxattr = tmpfs_ilistxattr,
-    .removexattr = tmpfs_iremovexattr,
-    .readdir = tmpfs_ireaddir,
-    .create = tmpfs_icreate,
-    .mkdir = tmpfs_imkdir,
-    .unlink = tmpfs_iunlink,
-    .rmdir = tmpfs_irmdir,
-    .rename = tmpfs_irename,
-    .symlink = tmpfs_isymlink,
-    .readlink = tmpfs_ireadlink,
-    .mknod = tmpfs_imknod,
-};
-
-const struct inode_io_operations tmpfs_io_ops = {
-    .read = tmpfs_iread,
-    .write = tmpfs_iwrite,
-    .truncate = tmpfs_itruncate,
-    .fallocate = tmpfs_ifallocate,
-};

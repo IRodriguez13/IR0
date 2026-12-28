@@ -3,60 +3,139 @@
  * IR0 Kernel — Core system software
  * Copyright (C) 2026  Iván Rodriguez
  *
- * File: fs/minix/minix_inode.c
- * Description: MINIX inode lookup/allocation and directory-entry primitives.
+ * File: dir.c
+ * Description: MINIX v1: the entries of a directory.
  */
 
 #include "minix_fs_internal.h"
-#include <ir0/kmem.h>
 
-int minix_read_inode(uint32_t inode_num, minix_inode_t *inode)
+/* The entries of a directory, "." and ".." included. */
+static int minix_list_dir(const minix_inode_t *dir_inode,
+			  struct vfs_dirent *entries, int max_entries)
 {
+	int entry_count = 0;
 
-  if (inode_num == 0 || inode_num >= MINIX_MAX_INODES || !inode)
+  for (int i = 0; i < MINIX_DIRECT_ZONES && entry_count < max_entries; i++) {
+
+    if (dir_inode->i_zone[i] == 0)
+			continue;
+		uint8_t block_buffer[MINIX_BLOCK_SIZE];
+
+    if (minix_read_block(dir_inode->i_zone[i], block_buffer) != 0)
+			continue;
+
+    minix_dir_entry_t *minix_entries = (minix_dir_entry_t *)block_buffer;
+
+    int num_entries = MINIX_BLOCK_SIZE / sizeof(minix_dir_entry_t);
+
+		for (int j = 0; j < num_entries && entry_count < max_entries; j++) {
+			if (minix_entries[j].inode == 0)
+				continue;
+
+			if (minix_entries[j].name[0] == '\0')
+				continue;
+
+			if ((unsigned char)minix_entries[j].name[0] <= ' ')
+				continue;
+
+			minix_dirent_name(&minix_entries[j],
+					  entries[entry_count].name);
+
+			minix_inode_t target_inode;
+			entries[entry_count].ino = minix_entries[j].inode;
+			if (minix_read_inode(minix_entries[j].inode, &target_inode) != 0) {
+				entries[entry_count].type = DT_UNKNOWN;
+			} else {
+				entries[entry_count].type = S_DT(target_inode.i_mode);
+			}
+			entry_count++;
+		}
+	}
+	return entry_count;
+}
+
+int minix_ireaddir(struct inode *dir, struct vfs_dirent *entries, int max)
+{
+	minix_inode_t dinode;
+
+	if (dir->i_ino == 0 || dir->i_ino > UINT16_MAX)
+		return -EINVAL;
+	if (minix_read_inode((uint32_t)dir->i_ino, &dinode) != 0)
+		return -EIO;
+	if (!minix_is_dir(&dinode))
+		return -ENOTDIR;
+	return minix_list_dir(&dinode, entries, max);
+}
+
+/* Point the entry @name of directory @dir at inode @ino. */
+int minix_dir_set_entry(const minix_inode_t *dir, const char *name,
+                               uint16_t ino)
+{
+  uint8_t block[MINIX_BLOCK_SIZE];
+  int z;
+
+  for (z = 0; z < MINIX_DIRECT_ZONES; z++)
   {
-    klog_error_fmt("MINIX", "read_inode: invalid inode %u", (unsigned)inode_num);
-    return -1;
-  }
+    minix_dir_entry_t *e = (minix_dir_entry_t *)block;
+    int n = MINIX_BLOCK_SIZE / (int)sizeof(minix_dir_entry_t);
+    int i;
 
-  // Check if filesystem is initialized
-  if (!minix_fs.initialized)
-  {
-    klog_error("MINIX", "read_inode: filesystem not initialized");
-    return -1;
+    if (dir->i_zone[z] == 0 || minix_read_block(dir->i_zone[z], block) != 0)
+      continue;
+    for (i = 0; i < n; i++)
+    {
+      if (e[i].inode != 0 && strncmp(e[i].name, name, MINIX_NAME_LEN) == 0)
+      {
+        e[i].inode = ino;
+        return minix_write_block(dir->i_zone[z], block) == 0 ? 0 : -EIO;
+      }
+    }
   }
+  return -ENOENT;
+}
 
-  // Validate superblock values before using them
-  if (minix_fs.superblock.s_magic != MINIX_SUPER_MAGIC)
-  {
-    klog_debug_fmt("MINIX", "read_inode: invalid magic=0x%x", minix_fs.superblock.s_magic);
-    return -1;
-  }
-  if (minix_fs.superblock.s_imap_blocks == 0 || minix_fs.superblock.s_zmap_blocks == 0)
-  {
-    klog_debug_fmt("MINIX", "read_inode: invalid bitmaps imap=%u zmap=%u",
-                   minix_fs.superblock.s_imap_blocks, minix_fs.superblock.s_zmap_blocks);
-    return -1;
-  }
-
-  uint32_t inode_table_start =
-      2 + minix_fs.superblock.s_imap_blocks + minix_fs.superblock.s_zmap_blocks;
-  uint32_t inode_block =
-      inode_table_start +
-      ((inode_num - 1) * sizeof(minix_inode_t)) / MINIX_BLOCK_SIZE;
-  uint32_t inode_offset =
-      ((inode_num - 1) * sizeof(minix_inode_t)) % MINIX_BLOCK_SIZE;
-
-  uint8_t block_buffer[MINIX_BLOCK_SIZE];
-  int result = minix_read_block(inode_block, block_buffer);
-  if (result != 0)
-  {
-    klog_debug_fmt("MINIX", "read_inode: read_block failed ino=%u", inode_num);
-    return -1;
-  }
-
-  memcpy(inode, block_buffer + inode_offset, sizeof(minix_inode_t));
+int minix_parent_dir(struct inode *dir, minix_inode_t *out)
+{
+  if (!dir || dir->i_ino == 0 || dir->i_ino > UINT16_MAX)
+    return -EINVAL;
+  if (minix_read_inode((uint32_t)dir->i_ino, out) != 0)
+    return -EIO;
+  if ((out->i_mode & MINIX_IFMT) != MINIX_IFDIR)
+    return -ENOTDIR;
   return 0;
+}
+
+/*
+ * MINIX i_time is a POSIX time_t (seconds); the kernel clock counts
+ * milliseconds since boot.
+ */
+/*
+ * MINIX i_time is a Unix epoch, not an uptime. Seeding it from milliseconds
+ * since boot dated every file on the root volume to a few seconds after
+ * 1970-01-01, which is what ls -l showed. The wall clock comes from the RTC
+ * at boot and ticks once a second.
+ */
+/*
+ * Copy an on-disk directory name into a NUL-terminated buffer.
+ *
+ * MINIX stores names in a fixed 14-byte field with no terminator when the
+ * name uses the whole field. Treating that field as a C string reads into
+ * the next directory entry: a directory walk reported a 14-character name
+ * with trailing garbage as "Invalid argument", and a lookup of any such
+ * name compared past the field and never matched.
+ */
+void minix_dirent_name(const minix_dir_entry_t *e,
+			      char out[MINIX_NAME_LEN + 1])
+{
+	int k;
+
+	for (k = 0; k < MINIX_NAME_LEN; k++)
+	{
+		out[k] = e->name[k];
+		if (out[k] == '\0')
+			return;
+	}
+	out[MINIX_NAME_LEN] = '\0';
 }
 
 uint16_t minix_fs_find_dir_entry(const minix_inode_t *dir_inode,
@@ -102,69 +181,6 @@ uint16_t minix_fs_find_dir_entry(const minix_inode_t *dir_inode,
     }
   }
 
-  return 0;
-}
-
-int minix_fs_write_inode(uint16_t inode_num, const minix_inode_t *inode)
-{
-  if (!inode || inode_num == 0)
-  {
-    return -EINVAL;
-  }
-
-  // Calcular la posición del inode en el disco (DEBE SER IGUAL A minix_read_inode)
-  // Block layout: 0=boot, 1=super, 2=imap, 3=zmap, 4=inodes, 5+=data
-  uint32_t inode_table_start =
-      2 + minix_fs.superblock.s_imap_blocks + minix_fs.superblock.s_zmap_blocks;
-  uint32_t inode_block =
-      inode_table_start +
-      ((inode_num - 1) * sizeof(minix_inode_t)) / MINIX_BLOCK_SIZE;
-  uint32_t inode_offset =
-      ((inode_num - 1) * sizeof(minix_inode_t)) % MINIX_BLOCK_SIZE;
-
-  // Leer el bloque que contiene el inode
-  uint8_t block_buffer[MINIX_BLOCK_SIZE];
-  if (minix_read_block(inode_block, block_buffer) != 0)
-  {
-    return -EIO;
-  }
-
-  // Copiar el inode al buffer
-  memcpy(block_buffer + inode_offset, inode, sizeof(minix_inode_t));
-
-  // Escribir el bloque actualizado
-  if (minix_write_block(inode_block, block_buffer) != 0)
-  {
-    return -EIO;
-  }
-
-  return 0;
-}
-
-int minix_fs_free_inode(uint16_t inode_num)
-{
-  uint32_t byte_index;
-  uint32_t bit_index;
-
-  if (inode_num == 0 || inode_num > minix_fs.superblock.s_ninodes)
-    return -EINVAL;
-
-  /*
-   * Inode bitmap lives at block 2 (same as minix_sync_inode_bitmap /
-   * minix_alloc_inode). A previous off-by-one used block 1 and corrupted
-   * s_zmap_blocks in the superblock — next mount then kmalloc'd ~64MiB.
-   * Bit polarity matches alloc: bit set = used, clear = free.
-   */
-  byte_index = (uint32_t)inode_num / 8;
-  bit_index = (uint32_t)inode_num % 8;
-  if (byte_index >= (uint32_t)minix_fs.superblock.s_imap_blocks * MINIX_BLOCK_SIZE)
-    return -EINVAL;
-
-  if (minix_fs.inode_bitmap)
-    minix_fs.inode_bitmap[byte_index] &= ~(1u << bit_index);
-
-  if (minix_sync_inode_bitmap() != 0)
-    return -EIO;
   return 0;
 }
 

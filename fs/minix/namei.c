@@ -3,135 +3,11 @@
  * IR0 Kernel — Core system software
  * Copyright (C) 2026  Iván Rodriguez
  *
- * File: fs/minix/minix_dir.c
- * Description: MINIX directory operations: mkdir/rmdir/unlink/link/ls/readdir.
+ * File: namei.c
+ * Description: MINIX v1: names, made, moved and removed.
  */
 
 #include "minix_fs_internal.h"
-#include <ir0/kmem.h>
-
-/* Free inode @inode_num (on-disk copy @inode) and every zone it owns. */
-int minix_inode_release(uint16_t inode_num, minix_inode_t *inode)
-{
-  minix_inode_truncate_zones(inode, inode_num, inode->i_size, 0);
-  inode->i_size = 0;
-  if (minix_fs_write_inode(inode_num, inode) != 0)
-    return -EIO;
-  if (minix_fs_free_inode(inode_num) != 0)
-  {
-    klog_error("MINIX", "Could not free inode");
-    return -EIO;
-  }
-  return 0;
-}
-
-/* super_operations.evict_inode: the last reference to an unlinked file went. */
-void minix_evict_ino(ino_t ino)
-{
-  minix_inode_t inode;
-
-  if (!minix_fs.initialized || ino == 0 || ino > UINT16_MAX)
-    return;
-  if (minix_read_inode((uint32_t)ino, &inode) != 0 || inode.i_nlinks != 0)
-    return;
-  (void)minix_inode_release((uint16_t)ino, &inode);
-}
-
-/* The entries of a directory, "." and ".." included. */
-static int minix_list_dir(const minix_inode_t *dir_inode,
-			  struct vfs_dirent *entries, int max_entries)
-{
-	int entry_count = 0;
-
-  for (int i = 0; i < MINIX_DIRECT_ZONES && entry_count < max_entries; i++) {
-
-    if (dir_inode->i_zone[i] == 0)
-			continue;
-		uint8_t block_buffer[MINIX_BLOCK_SIZE];
-
-    if (minix_read_block(dir_inode->i_zone[i], block_buffer) != 0)
-			continue;
-
-    minix_dir_entry_t *minix_entries = (minix_dir_entry_t *)block_buffer;
-
-    int num_entries = MINIX_BLOCK_SIZE / sizeof(minix_dir_entry_t);
-
-		for (int j = 0; j < num_entries && entry_count < max_entries; j++) {
-			if (minix_entries[j].inode == 0)
-				continue;
-
-			if (minix_entries[j].name[0] == '\0')
-				continue;
-
-			if ((unsigned char)minix_entries[j].name[0] <= ' ')
-				continue;
-
-			minix_dirent_name(&minix_entries[j],
-					  entries[entry_count].name);
-
-			minix_inode_t target_inode;
-			entries[entry_count].ino = minix_entries[j].inode;
-			if (minix_read_inode(minix_entries[j].inode, &target_inode) != 0) {
-				entries[entry_count].type = DT_UNKNOWN;
-			} else {
-				entries[entry_count].type = S_DT(target_inode.i_mode);
-			}
-			entry_count++;
-		}
-	}
-	return entry_count;
-}
-
-int minix_ireaddir(struct inode *dir, struct vfs_dirent *entries, int max)
-{
-	minix_inode_t dinode;
-
-	if (dir->i_ino == 0 || dir->i_ino > UINT16_MAX)
-		return -EINVAL;
-	if (minix_read_inode((uint32_t)dir->i_ino, &dinode) != 0)
-		return -EIO;
-	if (!minix_is_dir(&dinode))
-		return -ENOTDIR;
-	return minix_list_dir(&dinode, entries, max);
-}
-
-/* Point the entry @name of directory @dir at inode @ino. */
-static int minix_dir_set_entry(const minix_inode_t *dir, const char *name,
-                               uint16_t ino)
-{
-  uint8_t block[MINIX_BLOCK_SIZE];
-  int z;
-
-  for (z = 0; z < MINIX_DIRECT_ZONES; z++)
-  {
-    minix_dir_entry_t *e = (minix_dir_entry_t *)block;
-    int n = MINIX_BLOCK_SIZE / (int)sizeof(minix_dir_entry_t);
-    int i;
-
-    if (dir->i_zone[z] == 0 || minix_read_block(dir->i_zone[z], block) != 0)
-      continue;
-    for (i = 0; i < n; i++)
-    {
-      if (e[i].inode != 0 && strncmp(e[i].name, name, MINIX_NAME_LEN) == 0)
-      {
-        e[i].inode = ino;
-        return minix_write_block(dir->i_zone[z], block) == 0 ? 0 : -EIO;
-      }
-    }
-  }
-  return -ENOENT;
-}
-
-static int minix_parent_dir(struct inode *dir, minix_inode_t *out)
-{
-  if (!dir || dir->i_ino == 0 || dir->i_ino > UINT16_MAX)
-    return -EINVAL;
-  if (minix_read_inode((uint32_t)dir->i_ino, out) != 0)
-    return -EIO;
-  if ((out->i_mode & MINIX_IFMT) != MINIX_IFDIR)
-    return -ENOTDIR;
-  return 0;
-}
 
 int minix_imkdir(struct inode *dir, const char *name, mode_t mode)
 {
@@ -370,3 +246,141 @@ int minix_irename(struct inode *old_dir, const char *old_name,
   opar.i_time = minix_now_seconds();
   return minix_fs_write_inode(oino, &opar) != 0 ? -EIO : 0;
 }
+
+static int minix_new_at(struct inode *dir, const char *name, mode_t mode,
+			dev_t rdev, uint16_t *ino_out)
+{
+  minix_inode_t parent;
+  minix_inode_t created;
+  uint16_t ino;
+  const struct ir0_task_cred *cr = ir0_current_cred();
+
+  if (!minix_fs.initialized || !minix_root_block_present())
+    return -ENODEV;
+  if (!name || !name[0] || strlen(name) > MINIX_NAME_LEN)
+    return -EINVAL;
+  if (!dir || dir->i_ino == 0 || dir->i_ino > UINT16_MAX)
+    return -EINVAL;
+  if (minix_read_inode((uint32_t)dir->i_ino, &parent) != 0)
+    return -EIO;
+  if ((parent.i_mode & MINIX_IFMT) != MINIX_IFDIR)
+    return -ENOTDIR;
+  if (minix_fs_find_dir_entry(&parent, name) != 0)
+    return -EEXIST;
+  ino = minix_alloc_inode();
+  if (ino == 0)
+    return -ENOSPC;
+  if (minix_sync_inode_bitmap() != 0)
+  {
+    minix_fs_free_inode(ino);
+    return -EIO;
+  }
+  memset(&created, 0, sizeof(created));
+  created.i_mode = (uint16_t)((mode & MINIX_IFMT) | (mode & 07777));
+  created.i_uid = cr ? (uint16_t)cr->euid : 0;
+  created.i_gid = cr ? (uint8_t)cr->egid : 0;
+  created.i_time = minix_now_seconds();
+  created.i_nlinks = 1;
+  if (S_ISCHR(mode) || S_ISBLK(mode))
+    created.i_zone[0] = (uint16_t)rdev;
+  if (minix_fs_write_inode(ino, &created) != 0 ||
+      minix_fs_add_dir_entry(&parent, name, ino) != 0)
+  {
+    minix_fs_free_inode(ino);
+    (void)minix_sync_inode_bitmap();
+    return -EIO;
+  }
+  parent.i_time = minix_now_seconds();
+  (void)minix_fs_write_inode((uint16_t)dir->i_ino, &parent);
+  if (ino_out)
+    *ino_out = ino;
+  return 0;
+}
+
+int minix_icreate(struct inode *dir, const char *name, mode_t mode)
+{
+  const struct ir0_task_cred *cr = ir0_current_cred();
+  mode_t effective = mode & ~(cr ? cr->umask : (mode_t)0);
+
+  return minix_new_at(dir, name, MINIX_IFREG | (effective & 07777), 0, NULL);
+}
+
+int minix_imknod(struct inode *dir, const char *name, mode_t mode, dev_t rdev)
+{
+  if ((S_ISCHR(mode) || S_ISBLK(mode)) && rdev > 0xFFFF)
+    return -EINVAL;
+  return minix_new_at(dir, name, mode, rdev, NULL);
+}
+
+int minix_isymlink(struct inode *dir, const char *name, const char *target)
+{
+  size_t len = strlen(target);
+  size_t done = 0;
+  uint16_t ino = 0;
+  int ret;
+
+  if (len >= MINIX_BLOCK_SIZE)
+    return -ENAMETOOLONG;
+  ret = minix_new_at(dir, name, MINIX_IFLNK | 0777, 0, &ino);
+  if (ret != 0 || len == 0)
+    return ret;
+  ret = minix_write_ino(ino, target, len, &done, 0);
+  if (ret == 0 && done != len)
+    ret = -ENOSPC;
+  if (ret != 0)
+    (void)minix_iunlink(dir, name);
+  return ret;
+}
+
+int minix_ireadlink(struct inode *inode, char *buf, size_t buflen)
+{
+  minix_inode_t disk;
+  size_t done = 0;
+  int ret;
+
+  if (!inode || inode->i_ino == 0 || inode->i_ino > UINT16_MAX)
+    return -ENOENT;
+  if (minix_read_inode((uint32_t)inode->i_ino, &disk) != 0)
+    return -EIO;
+  if ((disk.i_mode & MINIX_IFMT) != MINIX_IFLNK)
+    return -EINVAL;
+  ret = minix_read_ino(inode->i_ino, buf, buflen - 1, &done, 0);
+  if (ret != 0)
+    return ret;
+  buf[done] = '\0';
+  return (int)disk.i_size;
+}
+
+/* inode_operations.lookup: the entry @name of directory @dir. */
+static int minix_ilookup(struct inode *dir, const char *name, stat_t *st)
+{
+	minix_inode_t dinode;
+	uint16_t ino;
+
+	if (dir->i_ino == 0 || dir->i_ino > UINT16_MAX)
+		return -EINVAL;
+	if (minix_read_inode((uint32_t)dir->i_ino, &dinode) != 0)
+		return -EIO;
+	if ((dinode.i_mode & MINIX_IFMT) != MINIX_IFDIR)
+		return -ENOTDIR;
+	ino = minix_fs_find_dir_entry(&dinode, name);
+	if (ino == 0)
+		return -ENOENT;
+	return minix_stat_ino(ino, st);
+}
+
+const struct inode_operations minix_inode_ops = {
+	.lookup = minix_ilookup,
+	.stat = minix_istat,
+	.readdir = minix_ireaddir,
+	.create = minix_icreate,
+	.mkdir = minix_imkdir,
+	.unlink = minix_iunlink,
+	.rmdir = minix_irmdir,
+	.rename = minix_irename,
+	.symlink = minix_isymlink,
+	.readlink = minix_ireadlink,
+	.mknod = minix_imknod,
+	.link = minix_ilink,
+	.setattr = minix_isetattr,
+};

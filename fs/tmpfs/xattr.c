@@ -4,12 +4,21 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: xattr.c
- * Description: tmpfs mode, owner, times and extended attributes
+ * Description: tmpfs: extended attributes and ACLs.
  */
 
 #include "tmpfs_internal.h"
 
-static void tmpfs_apply_attr(uint16_t *mode, uint32_t *uid, uint32_t *gid,
+/* What the attribute operations change of one file, whatever keeps it. */
+struct tmpfs_attrs
+{
+    struct tmpfs_xattr **xattrs;
+    struct tmpfs_times *times;
+    uint16_t *mode;
+    bool is_dir;
+};
+
+void tmpfs_apply_attr(uint16_t *mode, uint32_t *uid, uint32_t *gid,
                              struct tmpfs_times *times, const struct iattr *ia)
 {
     if (ia->ia_valid & ATTR_MODE)
@@ -24,15 +33,6 @@ static void tmpfs_apply_attr(uint16_t *mode, uint32_t *uid, uint32_t *gid,
         times->mtime = ia->ia_mtime.tv_sec;
     times->ctime = clock_get_current_time();
 }
-
-/* What the attribute operations change of one file, whatever keeps it. */
-struct tmpfs_attrs
-{
-    struct tmpfs_xattr **xattrs;
-    struct tmpfs_times *times;
-    uint16_t *mode;
-    bool is_dir;
-};
 
 static int tmpfs_attrs_of(struct inode *inode, struct tmpfs_attrs *a)
 {
@@ -203,26 +203,4 @@ int tmpfs_iremovexattr(struct inode *inode, const char *name)
         return 0;
     }
     return -ENODATA;
-}
-
-/* What @ia names, and the change time (Linux shmem_setattr()). */
-int tmpfs_isetattr(struct inode *inode, const struct iattr *ia)
-{
-    tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
-    tmpfs_inode_t *dir;
-
-    if (file)
-    {
-        tmpfs_apply_attr(&file->mode, &file->uid, &file->gid, &file->times, ia);
-        if (ia->ia_valid & ATTR_MODE)
-            tmpfs_acl_chmod_list(&file->xattrs, ia->ia_mode);
-        return 0;
-    }
-    dir = tmpfs_dir_by_ino(inode->i_sb->s_fs_info, inode->i_ino);
-    if (!dir)
-        return -ENOENT;
-    tmpfs_apply_attr(&dir->mode, &dir->uid, &dir->gid, &dir->times, ia);
-    if (ia->ia_valid & ATTR_MODE)
-        tmpfs_acl_chmod_list(&dir->xattrs, ia->ia_mode);
-    return 0;
 }

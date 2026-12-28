@@ -3,8 +3,8 @@
  * IR0 Kernel — Core system software
  * Copyright (C) 2026  Iván Rodriguez
  *
- * File: fat16_disk.c
- * Description: FAT16 block I/O, the FAT and mount
+ * File: super.c
+ * Description: FAT16: mounting, the device and the tables.
  */
 
 #include "fat16_internal.h"
@@ -157,117 +157,6 @@ int fat16_find_fat16_partition(dev_t dev, uint32_t *lba_out)
 	return -ENOENT;
 }
 
-/* Linux msdos_format_name(): control bytes and *?<>|":\\ are not 8.3. */
-int fat16_bad_83_char(char c)
-{
-	return (unsigned char)c < 0x20 || c == 0x7f ||
-	       (c && strchr("*?<>|\":\\", c) != NULL);
-}
-
-uint32_t fat16_cluster_lba(struct fat16_vol *v, uint16_t cluster)
-{
-	return v->first_data_sector +
-	       (uint32_t)(cluster - 2) * (uint32_t)v->sectors_per_cluster;
-}
-
-uint16_t fat16_get_fat(struct fat16_vol *v, uint16_t cluster)
-{
-	uint32_t fat_offset = (uint32_t)cluster * 2U;
-	uint32_t fat_sector = v->reserved_sectors + fat_offset / 512U;
-	uint32_t ent_offset = fat_offset % 512U;
-	uint8_t sec[512];
-
-	if (fat16_read_sector(v, fat_sector, sec) != 0)
-		return 0;
-	return (uint16_t)sec[ent_offset] | ((uint16_t)sec[ent_offset + 1] << 8);
-}
-
-int fat16_set_fat(struct fat16_vol *v, uint16_t cluster, uint16_t value)
-{
-	uint32_t fat_offset = (uint32_t)cluster * 2U;
-	uint32_t ent_offset = fat_offset % 512U;
-	uint8_t sec[512];
-	uint8_t fi;
-	int ret;
-
-	for (fi = 0; fi < v->num_fats; fi++)
-	{
-		uint32_t fat_sector = v->reserved_sectors +
-				      (uint32_t)fi * (uint32_t)v->fat_sectors +
-				      fat_offset / 512U;
-
-		ret = fat16_read_sector(v, fat_sector, sec);
-		if (ret != 0)
-			return ret;
-		sec[ent_offset] = (uint8_t)(value & 0xFF);
-		sec[ent_offset + 1] = (uint8_t)((value >> 8) & 0xFF);
-		ret = fat16_write_sector(v, fat_sector, sec);
-		if (ret != 0)
-			return ret;
-	}
-	return 0;
-}
-
-uint16_t fat16_next_cluster(struct fat16_vol *v, uint16_t cluster)
-{
-	return fat16_get_fat(v, cluster);
-}
-
-int fat16_alloc_cluster(struct fat16_vol *v, uint16_t *out)
-{
-	uint16_t c;
-
-	if (!out)
-		return -EINVAL;
-	for (c = 2; c < 2 + v->data_clusters; c++)
-	{
-		uint16_t val = fat16_get_fat(v, c);
-
-		if (val == FAT16_CLUSTER_FREE)
-		{
-			int ret = fat16_set_fat(v, c, FAT16_CLUSTER_EOF);
-
-			if (ret != 0)
-				return ret;
-			*out = c;
-			return 0;
-		}
-	}
-	return -ENOSPC;
-}
-
-int fat16_free_chain(struct fat16_vol *v, uint16_t start)
-{
-	uint16_t c = start;
-
-	while (c >= 2 && c < FAT16_CLUSTER_EOF && c != FAT16_CLUSTER_BAD)
-	{
-		uint16_t next = fat16_get_fat(v, c);
-		int ret = fat16_set_fat(v, c, FAT16_CLUSTER_FREE);
-
-		if (ret != 0)
-			return ret;
-		c = next;
-	}
-	return 0;
-}
-
-int fat16_zero_cluster(struct fat16_vol *v, uint16_t cluster)
-{
-	uint32_t bytes = (uint32_t)v->sectors_per_cluster * 512U;
-	uint8_t *buf;
-	int ret;
-
-	buf = (uint8_t *)kmalloc(bytes);
-	if (!buf)
-		return -ENOMEM;
-	memset(buf, 0, bytes);
-	ret = fat16_write_sectors(v, fat16_cluster_lba(v, cluster),
-				  v->sectors_per_cluster, buf);
-	kfree(buf);
-	return ret;
-}
-
 /*
  * Resolve relative path under mount. If want_parent, fill leaf + parent dir
  * without requiring the leaf to exist (for create/mkdir).
@@ -313,13 +202,18 @@ void fat16_kill_sb(struct super_block *sb)
 	kfree(sb->s_fs_info);
 }
 
-/*
- * The inode number of a file is its directory slot (Linux i_pos): the
- * containing directory's first cluster (0 for the root) and the index.
- */
-ino_t fat16_ref_ino(const struct fat16_ent_ref *ref)
-{
-	uint32_t dir = ref->at_root ? 0U : ref->dir_cluster;
+static const struct super_operations fat16_super_ops = {
+	.open_inode = fat16_iopen,
+	.evict_inode = fat16_ievict,
+	.free_inode = fat16_irelease,
+};
 
-	return (ino_t)(((dir << 16) | (ref->index & 0xFFFFU)) + 1U);
-}
+struct file_system_type fat16_fs_type = {
+	.name = "fat16",
+	.fs_flags = FS_REQUIRES_DEV,
+	.s_op = &fat16_super_ops,
+	.i_op = &fat16_inode_ops,
+	.io_op = &fat16_io_ops,
+	.fill_super = fat16_fill_super,
+	.kill_sb = fat16_kill_sb,
+};

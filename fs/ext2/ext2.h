@@ -196,6 +196,14 @@ int ext2_swap_extents(struct ext2_vol *v, uint32_t ino,
 /* Free the file @ino, which has no link and no user, with its blocks. */
 void ext2_delete_inode(struct ext2_vol *v, uint32_t ino,
 		       struct ext2_inode *inode);
+struct ext2_vol *ext2_vol_of(const struct inode *inode);
+int ext2_istat(struct inode *inode, stat_t *st);
+int ext2_isetattr(struct inode *inode, const struct iattr *ia);
+int ext2_set_size(struct ext2_vol *v, struct ext2_inode *inode,
+			 uint64_t size);
+int ext2_block_valid(const struct ext2_vol *v, uint32_t block);
+uint64_t ext2_slot_pos(const struct ext2_vol *v, uint32_t table,
+			      uint32_t slot);
 
 /* dir.c */
 int ext2_dir_find(struct ext2_vol *v, uint32_t dir, const char *name,
@@ -213,6 +221,7 @@ int ext2_dir_list(struct ext2_vol *v, uint32_t dir, struct vfs_dirent *entries,
 		  int max);
 /* Drop the in-memory directory indexes of @v. The volume is going away. */
 void ext2_dir_cache_free(struct ext2_vol *v);
+int ext2_ireaddir(struct inode *dir, struct vfs_dirent *entries, int max);
 
 /* namei.c */
 int ext2_new_inode(struct ext2_vol *v, uint32_t parent, mode_t mode,
@@ -231,8 +240,13 @@ int ext2_rename_in(struct ext2_vol *v, uint32_t old_dir, const char *old_name,
 		   uint32_t new_dir, const char *new_name);
 int ext2_setattr_ino(struct ext2_vol *v, uint32_t ino, struct ext2_inode *inode,
 		     const struct iattr *ia);
+void ext2_set_owner(struct ext2_inode *inode, uid_t uid, gid_t gid);
 
-/* ops.c */
+/* file.c */
+int ext2_free_from(struct ext2_vol *v, struct ext2_inode *inode,
+			  uint64_t keep);
+
+/* The tables. */
 extern const struct inode_operations ext2_inode_ops;
 extern const struct inode_io_operations ext2_io_ops;
 void ext2_ievict(struct inode *inode);

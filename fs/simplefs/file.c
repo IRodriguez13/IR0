@@ -4,32 +4,10 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: file.c
- * Description: simplefs file contents
+ * Description: simplefs: the contents of a file.
  */
 
 #include "simplefs_internal.h"
-
-int simplefs_stat_entry(simplefs_entry_t *e, stat_t *buf)
-{
-    memset(buf, 0, sizeof(*buf));
-
-    buf->st_mode = e->mode;
-    buf->st_uid = e->uid;
-    buf->st_gid = e->gid;
-    buf->st_size = (off_t)e->size;
-    buf->st_ino = e->ino;
-    buf->st_nlink = e->name[0] ? 1 : 0;
-    buf->st_mtime = e->mtime;
-    return 0;
-}
-
-/* The mount root is number 0, as its path stat reports. */
-void simplefs_root_stat(stat_t *buf)
-{
-    memset(buf, 0, sizeof(*buf));
-    buf->st_mode = S_IFDIR | 0755;
-    buf->st_nlink = 1;
-}
 
 int simplefs_read_entry(simplefs_entry_t *e, void *buf, size_t count, size_t *bytes_read, off_t offset)
 {
@@ -129,3 +107,33 @@ int simplefs_truncate_entry(simplefs_entry_t *e, size_t length)
     e->size = length;
     return 0;
 }
+
+int simplefs_iread(struct inode *inode, void *buf,
+                          size_t count, size_t *done, off_t offset)
+{
+    simplefs_entry_t *e = simplefs_entry_by_ino(inode);
+
+    return e ? simplefs_read_entry(e, buf, count, done, offset) : -ENOENT;
+}
+
+int simplefs_iwrite(struct inode *inode, const void *buf,
+                           size_t count, size_t *done, off_t offset)
+{
+    simplefs_entry_t *e = simplefs_entry_by_ino(inode);
+
+    return e ? simplefs_write_entry(e, buf, count, done, offset) : -ENOENT;
+}
+
+int simplefs_itruncate(struct inode *inode,
+                              size_t length)
+{
+    simplefs_entry_t *e = simplefs_entry_by_ino(inode);
+
+    return e ? simplefs_truncate_entry(e, length) : -ENOENT;
+}
+
+const struct inode_io_operations simplefs_io_ops = {
+    .read = simplefs_iread,
+    .write = simplefs_iwrite,
+    .truncate = simplefs_itruncate,
+};

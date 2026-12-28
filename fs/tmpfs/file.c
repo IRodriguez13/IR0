@@ -4,7 +4,7 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: file.c
- * Description: tmpfs file contents
+ * Description: tmpfs: the contents of a file.
  */
 
 #include "tmpfs_internal.h"
@@ -284,3 +284,10 @@ int tmpfs_ifallocate(struct inode *inode, int mode, uint64_t offset,
     }
     return 0;
 }
+
+const struct inode_io_operations tmpfs_io_ops = {
+    .read = tmpfs_iread,
+    .write = tmpfs_iwrite,
+    .truncate = tmpfs_itruncate,
+    .fallocate = tmpfs_ifallocate,
+};

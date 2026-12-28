@@ -4,10 +4,83 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: inode.c
- * Description: 9p inode operations
+ * Description: 9p: inodes and their attributes.
  */
 
 #include "hostshare_internal.h"
+
+/*
+ * The server's qid.path names the file; folded to ino_t like Linux v9fs
+ * does where ino_t is 32 bits (QEMU derives it from the host inode).
+ */
+ino_t hs_qid_ino(uint64_t qid)
+{
+	uint32_t ino = (uint32_t)(qid ^ (qid >> 32));
+
+	return (ino_t)(ino ? ino : 1);
+}
+
+void hs_fill_stat(stat_t *buf, uint64_t size, uint32_t mode,
+			 uint64_t qid, uint64_t nlink)
+{
+	memset(buf, 0, sizeof(*buf));
+	buf->st_ino = hs_qid_ino(qid);
+	buf->st_nlink = (nlink_t)nlink;
+	if (mode != 0)
+		buf->st_mode = (mode_t)mode;
+	else
+		buf->st_mode = S_IFREG | 0755;
+	if (S_ISLNK(buf->st_mode))
+	{
+		/* Keep host symlink type; liberal perms for path checks. */
+		buf->st_mode = S_IFLNK | 0777;
+	}
+	else if (S_ISDIR(buf->st_mode))
+		buf->st_mode = S_IFDIR | 0777;
+	else if ((buf->st_mode & 0777) == 0)
+		buf->st_mode |= 0755;
+	buf->st_uid = 0;
+	buf->st_gid = 0;
+	buf->st_size = (off_t)size;
+}
+
+/* The share root, as its path stat reports it (number 0). */
+void hs_root_stat(stat_t *buf)
+{
+	memset(buf, 0, sizeof(*buf));
+	buf->st_mode = S_IFDIR | 0777;
+}
+
+/* inode_operations: a file through the fid its inode holds (Linux v9fs). */
+int hs_iopen(struct inode *inode, struct inode *dir, const char *name)
+{
+	const struct hs_node *parent = dir ? dir->i_private : NULL;
+	const char *base = parent ? parent->rel : "";
+	size_t size = strlen(base) + 1 + strlen(name) + 1;
+	struct hs_node *node = kcalloc(1, sizeof(*node));
+	char *rel = kmalloc(size);
+	uint32_t fid;
+	int rc = -ENOMEM;
+
+	if (!node || !rel)
+		goto fail;
+	(void)snprintf(rel, size, "%s%s%s", base, *base ? "/" : "", name);
+	/* Only a regular file is opened for I/O; 9P walks from unopened fids. */
+	if (S_ISREG(inode->i_mode))
+		rc = virtio_9p_open(rel, &fid);
+	else
+		rc = virtio_9p_walk(rel, &fid);
+	if (rc < 0)
+		goto fail;
+	node->fid = fid;
+	node->rel = rel;
+	inode->i_private = node;
+	return 0;
+fail:
+	kfree(rel);
+	kfree(node);
+	return rc;
+}
 
 struct hs_node *hs_node(const struct inode *inode)
 {
@@ -46,111 +119,6 @@ int hs_child_rel(struct inode *dir, const char *name, char *out, size_t out_sz)
 	return 0;
 }
 
-int hs_ireaddir(struct inode *dir, struct vfs_dirent *entries, int max)
-{
-	struct hs_node *node = hs_node(dir);
-	virtio_9p_dirent_t *buf;
-	int n;
-	int i;
-	int out = 0;
-
-	if (!node || !node->rel || !entries || max <= 0)
-		return -EINVAL;
-	if (!S_ISDIR(dir->i_mode))
-		return -ENOTDIR;
-	buf = kcalloc(64, sizeof(*buf));
-	if (!buf)
-		return -ENOMEM;
-	n = virtio_9p_readdir(node->rel, buf, 64);
-	if (n < 0)
-	{
-		kfree(buf);
-		return n;
-	}
-	for (i = 0; i < n && out < max; i++)
-	{
-		strncpy(entries[out].name, buf[i].name, sizeof(entries[out].name) - 1);
-		entries[out].name[sizeof(entries[out].name) - 1] = '\0';
-		entries[out].type = buf[i].type;
-		out++;
-	}
-	kfree(buf);
-	return out;
-}
-
-int hs_icreate(struct inode *dir, const char *name, mode_t mode)
-{
-	char rel[VFS_PATH_MAX];
-	int ret = hs_child_rel(dir, name, rel, sizeof(rel));
-
-	(void)mode;
-	return ret != 0 ? ret : virtio_9p_write_file(rel, "", 0);
-}
-
-int hs_imkdir(struct inode *dir, const char *name, mode_t mode)
-{
-	char rel[VFS_PATH_MAX];
-	int ret = hs_child_rel(dir, name, rel, sizeof(rel));
-
-	return ret != 0 ? ret : hs_mkdir_one(rel, mode);
-}
-
-int hs_iunlink(struct inode *dir, const char *name)
-{
-	char rel[VFS_PATH_MAX];
-	int ret = hs_child_rel(dir, name, rel, sizeof(rel));
-
-	return ret != 0 ? ret : virtio_9p_unlink(rel, 0);
-}
-
-int hs_irmdir(struct inode *dir, const char *name)
-{
-	char rel[VFS_PATH_MAX];
-	int ret = hs_child_rel(dir, name, rel, sizeof(rel));
-
-	return ret != 0 ? ret : virtio_9p_unlink(rel, 1);
-}
-
-int hs_irename(struct inode *old_dir, const char *old_name,
-		      struct inode *new_dir, const char *new_name)
-{
-	char old_rel[VFS_PATH_MAX];
-	char new_rel[VFS_PATH_MAX];
-	int ret = hs_child_rel(old_dir, old_name, old_rel, sizeof(old_rel));
-
-	if (ret == 0)
-		ret = hs_child_rel(new_dir, new_name, new_rel, sizeof(new_rel));
-	return ret != 0 ? ret : virtio_9p_rename(old_rel, new_rel);
-}
-
-int hs_ilink(struct inode *inode, struct inode *dir, const char *name)
-{
-	struct hs_node *node = hs_node(inode);
-	char rel[VFS_PATH_MAX];
-	int ret = hs_child_rel(dir, name, rel, sizeof(rel));
-
-	if (ret == 0 && (!node || !node->rel))
-		ret = -ENOENT;
-	return ret != 0 ? ret : virtio_9p_link(node->rel, rel);
-}
-
-int hs_isymlink(struct inode *dir, const char *name, const char *target)
-{
-	char rel[VFS_PATH_MAX];
-	int ret = hs_child_rel(dir, name, rel, sizeof(rel));
-
-	return ret != 0 ? ret : virtio_9p_symlink(rel, target);
-}
-
-int hs_ireadlink(struct inode *inode, char *buf, size_t buflen)
-{
-	struct hs_node *node = hs_node(inode);
-
-	if (!node || !node->rel || !buf || buflen == 0)
-		return -EINVAL;
-	return virtio_9p_readlink(node->rel, buf, buflen);
-}
-
 int hs_istat(struct inode *inode, stat_t *buf)
 {
 	uint64_t size = 0;
@@ -171,60 +139,6 @@ int hs_istat(struct inode *inode, stat_t *buf)
 	return 0;
 }
 
-/* inode_operations.lookup: walk one name from the directory's fid. */
-int hs_ilookup(struct inode *dir, const char *name, stat_t *buf)
-{
-	uint64_t size = 0;
-	uint64_t qid = 0;
-	uint64_t nlink = 0;
-	uint32_t mode = 0;
-	int rc;
-
-	if (!S_ISDIR(dir->i_mode))
-		return -ENOTDIR;
-	rc = virtio_9p_fid_lookup(hs_fid(dir), name, &size, &mode, &qid, &nlink);
-	if (rc < 0)
-		return rc;
-	hs_fill_stat(buf, size, mode, qid, 1);
-	return 0;
-}
-
-int hs_iread(struct inode *inode, void *buf, size_t count,
-		    size_t *done, off_t offset)
-{
-	size_t got = 0;
-	int rc;
-
-	if (offset < 0)
-		return -EINVAL;
-	rc = virtio_9p_fid_read(hs_fid(inode), buf, count, (uint64_t)offset, &got);
-	if (rc < 0)
-		return rc;
-	if (done)
-		*done = got;
-	return 0;
-}
-
-int hs_iwrite(struct inode *inode, const void *buf, size_t count,
-		     size_t *done, off_t offset)
-{
-	int rc;
-
-	if (offset < 0)
-		return -EINVAL;
-	rc = virtio_9p_fid_write(hs_fid(inode), buf, count, (uint64_t)offset);
-	if (rc < 0)
-		return rc;
-	if (done)
-		*done = count;
-	return 0;
-}
-
-int hs_itruncate(struct inode *inode, size_t length)
-{
-	return virtio_9p_fid_truncate(hs_fid(inode), (uint64_t)length);
-}
-
 void hs_irelease(struct inode *inode)
 {
 	struct hs_node *node = hs_node(inode);
@@ -236,23 +150,3 @@ void hs_irelease(struct inode *inode)
 	kfree(node);
 	inode->i_private = NULL;
 }
-
-const struct inode_operations hs_inode_ops = {
-	.lookup = hs_ilookup,
-	.stat = hs_istat,
-	.readdir = hs_ireaddir,
-	.create = hs_icreate,
-	.mkdir = hs_imkdir,
-	.unlink = hs_iunlink,
-	.rmdir = hs_irmdir,
-	.rename = hs_irename,
-	.link = hs_ilink,
-	.symlink = hs_isymlink,
-	.readlink = hs_ireadlink,
-};
-
-const struct inode_io_operations hs_io_ops = {
-	.read = hs_iread,
-	.write = hs_iwrite,
-	.truncate = hs_itruncate,
-};

@@ -7,17 +7,16 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: dir.c
- * Description: ext2 directories
+ * Description: ext2: the entries of a directory.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "ext2.h"
-
 #include <ir0/errno.h>
+#include <string.h>
 #include <ir0/kmem.h>
 #include <ir0/rbtree.h>
-#include <string.h>
 
 /*
  * In-memory index of one directory. The on-disk hashed index is not kept
@@ -26,7 +25,9 @@
  * A directory past DIR_INDEX_MAX is not indexed and is scanned as before.
  */
 #define DIR_INDEX_SLOTS 8
+
 #define DIR_INDEX_MAX 8192
+#define EXT2_DIRENT_HEAD ((uint32_t)sizeof(struct ext2_dirent))
 
 struct dir_name
 {
@@ -54,8 +55,6 @@ struct vol_dirs
 };
 
 static struct vol_dirs *vol_dirs;
-
-#define EXT2_DIRENT_HEAD ((uint32_t)sizeof(struct ext2_dirent))
 
 /* A directory and one of its blocks, checked: its entries end at its end. */
 struct ext2_dir
@@ -651,4 +650,9 @@ int ext2_dir_list(struct ext2_vol *v, uint32_t dir, struct vfs_dirent *entries,
 	}
 	ext2_dir_close(&d);
 	return ret != 0 ? ret : count;
+}
+
+int ext2_ireaddir(struct inode *dir, struct vfs_dirent *entries, int max)
+{
+	return ext2_dir_list(ext2_vol_of(dir), (uint32_t)dir->i_ino, entries, max);
 }

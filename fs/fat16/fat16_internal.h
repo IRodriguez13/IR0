@@ -134,3 +134,6 @@ int fat16_iwrite(struct inode *inode, const void *buf, size_t count, size_t *don
 
 extern const struct inode_operations fat16_inode_ops;
 extern const struct inode_io_operations fat16_io_ops;
+
+int fat16_isetattr(struct inode *inode, const struct iattr *ia);
+int fat16_set_parent(struct fat16_vol *v, uint16_t cluster, int at_root, uint16_t parent);

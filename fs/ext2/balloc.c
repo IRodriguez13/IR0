@@ -7,17 +7,14 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: balloc.c
- * Description: ext2 block and inode bitmaps
+ * Description: ext2: free blocks and inodes.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "ext2.h"
-
 #include <ir0/capability.h>
 #include <ir0/cred.h>
-#include <ir0/errno.h>
-#include <string.h>
 
 /* Bits of a bitmap that a sector holds. */
 #define EXT2_SECTOR_BITS (EXT2_SECTOR_SIZE * 8U)

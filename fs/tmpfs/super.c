@@ -4,7 +4,7 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: super.c
- * Description: tmpfs mount, options and the filesystem types
+ * Description: tmpfs: mounting, its options and the tables.
  */
 
 #include "tmpfs_internal.h"
@@ -16,7 +16,9 @@
  * guards both, like every other tmpfs structure.
  */
 uint32_t tmpfs_last_ino = 1; /* 1 is every mount's root */
+
 tmpfs_file_t *tmpfs_files[TMPFS_FILE_BUCKETS];
+
 /* Every directory but the mount roots (ino 1), by number, for lookup. */
 tmpfs_inode_t *tmpfs_dirs[TMPFS_FILE_BUCKETS];
 
@@ -207,9 +209,24 @@ static int tmpfs_statfs(struct super_block *sb, struct ir0_statfs *buf)
     return 0;
 }
 
+/* devpts reports its own magic (Linux DEVPTS_SUPER_MAGIC). */
+static int devpts_statfs(struct super_block *sb, struct ir0_statfs *buf)
+{
+    int ret = tmpfs_statfs(sb, buf);
+
+    if (ret == 0)
+        buf->f_type = IR0_DEVPTS_MAGIC;
+    return ret;
+}
+
 static const struct super_operations tmpfs_super_ops = {
     .evict_inode = tmpfs_ievict,
     .statfs = tmpfs_statfs,
+};
+
+static const struct super_operations devpts_super_ops = {
+    .evict_inode = tmpfs_ievict,
+    .statfs = devpts_statfs,
 };
 
 struct file_system_type tmpfs_fs_type = {
@@ -236,21 +253,6 @@ struct file_system_type devtmpfs_fs_type = {
     .io_op = &tmpfs_io_ops,
     .fill_super = devtmpfs_fill_super,
     .kill_sb = tmpfs_kill_sb,
-};
-
-/* devpts reports its own magic (Linux DEVPTS_SUPER_MAGIC). */
-static int devpts_statfs(struct super_block *sb, struct ir0_statfs *buf)
-{
-    int ret = tmpfs_statfs(sb, buf);
-
-    if (ret == 0)
-        buf->f_type = IR0_DEVPTS_MAGIC;
-    return ret;
-}
-
-static const struct super_operations devpts_super_ops = {
-    .evict_inode = tmpfs_ievict,
-    .statfs = devpts_statfs,
 };
 
 /*

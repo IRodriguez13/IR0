@@ -4,7 +4,7 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: super.c
- * Description: simplefs stores and mounts
+ * Description: simplefs: mounting, its options and the tables.
  */
 
 #include "simplefs_internal.h"

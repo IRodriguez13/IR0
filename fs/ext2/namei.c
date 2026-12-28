@@ -7,16 +7,13 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: namei.c
- * Description: ext2 names the VFS calls by path
+ * Description: ext2: names, made, moved and removed.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "ext2.h"
-
 #include <ir0/cred.h>
-#include <ir0/errno.h>
-#include <ir0/swap.h>
 #include <string.h>
 
 /* -EEXIST when @dir has @name, 0 when it does not. */
@@ -30,7 +27,7 @@ static int ext2_name_free(struct ext2_vol *v, uint32_t dir, const char *name)
 	return ret == -ENOENT ? 0 : ret;
 }
 
-static void ext2_set_owner(struct ext2_inode *inode, uid_t uid, gid_t gid)
+void ext2_set_owner(struct ext2_inode *inode, uid_t uid, gid_t gid)
 {
 	inode->i_uid = (uint16_t)uid;
 	inode->i_uid_high = (uint16_t)(uid >> 16);
@@ -268,25 +265,100 @@ int ext2_rename_in(struct ext2_vol *v, uint32_t old_dir,
 	return ret;
 }
 
-/* What @ia names on inode @ino, and its change time (Linux ext2_setattr()). */
-int ext2_setattr_ino(struct ext2_vol *v, uint32_t ino,
-			    struct ext2_inode *inode, const struct iattr *ia)
+int ext2_ilookup(struct inode *dir, const char *name, stat_t *st)
 {
-	uid_t owner = inode->i_uid | (uid_t)inode->i_uid_high << 16;
-	gid_t group = inode->i_gid | (gid_t)inode->i_gid_high << 16;
+	struct ext2_vol *v = ext2_vol_of(dir);
+	uint32_t ino;
+	int ret = ext2_dir_find(v, (uint32_t)dir->i_ino, name, strlen(name),
+				&ino);
 
-	if (ia->ia_valid & ATTR_UID)
-		owner = ia->ia_uid;
-	if (ia->ia_valid & ATTR_GID)
-		group = ia->ia_gid;
-	ext2_set_owner(inode, owner, group);
-	if (ia->ia_valid & ATTR_MODE)
-		inode->i_mode = (uint16_t)((inode->i_mode & S_IFMT) | (ia->ia_mode & 07777));
-	if (ia->ia_valid & ATTR_ATIME)
-		inode->i_atime = (uint32_t)ia->ia_atime.tv_sec;
-	if (ia->ia_valid & ATTR_MTIME)
-		inode->i_mtime = (uint32_t)ia->ia_mtime.tv_sec;
-	inode->i_ctime = ext2_now();
-	return ext2_write_inode(v, ino, inode);
+	return ret == 0 ? ext2_stat_inode(v, ino, st) : ret;
 }
 
+int ext2_itmpfile(struct inode *dir, mode_t mode, stat_t *st)
+{
+	struct ext2_vol *v = ext2_vol_of(dir);
+	uint32_t ino;
+	int ret = ext2_new_inode(v, (uint32_t)dir->i_ino, mode, 0, 0, NULL, &ino);
+
+	return ret == 0 ? ext2_stat_inode(v, ino, st) : ret;
+}
+
+int ext2_ilink(struct inode *inode, struct inode *dir, const char *name)
+{
+	if (strlen(name) > EXT2_NAME_MAX)
+		return -ENAMETOOLONG;
+	return ext2_add_link(ext2_vol_of(inode), (uint32_t)inode->i_ino,
+			     (uint32_t)dir->i_ino, name);
+}
+
+int ext2_icreate(struct inode *dir, const char *name, mode_t mode)
+{
+	return ext2_create_in(ext2_vol_of(dir), (uint32_t)dir->i_ino, name,
+			      S_IFREG | ext2_masked(mode), 0, NULL);
+}
+
+int ext2_imkdir(struct inode *dir, const char *name, mode_t mode)
+{
+	return ext2_create_in(ext2_vol_of(dir), (uint32_t)dir->i_ino, name,
+			      S_IFDIR | ext2_masked(mode), 0, NULL);
+}
+
+int ext2_iunlink(struct inode *dir, const char *name)
+{
+	return ext2_unlink_in(ext2_vol_of(dir), (uint32_t)dir->i_ino, name);
+}
+
+int ext2_irmdir(struct inode *dir, const char *name)
+{
+	return ext2_rmdir_in(ext2_vol_of(dir), (uint32_t)dir->i_ino, name);
+}
+
+int ext2_irename(struct inode *old_dir, const char *old_name,
+			struct inode *new_dir, const char *new_name)
+{
+	if (ext2_vol_of(old_dir) != ext2_vol_of(new_dir))
+		return -EXDEV;
+	return ext2_rename_in(ext2_vol_of(old_dir), (uint32_t)old_dir->i_ino,
+			      old_name, (uint32_t)new_dir->i_ino, new_name);
+}
+
+int ext2_isymlink(struct inode *dir, const char *name, const char *target)
+{
+	struct ext2_vol *v = ext2_vol_of(dir);
+
+	if (strlen(target) >= v->block_size)
+		return -ENAMETOOLONG;
+	return ext2_create_in(v, (uint32_t)dir->i_ino, name, S_IFLNK | 0777, 0,
+			      target);
+}
+
+int ext2_ireadlink(struct inode *inode, char *buf, size_t buflen)
+{
+	return ext2_readlink_ino(ext2_vol_of(inode), (uint32_t)inode->i_ino, buf,
+				 buflen);
+}
+
+int ext2_imknod(struct inode *dir, const char *name, mode_t mode,
+		       dev_t rdev)
+{
+	return ext2_create_in(ext2_vol_of(dir), (uint32_t)dir->i_ino, name,
+			      mode & (S_IFMT | 07777), rdev, NULL);
+}
+
+const struct inode_operations ext2_inode_ops = {
+	.lookup = ext2_ilookup,
+	.stat = ext2_istat,
+	.tmpfile = ext2_itmpfile,
+	.link = ext2_ilink,
+	.setattr = ext2_isetattr,
+	.readdir = ext2_ireaddir,
+	.create = ext2_icreate,
+	.mkdir = ext2_imkdir,
+	.unlink = ext2_iunlink,
+	.rmdir = ext2_irmdir,
+	.rename = ext2_irename,
+	.symlink = ext2_isymlink,
+	.readlink = ext2_ireadlink,
+	.mknod = ext2_imknod,
+};

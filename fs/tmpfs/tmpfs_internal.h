@@ -219,3 +219,5 @@ int tmpfs_irename(struct inode *old_dir, const char *old_name,
 			 struct inode *new_dir, const char *new_name);
 int tmpfs_isymlink(struct inode *dir, const char *name, const char *target);
 int tmpfs_ireadlink(struct inode *inode, char *buf, size_t buflen);
+
+void tmpfs_apply_attr(uint16_t *mode, uint32_t *uid, uint32_t *gid, struct tmpfs_times *times, const struct iattr *ia);
