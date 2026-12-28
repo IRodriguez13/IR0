@@ -1900,6 +1900,25 @@ static long drm_open_virtio_render(void)
 	return fd;
 }
 
+/* The render node of a 2D virtio-gpu; -ENOENT when there is none or it is 3D. */
+static long drm_open_virtio_2d(void)
+{
+	struct drm_virtgpu_getparam p = { 0 };
+	int value = 0;
+	long fd = drm_open_virtio_render();
+
+	if (fd < 0)
+		return fd;
+	p.param = VIRTGPU_PARAM_3D_FEATURES;
+	p.value = (unsigned long)&value;
+	/* A failing ioctl leaves 0: the case itself reports it. */
+	S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_GETPARAM, &p);
+	if (value == 0)
+		return fd;
+	S1(SYS_close, fd);
+	return -ENOENT;
+}
+
 /*
  * DRM_VIRTGPU_GETPARAM on the 2D virtio-gpu of the default guest: Linux
  * answers even when the device has no virgl, with 3D_FEATURES 0
@@ -1910,7 +1929,7 @@ int drm_virtgpu_getparam(void)
 {
 	struct drm_virtgpu_getparam p = { 0 };
 	int value = -1;
-	long fd = drm_open_virtio_render();
+	long fd = drm_open_virtio_2d();
 
 	if (fd == -ENOENT)
 		return CONF_TCONF;
@@ -1995,7 +2014,7 @@ int drm_virtgpu_get_caps(void)
 {
 	struct drm_virtgpu_get_caps c = { 0 };
 	unsigned char blob[64];
-	long fd = drm_open_virtio_render();
+	long fd = drm_open_virtio_2d();
 
 	if (fd == -ENOENT)
 		return CONF_TCONF;
@@ -2128,7 +2147,7 @@ int drm_virtgpu_resource(void)
 	struct drm_virtgpu_map map = { 0 };
 	struct drm_gem_close gclose = { 0 };
 	unsigned int *px;
-	long fd = drm_open_virtio_render();
+	long fd = drm_open_virtio_2d();
 	long r;
 
 	if (fd == -ENOENT)
@@ -2266,7 +2285,7 @@ int drm_virtgpu_exec(void)
 	struct drm_virtgpu_3d_wait wait = { 0 };
 	struct drm_gem_close gclose = { 0 };
 	unsigned int cmd = 0;
-	long fd = drm_open_virtio_render();
+	long fd = drm_open_virtio_2d();
 
 	if (fd == -ENOENT)
 		return CONF_TCONF;
@@ -2448,7 +2467,7 @@ int drm_virtgpu_xfer(void)
 	struct drm_virtgpu_resource_create rc = { 0 };
 	struct drm_virtgpu_3d_transfer t = { 0 };
 	struct drm_gem_close gclose = { 0 };
-	long fd = drm_open_virtio_render();
+	long fd = drm_open_virtio_2d();
 
 	if (fd == -ENOENT)
 		return CONF_TCONF;
