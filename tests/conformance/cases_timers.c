@@ -115,6 +115,31 @@ static long sleep_mean_us(const struct timespec *req, int n)
 	       1000L / n;
 }
 
+#define SHORT_SLEEPS 101
+
+/*
+ * The median: a virtual CPU that its host gives to others is late in some
+ * sleeps, a kernel that waits for the tick in most.
+ */
+static long sleep_median_us(const struct timespec *req)
+{
+	long us[SHORT_SLEEPS];
+	int i;
+	int j;
+
+	for (i = 0; i < SHORT_SLEEPS; i++)
+	{
+		long one = sleep_mean_us(req, 1);
+
+		if (one < 0)
+			return one;
+		for (j = i; j > 0 && us[j - 1] > one; j--)
+			us[j] = us[j - 1];
+		us[j] = one;
+	}
+	return us[SHORT_SLEEPS / 2];
+}
+
 /*
  * The same on every CPU: a timer queued on a CPU that does not run the
  * timer queue still ends its sleep close to the time asked (Linux arms
@@ -144,8 +169,8 @@ int time_short_sleep_every_cpu(void)
 		rt_fill(one, 0, sizeof(one));
 		one[0] = 1UL << cpu;
 		EXPECT(S3(SYS_sched_setaffinity, 0, sizeof(one), one), 0);
-		OK(base, sleep_mean_us(&tiny, 100));
-		OK(slept, sleep_mean_us(&req, 100));
+		OK(base, sleep_median_us(&tiny));
+		OK(slept, sleep_median_us(&req));
 		if (slept - base > worst)
 			worst = slept - base;
 	}
