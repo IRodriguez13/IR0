@@ -842,40 +842,6 @@ int64_t sys_clone(unsigned long flags, void *stack, int *parent_tid,
 }
 
 /*
- * Linux copy_struct_from_user() for struct clone_args: a smaller struct
- * leaves the newer fields 0, a larger one must have only zeros past ours.
- */
-static int clone3_copy_args(struct clone_args *args, const void *uargs,
-			    size_t usize)
-{
-	const unsigned char *tail = (const unsigned char *)uargs + sizeof(*args);
-	unsigned char chunk[64];
-	size_t left;
-	size_t n;
-	size_t i;
-
-	if (usize > IR0_MM_PAGE_SIZE)
-		return -E2BIG;
-	if (usize < CLONE_ARGS_SIZE_VER0)
-		return -EINVAL;
-	memset(args, 0, sizeof(*args));
-	if (copy_from_user(args, uargs,
-			   usize < sizeof(*args) ? usize : sizeof(*args)) != 0)
-		return -EFAULT;
-	left = usize > sizeof(*args) ? usize - sizeof(*args) : 0;
-	for (; left; left -= n, tail += n)
-	{
-		n = left < sizeof(chunk) ? left : sizeof(chunk);
-		if (copy_from_user(chunk, tail, n) != 0)
-			return -EFAULT;
-		for (i = 0; i < n; i++)
-			if (chunk[i])
-				return -E2BIG;
-	}
-	return 0;
-}
-
-/*
  * The checks of Linux copy_clone_args_from_user() and clone3_args_valid():
  * known flags only, none of the CSIGNAL bits or CLONE_DETACHED, a valid
  * exit_signal (and none for a thread or CLONE_PARENT), and a stack given
@@ -931,7 +897,11 @@ int64_t sys_clone3(void *uargs, size_t size)
 
 	if (!process_get_current())
 		return -ESRCH;
-	ret = clone3_copy_args(&args, uargs, size);
+	if (size > IR0_MM_PAGE_SIZE)
+		return -E2BIG;
+	if (size < CLONE_ARGS_SIZE_VER0)
+		return -EINVAL;
+	ret = copy_struct_from_user(&args, sizeof(args), uargs, size);
 	if (ret == 0)
 		ret = clone3_args_check(&args, size);
 	if (ret != 0)

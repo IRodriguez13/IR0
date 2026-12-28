@@ -52,6 +52,17 @@ int copy_to_user(void *dst, const void *src, size_t n);
 int copy_from_user(void *dst, const void *src, size_t n);
 
 /**
+ * copy_struct_from_user - Copy a structure whose size grows with the ABI
+ * @dst: the kernel's structure, of @ksize bytes
+ * @src: the program's, of @usize bytes
+ *
+ * Fields the program does not have are 0. Returns -E2BIG when it gives one
+ * the kernel does not have a value other than 0, -EFAULT on a bad address
+ * (Linux).
+ */
+int copy_struct_from_user(void *dst, size_t ksize, const void *src, size_t usize);
+
+/**
  * cmpxchg_user - Atomic compare and exchange of an aligned user word
  * @uaddr: the word, atomic against userspace and other callers
  * @old: what it must hold; receives what it held

@@ -93,6 +93,30 @@ int copy_from_user(void *dst, const void *src, size_t n)
 	return copy_from_user_mm(process_pgd(current), (uintptr_t)src, dst, n);
 }
 
+int copy_struct_from_user(void *dst, size_t ksize, const void *src, size_t usize)
+{
+	const unsigned char *tail = (const unsigned char *)src + ksize;
+	unsigned char chunk[64];
+	size_t size = usize < ksize ? usize : ksize;
+	size_t left = usize - size;
+	size_t n;
+	size_t i;
+
+	for (; left; left -= n, tail += n)
+	{
+		n = left < sizeof(chunk) ? left : sizeof(chunk);
+		if (copy_from_user(chunk, tail, n) != 0)
+			return -EFAULT;
+		for (i = 0; i < n; i++)
+		{
+			if (chunk[i])
+				return -E2BIG;
+		}
+	}
+	memset((unsigned char *)dst + size, 0, ksize - size);
+	return copy_from_user(dst, src, size);
+}
+
 int cmpxchg_user(uint32_t *uaddr, uint32_t *old, uint32_t new_value)
 {
 	process_t *current = process_get_current();
