@@ -67,31 +67,14 @@ static void sync_file_release(struct file *f)
 	kfree(f->private_data);
 }
 
-/*
- * Install @s on reserved descriptor @fd. The descriptor keeps the file's
- * only reference (Linux fd_install). @s is freed on failure.
- */
-static int64_t sync_file_install(struct ir0_sync_file *s, int fd)
-{
-	struct file *f = file_alloc(&sync_file_fops, s, O_RDWR, NULL);
-
-	if (!f)
-	{
-		put_unused_fd(fd);
-		kfree(s);
-		return -ENOMEM;
-	}
-	fd_install(fd, f);
-	return fd;
-}
-
 static int64_t sync_file_do_merge(struct ir0_sync_file *s, void *arg)
 {
 	struct sync_merge_data data;
 	struct file *other;
+	struct file *f;
 	struct ir0_sync_file *merged;
+	int64_t ret;
 	int fd;
-	int64_t nfd;
 
 	if (copy_from_user(&data, arg, sizeof(data)) != 0)
 		return -EFAULT;
@@ -111,19 +94,29 @@ static int64_t sync_file_do_merge(struct ir0_sync_file *s, void *arg)
 	fd = get_unused_fd_flags(0, O_CLOEXEC);
 	if (fd < 0)
 		return fd;
+	ret = -ENOMEM;
 	merged = sync_file_alloc(data.name[0] ? data.name : s->name);
 	if (!merged)
+		goto out_fd;
+	f = file_alloc(&sync_file_fops, merged, O_RDWR, NULL);
+	if (!f)
 	{
-		put_unused_fd(fd);
-		return -ENOMEM;
+		kfree(merged);
+		goto out_fd;
 	}
-	nfd = sync_file_install(merged, fd);
-	if (nfd < 0)
-		return nfd;
-	data.fence = (int)nfd;
+	data.fence = fd;
+	/* Installed last: nobody can take back a descriptor in the table. */
 	if (copy_to_user(arg, &data, sizeof(data)) != 0)
-		return -EFAULT;
+	{
+		fput(f);
+		ret = -EFAULT;
+		goto out_fd;
+	}
+	fd_install(fd, f);
 	return 0;
+out_fd:
+	put_unused_fd(fd);
+	return ret;
 }
 
 static int64_t sync_file_do_info(struct ir0_sync_file *s, void *arg)

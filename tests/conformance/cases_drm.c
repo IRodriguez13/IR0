@@ -2626,3 +2626,58 @@ int drm_virtgpu_prime3d(void)
 	EXPECT(S1(SYS_close, other), 0);
 	return CONF_PASS;
 }
+
+#define SYNC_IOC_MAGIC '>'
+
+struct sync_merge_data
+{
+	char name[32];
+	int fd2;
+	int fence;
+	unsigned int flags;
+	unsigned int pad;
+};
+
+#define SYNC_IOC_MERGE _IOWR(SYNC_IOC_MAGIC, 3, struct sync_merge_data)
+
+/*
+ * SYNC_IOC_MERGE that cannot write its answer leaves no descriptor behind:
+ * Linux sync_file_ioctl_merge() installs it after copy_to_user().
+ */
+int drm_virtgpu_sync_merge(void)
+{
+	struct drm_virtgpu_execbuffer eb = { 0 };
+	struct sync_merge_data *m;
+	long before;
+	long after;
+	long r;
+	long fd = drm_open_virtio_3d();
+
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	eb.flags = VIRTGPU_EXECBUF_FENCE_FD_OUT;
+	eb.fence_fd = -1;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb), 0);
+	CHECK(eb.fence_fd >= 0);
+	r = S6(SYS_mmap, 0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(r > 0);
+	m = (struct sync_merge_data *)r;
+	m->fd2 = eb.fence_fd;
+	EXPECT(S3(SYS_ioctl, eb.fence_fd, SYNC_IOC_MERGE, m), 0);
+	CHECK(m->fence >= 0 && m->fence != eb.fence_fd);
+	EXPECT(S1(SYS_close, m->fence), 0);
+
+	OK(before, S1(SYS_dup, fd));
+	EXPECT(S1(SYS_close, before), 0);
+	EXPECT(S3(SYS_mprotect, m, 4096, PROT_READ), 0);
+	EXPECT_ERR(S3(SYS_ioctl, eb.fence_fd, SYNC_IOC_MERGE, m), EFAULT);
+	OK(after, S1(SYS_dup, fd));
+	CHECK(after == before);
+
+	EXPECT(S1(SYS_close, after), 0);
+	EXPECT(S2(SYS_munmap, m, 4096), 0);
+	EXPECT(S1(SYS_close, eb.fence_fd), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
