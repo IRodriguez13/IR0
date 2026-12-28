@@ -262,3 +262,58 @@ search. Keep entries short; the commit holds the details.
   not only whether it passed.
 - **Prevention:** `sched.boot_blocks`, with a time limit. Repeat a failure
   with the gate's own accelerator before calling it a one-off.
+
+### fork(2) failed with swap still free (2026-12-28)
+
+- **Symptom:** a machine asked for more memory than it has fell apart:
+  fork(2) answered ENOMEM and system calls EFAULT, at random, instead of the
+  machine swapping or killing a program.
+- **Why it was hard:** three causes with one look. Each fix alone left the
+  symptom, only rarer.
+- **Root cause:** page faults took the last frame, so the kernel had none for
+  the page tables and buffers that swapping out takes; a `GFP_KERNEL`
+  allocation gave up where Linux waits; and a copy to user memory did not
+  reclaim at all.
+- **Fix:** a reserve that programs cannot take (Linux's min watermark), an
+  allocation that goes on while there is a process to kill, and an OOM killer
+  that waits for no lock (37b17402, 13fa2365, ce9dfce3).
+- **Prevention:** `mm_overload_*`. Count the failures over several runs before
+  and after: one green run says nothing here.
+
+### Four tasks did less than one (2026-12-28)
+
+- **Symptom:** in the filesystems, 4 tasks on 4 CPUs did a fraction of the
+  operations of one task alone.
+- **Root cause:** a mutex put to sleep whoever found it taken, even for the
+  microsecond its owner needed: each operation paid for a sleep and a wake.
+- **Fix:** spin while the owner runs on another CPU (05c5ea65).
+- **Trap met on the way:** the next limit was blamed on the heap by reading.
+  It was the lock of the frame allocator, taken five times per 4 KB read:
+  count the takes of a lock before naming it.
+- **Prevention:** `smp_fs_scale` prints operations for 1, 2 and 4 tasks. The
+  speed of the host varies by two and more: alternate the kernels, compare
+  medians and look at the single runs.
+
+### A rename could lose both files (2026-12-28)
+
+- **Symptom:** none seen. Found by reading `vfs_rename()`: it removed the
+  target and then moved the file, so a power cut in between left neither
+  under the name.
+- **Fix:** `i_op->rename` replaces the entry in one write, and what it named
+  is freed last (7f9e74c8).
+- **Prevention:** the ext2 host test cuts the disk after each write of a
+  rename and mounts it again. Any new operation of more than one write gets
+  the same cut.
+
+### An arm64 boot hung in the random pool (2026-12-28)
+
+- **Symptom:** about one arm64 boot in 120 hung before its other CPUs came
+  up. A dump of one showed the BLAKE2s state with a `buflen` of 0xf392, for a
+  block of 64 bytes.
+- **Root cause:** the seeding hashed into the pool without its lock and with
+  interrupts on, while an interrupt hashes into the same pool.
+- **Proof:** the host test runs an interrupt in the middle of every update
+  that has them on. That this was the cause of the hangs is inferred from
+  the dump: the hang itself was not reproduced on demand.
+- **Prevention:** state that an interrupt handler changes is touched only
+  under its irqsave lock, at boot too.
