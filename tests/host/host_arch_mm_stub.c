@@ -88,3 +88,19 @@ void mm_pte_wrprotect(uint64_t *e)
 	if (e)
 		*e &= ~(uint64_t)X86_PTE_RW;
 }
+
+struct process;
+
+int fatal_signal_pending(struct process *p)
+{
+	(void)p;
+	return 0;
+}
+
+/* Nobody to kill: an allocation fails once reclaim frees nothing. */
+int oom_handle_alloc_failure(struct process *current, const char *site)
+{
+	(void)current;
+	(void)site;
+	return -1;
+}

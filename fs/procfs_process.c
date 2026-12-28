@@ -699,8 +699,7 @@ static void proc_mem_kb(const proc_fs_snap_t *snap, struct proc_mem_kb *m)
 {
 	const uint64_t kb = (uint64_t)IR0_MM_PAGE_SIZE / 1024ULL;
 	const struct mmap_region *r;
-	uint64_t resident = 0;
-	uint64_t tables = 0;
+	struct mm_page_count count = { 0 };
 
 	memset(m, 0, sizeof(*m));
 	for (r = snap->mmap_list; r; r = r->next)
@@ -729,7 +728,7 @@ static void proc_mem_kb(const proc_fs_snap_t *snap, struct proc_mem_kb *m)
 		}
 	}
 	if (snap->mm)
-		mm_count_user_pages(snap->mm, &resident, &tables);
+		mm_count_user_pages(snap->mm, &count);
 	m->peak = snap->mm ? snap->mm->hiwater_vm : 0;
 	if (m->peak < m->size)
 		m->peak = m->size;
@@ -740,8 +739,8 @@ static void proc_mem_kb(const proc_fs_snap_t *snap, struct proc_mem_kb *m)
 	m->lib /= 1024ULL;
 	m->lck /= 1024ULL;
 	m->stk = snap->stack_size / 1024ULL;
-	m->rss = resident * kb;
-	m->pte = tables * kb;
+	m->rss = count.resident * kb;
+	m->pte = count.tables * kb;
 }
 
 /* /proc/[pid]/status — Linux proc(5) lines (Name:, Uid:, ...). */
@@ -1412,8 +1411,7 @@ int proc_pid_timerslack_write(pid_t pid, const char *buf, size_t count)
 int proc_pid_oom_score_read(char *buf, size_t count, pid_t pid)
 {
 	proc_fs_snap_t snap;
-	uint64_t resident = 0;
-	uint64_t tables = 0;
+	struct mm_page_count pages = { 0 };
 	uint64_t score;
 	int len;
 
@@ -1425,8 +1423,9 @@ int proc_pid_oom_score_read(char *buf, size_t count, pid_t pid)
 		return -ENOENT;
 
 	if (snap.mm)
-		mm_count_user_pages(snap.mm, &resident, &tables);
-	score = oom_badness_score(resident, tables, snap.oom_score_adj,
+		mm_count_user_pages(snap.mm, &pages);
+	score = oom_badness_score(pages.resident + pages.swapped + pages.tables,
+				  snap.oom_score_adj,
 				  (uint64_t)pmm_total_frames());
 	proc_fs_snap_release(&snap);
 

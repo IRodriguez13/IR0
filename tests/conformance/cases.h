@@ -621,3 +621,5 @@ CONF_CASE(netns_bind)
  */
 CONF_CASE(mm_swap_pressure)
 CONF_CASE(mm_overload_kills_and_answers)
+CONF_CASE(mm_overload_fork_waits)
+CONF_CASE(mm_oom_score_counts_swap)

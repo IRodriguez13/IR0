@@ -16,9 +16,9 @@
 /*
  * A frame. Without __GFP_DIRECT_RECLAIM it never reclaims; with it, a
  * bounded direct reclaim of what @gfp (and the task's memalloc scopes)
- * allows runs before it fails. Without __GFP_HIGH it leaves the last frames
+ * allows runs before it fails, and GFP_KERNEL of a user task fails only when
+ * there is nobody to kill for it. Without __GFP_HIGH it leaves the last frames
  * to the kernel (Linux's min watermark): starting a task, a page table and
  * the I/O that frees memory need some when programs have taken all the rest.
- * Callers still own the final OOM policy.
  */
 uintptr_t mm_alloc_frame(gfp_t gfp);

@@ -77,6 +77,10 @@ typedef struct mm_struct
 	uint64_t hiwater_vm;
 	/* VMA_* every new mapping gets (Linux def_flags: mlockall MCL_FUTURE). */
 	unsigned int def_flags;
+	/* Pages at the last look of the OOM killer, for when mmap_lock is taken. */
+	uint64_t oom_pages;
+	/* It is being killed and lost its private pages: they read as zeros. */
+	int oom_reaped;
 	/* Its auxv, for core dumps. */
 	uint64_t saved_auxv[2 * MM_SAVED_AUXV_PAIRS];
 } mm_struct_t;
@@ -109,6 +113,11 @@ static inline void mmap_write_unlock(mm_struct_t *mm)
 static inline void mmap_read_lock(mm_struct_t *mm)
 {
 	down_read(&mm->mmap_lock);
+}
+
+static inline int mmap_read_trylock(mm_struct_t *mm)
+{
+	return down_read_trylock(&mm->mmap_lock);
 }
 
 static inline void mmap_read_unlock(mm_struct_t *mm)

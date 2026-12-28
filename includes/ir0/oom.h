@@ -28,8 +28,7 @@ struct ir0_oom_candidate
 {
     int32_t pid;
     uint32_t flags;
-    uint64_t resident_pages;
-    uint64_t page_table_pages;
+    uint64_t pages; /* resident, in swap and page tables (Linux oom_badness()) */
     int16_t score_adj;
 };
 
@@ -66,13 +65,12 @@ int process_oom_score_adj_set(struct process *process, int adjustment);
  * signalling and the OOM event counters.
  *
  * oom_handle_alloc_failure() is the allocator hook. It acts only for a user
- * task. It returns 0 when reclaim freed a page, or when another task was
- * killed, so the caller retries the allocation once. Killing the current
- * task does not return. The pre-patch hook was oom_out_of_memory() directly.
+ * task that may sleep. 0 means to try the allocation again: reclaim freed a
+ * page, or there is a victim, whose memory is on its way (it may be @current,
+ * which has SIGKILL pending then). Otherwise nobody is left to kill.
  */
 int oom_handle_alloc_failure(struct process *current, const char *site);
 uint64_t oom_kill_count(void);
 
 /* Normalised Linux /proc/<pid>/oom_score (0..1000) from raw accounting. */
-uint64_t oom_badness_score(uint64_t resident_pages, uint64_t page_table_pages,
-                           int score_adj, uint64_t total_pages);
+uint64_t oom_badness_score(uint64_t pages, int score_adj, uint64_t total_pages);

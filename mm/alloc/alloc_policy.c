@@ -13,7 +13,9 @@
 #include <ir0/mm_alloc.h>
 #include <ir0/pmm.h>
 #include <ir0/process.h>
+#include <ir0/oom.h>
 #include <ir0/reclaim.h>
+#include <ir0/signals.h>
 
 #define MM_DIRECT_RECLAIM_ROUNDS 2U
 /* One frame in this many is kept for the kernel: 32 MiB of 4 GiB. */
@@ -85,19 +87,15 @@ static int frames_at_reserve(void)
 	return free <= total / MM_RESERVE_SHARE;
 }
 
-uintptr_t mm_alloc_frame(gfp_t gfp)
+/* A frame after a bounded direct reclaim of what @gfp allows, or 0. */
+static uintptr_t alloc_frame_reclaim(gfp_t gfp)
 {
-	uintptr_t frame = 0;
 	unsigned int round;
-
-	if ((gfp & __GFP_HIGH) || !frames_at_reserve())
-		frame = pmm_alloc_frame();
-	if (frame != 0 || !(gfp & __GFP_DIRECT_RECLAIM))
-		return frame;
 
 	for (round = 0; round < MM_DIRECT_RECLAIM_ROUNDS; round++)
 	{
 		struct ir0_reclaim_result result;
+		uintptr_t frame;
 
 		if (mm_reclaim_run(1, gfp, &result) != 0 ||
 		    result.reclaimed_pages == 0)
@@ -108,4 +106,37 @@ uintptr_t mm_alloc_frame(gfp_t gfp)
 			return frame;
 	}
 	return 0;
+}
+
+uintptr_t mm_alloc_frame(gfp_t gfp)
+{
+	process_t *cur = process_get_current();
+	uintptr_t frame = 0;
+
+	if ((gfp & __GFP_HIGH) || !frames_at_reserve())
+		frame = pmm_alloc_frame();
+	if (frame != 0 || !(gfp & __GFP_DIRECT_RECLAIM))
+		return frame;
+
+	/*
+	 * Linux __alloc_pages_slowpath(): one frame for GFP_KERNEL does not fail
+	 * while there is a process to kill. Whoever is being killed takes the
+	 * last frames instead, to be gone soon. Without __GFP_FS or __GFP_IO the
+	 * caller holds locks the victim may need: it gives up.
+	 */
+	gfp = current_gfp_context(gfp);
+	for (;;)
+	{
+		frame = alloc_frame_reclaim(gfp);
+		if (frame != 0 || (gfp & GFP_KERNEL) != GFP_KERNEL)
+			return frame;
+		if (fatal_signal_pending(cur))
+			return pmm_alloc_frame();
+		if (oom_handle_alloc_failure(cur, "kernel allocation") != 0)
+			return 0;
+		if (!frames_at_reserve())
+			frame = pmm_alloc_frame();
+		if (frame != 0)
+			return frame;
+	}
 }

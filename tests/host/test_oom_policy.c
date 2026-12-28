@@ -17,23 +17,23 @@
 void test_oom_policy(void)
 {
     struct ir0_oom_candidate candidates[] = {
-        { .pid = 1, .flags = ELIGIBLE, .resident_pages = 900 },
-        { .pid = 20, .flags = ELIGIBLE, .resident_pages = 100 },
-        { .pid = 30, .flags = ELIGIBLE, .resident_pages = 300 },
+        { .pid = 1, .flags = ELIGIBLE, .pages = 900 },
+        { .pid = 20, .flags = ELIGIBLE, .pages = 100 },
+        { .pid = 30, .flags = ELIGIBLE, .pages = 300 },
         { .pid = 40, .flags = ELIGIBLE | IR0_OOM_CANDIDATE_SKIP,
-          .resident_pages = 1000 },
+          .pages = 1000 },
     };
     struct ir0_oom_candidate small = {
-        .pid = 30, .flags = ELIGIBLE, .resident_pages = 100
+        .pid = 30, .flags = ELIGIBLE, .pages = 100
     };
     struct ir0_oom_candidate large = {
-        .pid = 40, .flags = ELIGIBLE, .resident_pages = 200
+        .pid = 40, .flags = ELIGIBLE, .pages = 200
     };
     struct ir0_oom_candidate tie_low_pid = {
-        .pid = 10, .flags = ELIGIBLE, .resident_pages = 200
+        .pid = 10, .flags = ELIGIBLE, .pages = 200
     };
     struct ir0_oom_candidate init = {
-        .pid = 1, .flags = ELIGIBLE, .resident_pages = 900
+        .pid = 1, .flags = ELIGIBLE, .pages = 900
     };
     size_t selected = (size_t)-1;
 
@@ -76,11 +76,11 @@ void test_oom_policy(void)
     TEST_END();
 
     TEST_BEGIN("oom_score_normalises_badness_to_linux_range");
-    ASSERT_EQ(oom_badness_score(100, 0, 0, 1000), 101);
-    ASSERT_EQ(oom_badness_score(100, 10, 0, 1000), 111);
-    ASSERT_EQ(oom_badness_score(2000, 0, 0, 1000), 1000);
-    ASSERT_EQ(oom_badness_score(100, 0, IR0_OOM_SCORE_ADJ_MIN, 1000), 0);
-    ASSERT_EQ(oom_badness_score(0, 0, IR0_OOM_SCORE_ADJ_MAX, 1000), 1000);
-    ASSERT_EQ(oom_badness_score(100, 0, 0, 0), 0);
+    ASSERT_EQ(oom_badness_score(100, 0, 1000), 101);
+    ASSERT_EQ(oom_badness_score(110, 0, 1000), 111);
+    ASSERT_EQ(oom_badness_score(2000, 0, 1000), 1000);
+    ASSERT_EQ(oom_badness_score(100, IR0_OOM_SCORE_ADJ_MIN, 1000), 0);
+    ASSERT_EQ(oom_badness_score(0, IR0_OOM_SCORE_ADJ_MAX, 1000), 1000);
+    ASSERT_EQ(oom_badness_score(100, 0, 0), 0);
     TEST_END();
 }

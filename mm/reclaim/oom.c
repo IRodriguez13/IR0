@@ -51,11 +51,7 @@ uint64_t oom_candidate_badness(const struct ir0_oom_candidate *candidate,
     if (candidate->flags & IR0_OOM_CANDIDATE_ORIGIN)
         return UINT64_MAX;
 
-    points = candidate->resident_pages;
-    if (UINT64_MAX - points < candidate->page_table_pages)
-        points = UINT64_MAX;
-    else
-        points += candidate->page_table_pages;
+    points = candidate->pages;
 
     adjustment = oom_adjustment_pages(total_pages,
                                       candidate->score_adj < 0
@@ -121,15 +117,13 @@ int oom_select_candidate(const struct ir0_oom_candidate *candidates,
     return 0;
 }
 
-uint64_t oom_badness_score(uint64_t resident_pages, uint64_t page_table_pages,
-                           int score_adj, uint64_t total_pages)
+uint64_t oom_badness_score(uint64_t pages, int score_adj, uint64_t total_pages)
 {
     struct ir0_oom_candidate candidate = {
         .pid = 2, /* any PID above init so eligibility admits the query */
         .flags = IR0_OOM_CANDIDATE_USER | IR0_OOM_CANDIDATE_ALIVE |
                  IR0_OOM_CANDIDATE_HAS_MM,
-        .resident_pages = resident_pages,
-        .page_table_pages = page_table_pages,
+        .pages = pages,
     };
     uint64_t badness;
 

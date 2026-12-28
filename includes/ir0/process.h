@@ -1105,12 +1105,16 @@ int process_remove_from_list(process_t *target);
 /* Page-table walk; the caller has a reference to @mm and its mmap_lock. */
 uint64_t mm_count_resident_user_pages(const mm_struct_t *mm);
 
-/*
- * One-pass walk used by the OOM badness calculation: resident user leaf pages
- * plus the page tables that map them. Either output may be NULL.
- */
-void mm_count_user_pages(const mm_struct_t *mm, uint64_t *resident_pages,
-                         uint64_t *page_table_pages);
+/* What a program holds, in 4 KiB pages (Linux get_mm_rss(), MM_SWAPENTS). */
+struct mm_page_count
+{
+	uint64_t resident;
+	uint64_t swapped;
+	uint64_t tables;	/* its page tables, the root included */
+};
+
+/* Walk the tables of @mm, whose mmap_lock is held at least for reading. */
+void mm_count_user_pages(const mm_struct_t *mm, struct mm_page_count *out);
 
 /* Resident user pages in [start, start + len); same lifetime rule. */
 uint64_t mm_count_resident_range(const mm_struct_t *mm, uint64_t start,

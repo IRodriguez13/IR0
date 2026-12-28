@@ -142,6 +142,9 @@ static int paging_resolve_user_page(address_space_root_t root, uintptr_t page,
 
 	if (!root || !phys_out)
 		return -EFAULT;
+	/* The OOM killer took its pages: what is there now is not its data. */
+	if (cur && cur->mm && root == process_pgd(cur) && cur->mm->oom_reaped)
+		return -EFAULT;
 	pte = paging_get_pte(root, page);
 	if (!uaccess_pte_ok(pte, write))
 	{

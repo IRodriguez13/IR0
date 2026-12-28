@@ -25,14 +25,26 @@
 #include <ir0/pmm.h>
 #include <ir0/percpu.h>
 #include <ir0/cpu.h>
+#include <ir0/mman.h>
+#include <ir0/paging.h>
+#include <ir0/vma.h>
 #include <ir0/ktm/klog.h>
 #include <string.h>
 
-static atomic64_t oom_kills;
-/* Held while a victim is chosen. */
-static unsigned long oom_scan_active;
+/* How long a victim may take to go before another one is chosen. */
+#define OOM_VICTIM_MS 1000U
 
-/* @process has a reference: its mm is counted with mmap_lock, which sleeps. */
+static atomic64_t oom_kills;
+/* Held while a victim is chosen; it guards the two below. */
+static unsigned long oom_scan_active;
+static pid_t oom_victim_pid;
+static uint64_t oom_victim_since;
+
+/*
+ * The caller may hold locks, its own mmap_lock among them, so this waits for
+ * none: a program that is changing its mappings counts as it last did.
+ * @process has a reference.
+ */
 static void oom_candidate_project(process_t *process,
 				  struct ir0_oom_candidate *out)
 {
@@ -41,36 +53,109 @@ static void oom_candidate_project(process_t *process,
 	memset(out, 0, sizeof(*out));
 	out->pid = process->task.pid;
 	out->flags = IR0_OOM_CANDIDATE_USER;
-	out->flags |= process_is_alive(process) ? IR0_OOM_CANDIDATE_ALIVE
-						: IR0_OOM_CANDIDATE_SKIP;
+	/* One that is dying had its turn. */
+	out->flags |= process_is_alive(process) && !signal_group_dying(process) ?
+			      IR0_OOM_CANDIDATE_ALIVE : IR0_OOM_CANDIDATE_SKIP;
 	out->score_adj = process->oom_score_adj;
 	if (!mm)
 		return;
 	out->flags |= IR0_OOM_CANDIDATE_HAS_MM;
-	mmap_write_lock(mm);
-	mm_count_user_pages(mm, &out->resident_pages, &out->page_table_pages);
-	mmap_write_unlock(mm);
+	if (mmap_read_trylock(mm))
+	{
+		struct mm_page_count count;
+
+		mm_count_user_pages(mm, &count);
+		mm->oom_pages = count.resident + count.swapped + count.tables;
+		mmap_read_unlock(mm);
+	}
+	out->pages = mm->oom_pages;
 	mm_put(mm);
 }
 
-/*
- * Linux oom_evaluate_task(): a victim that has not freed its memory yet is
- * waited for, not joined by a second one.
- */
-static int oom_victim_is_dying(void)
+/* A task that is being killed and has its memory still, referenced, or NULL. */
+static process_t *oom_dying_task(void)
+{
+	pid_t pid = 0;
+	process_t *t;
+
+	while ((t = find_get_next_task(pid)) != NULL)
+	{
+		pid = t->task.pid;
+		if (t->mode == USER_MODE && process_is_alive(t) && t->mm &&
+		    signal_group_dying(t))
+			break;
+		put_task_struct(t);
+	}
+	return t;
+}
+
+/* Is every program that runs on @mm being killed? */
+static int oom_mm_is_dying(const mm_struct_t *mm)
 {
 	uint64_t flags = process_registry_lock();
 	process_t *t;
 
 	for (t = process_list; t; t = t->next)
 	{
-		if (t->mode == USER_MODE && process_is_alive(t) &&
-		    ((signal_pending_set(t) & SIGNAL_MASK(SIGKILL)) ||
-		     (t->signal && t->signal->group_exit)))
+		if (t->mm == mm && process_is_alive(t) && !signal_group_dying(t))
 			break;
 	}
 	process_registry_unlock(flags);
-	return t != NULL;
+	return t == NULL;
+}
+
+/*
+ * Take the private pages of the dying @victim (Linux oom_reaper), which may
+ * be waiting for a lock that the one who needs the memory holds. It never
+ * goes back to user mode; its copies from user space fail from here on.
+ */
+static void oom_reap(process_t *victim)
+{
+	mm_struct_t *mm = get_task_mm(victim);
+	struct mmap_region *r;
+
+	if (!mm)
+		return;
+	if (oom_mm_is_dying(mm) && mm->page_directory && mm->owns_tables &&
+	    mmap_write_trylock(mm))
+	{
+		if (!mm->oom_reaped)
+		{
+			mm->oom_reaped = 1;
+			for (r = mm->mmap_list; r; r = r->next)
+			{
+				if (vma_is_anonymous(r) && !(r->flags & MAP_SHARED))
+					unmap_user_region_in_directory(mm->page_directory,
+								       (uintptr_t)r->addr,
+								       vma_end(r));
+			}
+		}
+		mmap_write_unlock(mm);
+	}
+	mm_put(mm);
+}
+
+/*
+ * Linux oom_evaluate_task(): a victim that has not freed its memory yet is
+ * helped and waited for, not joined by a second one, unless it takes too long.
+ */
+static int oom_victim_is_dying(void)
+{
+	process_t *victim = oom_dying_task();
+	uint64_t now = clock_get_uptime_milliseconds();
+	int wait;
+
+	if (!victim)
+		return 0;
+	if (victim->task.pid != oom_victim_pid)
+	{
+		oom_victim_pid = victim->task.pid;
+		oom_victim_since = now;
+	}
+	oom_reap(victim);
+	wait = now - oom_victim_since < OOM_VICTIM_MS;
+	put_task_struct(victim);
+	return wait;
 }
 
 uint64_t oom_kill_count(void)
@@ -177,7 +262,7 @@ int oom_handle_alloc_failure(struct process *current, const char *site)
         return -ENOMEM;
 
     /*
-     * Linux __alloc_pages_slowpath tries direct reclaim before the killer;
+     * Linux __alloc_pages_slowpath() tries direct reclaim before the killer;
      * it waits for a pass another task runs. Nothing freed, or a pass of
      * this task's own (-EBUSY): the killer, which waits for a victim that
      * is already dying.

@@ -29,6 +29,7 @@
 #define PRESSURE_BARRIER_MS 60000L
 /* mm_overload_kills_and_answers: its tasks, and how long it waits for them. */
 #define OVERLOAD_HOGS 4
+#define OVERLOAD_FORKERS 4
 #define OVERLOAD_PROBE_PAGES 16
 #define OVERLOAD_KILL_MS 30000L
 #define OVERLOAD_ANSWER_MS 5000L
@@ -1773,6 +1774,164 @@ int mm_overload_kills_and_answers(void)
 	CHECK(killed > 0);
 	CHECK(RT_SIGNALED(status) && RT_TERMSIG(status) == SIGKILL);
 	CHECK(slowest >= 0 && slowest <= OVERLOAD_ANSWER_MS);
+	return CONF_PASS;
+}
+
+static void overload_reap(long pid)
+{
+	if (pid <= 0)
+		return;
+	(void)S2(SYS_kill, pid, SIGKILL);
+	(void)rt_wait(pid, NULL, 0);
+}
+
+static long own_oom_score(void)
+{
+	char buf[16];
+	long score = 0;
+	long fd = S4(SYS_openat, AT_FDCWD, "/proc/self/oom_score", O_RDONLY, 0);
+	long n;
+	long i;
+
+	if (fd < 0)
+		return fd;
+	n = S3(SYS_read, fd, buf, sizeof(buf));
+	(void)S1(SYS_close, fd);
+	for (i = 0; i < n && buf[i] >= '0' && buf[i] <= '9'; i++)
+		score = score * 10 + (buf[i] - '0');
+	return score;
+}
+
+/* What went to swap is still the program's (Linux oom_badness()). */
+int mm_oom_score_counts_swap(void)
+{
+	const long bytes = PRESSURE_DISK_MIN * 2 / 3;
+	const char *area = NULL;
+	long before;
+	long after;
+	long page;
+	long none;
+	long fd;
+	long a;
+	long i;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	OK(page, map_anon(1, PROT_READ | PROT_WRITE));
+	fd = pressure_disk(&area, (unsigned char *)page);
+	if (fd < 0)
+		return CONF_TCONF;
+	EXPECT(swap_make(fd, (char *)page, (unsigned int)(PRESSURE_DISK_MIN / PG - 1)), CONF_PASS);
+	EXPECT(S2(SYS_swapon, area, 0), 0);
+	none = own_oom_score();
+	OK(a, map_anon(bytes / PG, PROT_READ | PROT_WRITE));
+	for (i = 0; i < bytes; i += PG)
+		*(volatile char *)(a + i) = 1;
+	before = own_oom_score();
+	EXPECT(S3(SYS_madvise, a, bytes, MADV_PAGEOUT), 0);
+	after = own_oom_score();
+	EXPECT(S2(SYS_munmap, a, bytes), 0);
+	EXPECT(pressure_disk_done(fd, area, (unsigned char *)page), CONF_PASS);
+	EXPECT(S2(SYS_munmap, page, PG), 0);
+	CHECK(before > none);
+	CHECK(after >= before - 2);
+	return CONF_PASS;
+}
+
+/* fork(2) until it fails or the parent ends it: the errno it got. */
+static void overload_forker(void)
+{
+	long pid;
+
+	/* Not the one to kill: it is small, and its answer is the test. */
+	for (;;)
+	{
+		pid = rt_fork();
+		if (pid == 0)
+			rt_exit(0);
+		if (pid < 0)
+			rt_exit((int)-pid);
+		(void)rt_wait(pid, NULL, 0);
+	}
+}
+
+/*
+ * A small allocation of the kernel does not fail while there is a process to
+ * kill (Linux __alloc_pages_slowpath()): fork(2) waits for the memory of the
+ * victim when RAM and swap are full, it does not answer ENOMEM.
+ */
+int mm_overload_fork_waits(void)
+{
+	long hogs[OVERLOAD_HOGS];
+	long forkers[OVERLOAD_FORKERS];
+	struct sysinfo si;
+	const char *area = NULL;
+	long failed = 0;
+	long killed = 0;
+	long start;
+	long pages;
+	long page;
+	long fd;
+	long pid;
+	int status = 0;
+	int i;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	OK(page, map_anon(1, PROT_READ | PROT_WRITE));
+	fd = pressure_disk(&area, (unsigned char *)page);
+	if (fd < 0)
+		return CONF_TCONF;
+	EXPECT(swap_make(fd, (char *)page, (unsigned int)(PRESSURE_DISK_MIN / PG - 1)), CONF_PASS);
+	EXPECT(S2(SYS_swapon, area, 0), 0);
+	OK(i, S1(SYS_sysinfo, &si));
+	pages = (long)((si.freeram + si.freeswap) * si.mem_unit / PG) * 3 / 2 / OVERLOAD_HOGS;
+	for (i = 0; i < OVERLOAD_HOGS; i++)
+	{
+		hogs[i] = rt_fork();
+		if (hogs[i] == 0)
+			overload_hog(pages);
+	}
+	for (i = 0; i < OVERLOAD_FORKERS; i++)
+	{
+		forkers[i] = rt_fork();
+		if (forkers[i] == 0)
+			overload_forker();
+	}
+	start = rt_now_ms();
+	while (!killed && !failed && rt_now_ms() - start < OVERLOAD_KILL_MS)
+	{
+		pid = rt_wait(-1, &status, WNOHANG);
+		if (pid <= 0)
+		{
+			rt_sleep_ms(20);
+			continue;
+		}
+		for (i = 0; i < OVERLOAD_HOGS; i++)
+		{
+			if (hogs[i] == pid)
+			{
+				hogs[i] = 0;
+				killed = pid;
+			}
+		}
+		for (i = 0; i < OVERLOAD_FORKERS; i++)
+		{
+			if (forkers[i] == pid)
+			{
+				forkers[i] = 0;
+				failed = RT_EXITED(status) ? RT_EXITCODE(status) : -1;
+			}
+		}
+	}
+	for (i = 0; i < OVERLOAD_FORKERS; i++)
+		overload_reap(forkers[i]);
+	for (i = 0; i < OVERLOAD_HOGS; i++)
+		overload_reap(hogs[i]);
+	EXPECT(pressure_disk_done(fd, area, (unsigned char *)page), CONF_PASS);
+	EXPECT(S2(SYS_munmap, page, PG), 0);
+	EXPECT(failed, 0);
+	CHECK(killed > 0);
 	return CONF_PASS;
 }
 

@@ -80,22 +80,19 @@ static uint64_t *process_pt_child(uint64_t *table, size_t index)
 	return phys_to_virt(mm_pte_phys(table[index]));
 }
 
-void mm_count_user_pages(const mm_struct_t *mm, uint64_t *resident_pages,
-                         uint64_t *page_table_pages)
+void mm_count_user_pages(const mm_struct_t *mm, struct mm_page_count *out)
 {
 	size_t i4;
 	size_t i3;
 	size_t i2;
 	size_t i1;
 	uint64_t count = 0;
+	uint64_t swapped = 0;
 	uint64_t tables = 0;
 	address_space_root_t root;
 	size_t entries;
 
-	if (resident_pages)
-		*resident_pages = 0;
-	if (page_table_pages)
-		*page_table_pages = 0;
+	memset(out, 0, sizeof(*out));
 	/*
 	 * A kernel thread borrows the kernel root (owns_tables 0): it has no
 	 * user pages, as a Linux kthread has no mm. On arm64 that root is not
@@ -158,15 +155,16 @@ void mm_count_user_pages(const mm_struct_t *mm, uint64_t *resident_pages,
 
 					if (mm_pte_present(ent) && pte_user(ent))
 						count++;
+					else if (mm_pte_is_swap(ent))
+						swapped++;
 				}
 			}
 		}
 	}
 
-	if (resident_pages)
-		*resident_pages = count;
-	if (page_table_pages)
-		*page_table_pages = tables;
+	out->resident = count;
+	out->swapped = swapped;
+	out->tables = tables;
 }
 
 uint64_t mm_count_resident_range(const mm_struct_t *mm, uint64_t start,
@@ -191,10 +189,10 @@ uint64_t mm_count_resident_range(const mm_struct_t *mm, uint64_t start,
 
 uint64_t mm_count_resident_user_pages(const mm_struct_t *mm)
 {
-	uint64_t resident = 0;
+	struct mm_page_count count;
 
-	mm_count_user_pages(mm, &resident, NULL);
-	return resident;
+	mm_count_user_pages(mm, &count);
+	return count.resident;
 }
 
 /*
