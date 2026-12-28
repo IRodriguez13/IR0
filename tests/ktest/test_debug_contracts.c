@@ -1329,10 +1329,10 @@ void ktest_devfs_disk_partition_bounds(void)
 	KASSERT_EQ(ir0_block_read(part, 2, 1, sector), -EIO);
 	/* The cache holds a sector once, by whatever device it is asked. */
 	memset(pattern, 0x99, sizeof(pattern));
-	KASSERT_EQ(bdev_write(part, 0, 1, pattern), 0);
-	KASSERT_EQ(bdev_read(ir0_block_lookup_by_name(name), 1, 1, sector), 0);
+	KASSERT_EQ(bdev_write(part, 0, pattern, 512), 0);
+	KASSERT_EQ(bdev_read(ir0_block_lookup_by_name(name), 512, sector, 512), 0);
 	KASSERT_EQ(memcmp(sector, pattern, 512), 0);
-	KASSERT_EQ(bdev_write(part, 2, 1, pattern), -EIO);
+	KASSERT_EQ(bdev_write(part, 1024, pattern, 512), -EIO);
 	KASSERT_EQ(sync_blockdev(part), 0);
 	KASSERT_EQ(memcmp(ktest_disk_data + 512, pattern, 512), 0);
 

@@ -10,6 +10,7 @@
 #pragma once
 
 #include <ir0/types.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /*
@@ -18,8 +19,12 @@
  * disk within seconds, at sync_blockdev(), or when too much is waiting. They
  * may sleep. ir0_block_read() and ir0_block_write() go past the cache: swap.
  */
-int bdev_read(dev_t dev, uint64_t lba, uint32_t count, void *buf);
-int bdev_write(dev_t dev, uint64_t lba, uint32_t count, const void *buf);
+/*
+ * @len bytes at byte @pos of @dev; 0 or -errno. Any position and length:
+ * what of a write is in one page is written whole, whoever writes next to it.
+ */
+int bdev_read(dev_t dev, uint64_t pos, void *buf, size_t len);
+int bdev_write(dev_t dev, uint64_t pos, const void *buf, size_t len);
 
 /*
  * Everything written to @dev is on the medium when it returns 0. Otherwise

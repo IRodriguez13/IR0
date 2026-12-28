@@ -38,7 +38,14 @@ impl Disk {
         let mut sector = [0; SECTOR_SIZE];
 
         // SAFETY: C writes one sector, the size of the array.
-        from_c(unsafe { bindings::bdev_read(self.dev, lba, 1, sector.as_mut_ptr().cast()) })?;
+        from_c(unsafe {
+            bindings::bdev_read(
+                self.dev,
+                lba * SECTOR_SIZE as u64,
+                sector.as_mut_ptr().cast(),
+                SECTOR_SIZE,
+            )
+        })?;
         Ok(sector)
     }
 }

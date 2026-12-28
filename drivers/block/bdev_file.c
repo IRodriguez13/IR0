@@ -37,18 +37,9 @@
 struct bdev_file
 {
 	dev_t dev;
-	uint8_t disk_id;
 	uint64_t start;		/* sectors */
 	uint64_t sectors;
 	uint32_t flags;		/* IR0_BLOCK_FLAG_* */
-};
-
-/*
- * Writes to one disk, one at a time: a write that does not cover whole
- * sectors reads them first, and must not undo another one in between.
- */
-static struct mutex bdev_write_lock[MAX_DISKS] = {
-	[0 ... MAX_DISKS - 1] = MUTEX_INIT,
 };
 
 static uint64_t bdev_size(const struct bdev_file *b)
@@ -77,7 +68,6 @@ static int bdev_open(struct file *f)
 	if (!b)
 		return -ENOMEM;
 	b->dev = dev;
-	b->disk_id = node->disk_id;
 	b->flags = info.flags;
 	b->start = node->is_whole ? 0 : part.start_lba;
 	b->sectors = node->is_whole ? info.sector_count : part.total_sectors;
@@ -88,18 +78,6 @@ static int bdev_open(struct file *f)
 static void bdev_release(struct file *f)
 {
 	kfree(f->private_data);
-}
-
-/* Of @count bytes at @pos, those the sectors of one request hold. */
-static size_t bdev_chunk(uint64_t pos, size_t count, uint32_t *sectors)
-{
-	size_t skip = (size_t)(pos % SECTOR_SIZE);
-	size_t n = BDEV_CHUNK - skip;
-
-	if (n > count)
-		n = count;
-	*sectors = (uint32_t)((skip + n + SECTOR_SIZE - 1) / SECTOR_SIZE);
-	return n;
 }
 
 static int64_t bdev_pread(struct file *f, void *buf, size_t count, uint64_t pos)
@@ -119,18 +97,17 @@ static int64_t bdev_pread(struct file *f, void *buf, size_t count, uint64_t pos)
 		return -ENOMEM;
 	while (done < count)
 	{
-		uint64_t at = pos + done;
-		uint32_t sectors;
-		size_t n = bdev_chunk(at, count - done, &sectors);
+		size_t n = count - done;
 
-		if (bdev_read(b->dev, b->start + (at >> SECTOR_SHIFT),
-				   sectors, kbuf) != 0)
+		if (n > BDEV_CHUNK)
+			n = BDEV_CHUNK;
+		if (bdev_read(b->dev, (b->start << SECTOR_SHIFT) + pos + done,
+			      kbuf, n) != 0)
 		{
 			ret = -EIO;
 			break;
 		}
-		if (copy_to_user((uint8_t *)buf + done,
-				 kbuf + at % SECTOR_SIZE, n) != 0)
+		if (copy_to_user((uint8_t *)buf + done, kbuf, n) != 0)
 		{
 			ret = -EFAULT;
 			break;
@@ -144,32 +121,6 @@ static int64_t bdev_pread(struct file *f, void *buf, size_t count, uint64_t pos)
 	}
 	kfree(kbuf);
 	return done ? (int64_t)done : ret;
-}
-
-/* @n bytes of @user at @at, through the @sectors sectors that hold them. */
-static int bdev_write_chunk(const struct bdev_file *b, uint8_t *kbuf,
-			    const void *user, uint64_t at, size_t n,
-			    uint32_t sectors)
-{
-	uint64_t lba = b->start + (at >> SECTOR_SHIFT);
-	size_t skip = (size_t)(at % SECTOR_SIZE);
-	uint32_t last = sectors - 1;
-	int ret = 0;
-
-	mutex_lock(&bdev_write_lock[b->disk_id]);
-	if (skip || n < SECTOR_SIZE)
-		ret = bdev_read(b->dev, lba, 1, kbuf);
-	if (ret == 0 && last && (skip + n) % SECTOR_SIZE)
-		ret = bdev_read(b->dev, lba + last, 1,
-				     kbuf + last * SECTOR_SIZE);
-	if (ret != 0)
-		ret = -EIO;
-	else if (copy_from_user(kbuf + skip, user, n) != 0)
-		ret = -EFAULT;
-	else if (bdev_write(b->dev, lba, sectors, kbuf) != 0)
-		ret = -EIO;
-	mutex_unlock(&bdev_write_lock[b->disk_id]);
-	return ret;
 }
 
 static int64_t bdev_pwrite(struct file *f, const void *buf, size_t count,
@@ -194,11 +145,15 @@ static int64_t bdev_pwrite(struct file *f, const void *buf, size_t count,
 		return -ENOMEM;
 	while (done < count)
 	{
-		uint32_t sectors;
-		size_t n = bdev_chunk(pos + done, count - done, &sectors);
+		size_t n = count - done;
 
-		ret = bdev_write_chunk(b, kbuf, (const uint8_t *)buf + done,
-				       pos + done, n, sectors);
+		if (n > BDEV_CHUNK)
+			n = BDEV_CHUNK;
+		if (copy_from_user(kbuf, (const uint8_t *)buf + done, n) != 0)
+			ret = -EFAULT;
+		else if (bdev_write(b->dev, (b->start << SECTOR_SHIFT) + pos + done,
+				    kbuf, n) != 0)
+			ret = -EIO;
 		if (ret != 0)
 			break;
 		done += n;

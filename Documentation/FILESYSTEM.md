@@ -87,8 +87,8 @@ Design and migration stages: [`ai_driven_dev/vfs-inodes.md`](ai_driven_dev/vfs-i
   names.
 
 - Disks are read and written through `drivers/block/buffer.c` (`bdev_read()`,
-  `bdev_write()`, `<ir0/buffer.h>`), 4 KiB pages shared by the filesystems
-  and `/dev/hd*`. A write stays in memory until `sync(2)`, `fsync(2)`,
+  `bdev_write()`, `<ir0/buffer.h>`) by byte position, in 4 KiB pages shared by
+  the filesystems and `/dev/hd*`. A write stays in memory until `sync(2)`, `fsync(2)`,
   `umount(2)` or the `flusher` thread (5 s); a writer waits for the disk when
   more than 1/32 of RAM is dirty. The cache takes the RAM nobody uses, down to
   the last 1/64, and gives clean pages back to reclaim. Power off and reboot sync;

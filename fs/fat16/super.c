@@ -14,7 +14,8 @@ int fat16_read_sectors(struct fat16_vol *v, uint32_t rel_lba, uint8_t count,
 {
 	if (!v || !buf || count == 0)
 		return -EINVAL;
-	if (bdev_read(v->dev, v->base_lba + rel_lba, count, buf))
+	if (bdev_read(v->dev, ((uint64_t)v->base_lba + rel_lba) * FAT16_SECTOR, buf,
+		      (size_t)count * FAT16_SECTOR))
 		return -EIO;
 	return 0;
 }
@@ -24,7 +25,8 @@ int fat16_write_sectors(struct fat16_vol *v, uint32_t rel_lba, uint8_t count,
 {
 	if (!v || !buf || count == 0)
 		return -EINVAL;
-	if (bdev_write(v->dev, v->base_lba + rel_lba, count, buf))
+	if (bdev_write(v->dev, ((uint64_t)v->base_lba + rel_lba) * FAT16_SECTOR, buf,
+		       (size_t)count * FAT16_SECTOR))
 		return -EIO;
 	return 0;
 }
@@ -136,7 +138,7 @@ int fat16_find_fat16_partition(dev_t dev, uint32_t *lba_out)
 	uint8_t mbr[512];
 	int i;
 
-	if (bdev_read(dev, 0, 1, mbr))
+	if (bdev_read(dev, 0, mbr, sizeof(mbr)))
 		return -EIO;
 	if (mbr[510] != 0x55 || mbr[511] != 0xAA)
 		return -ENOENT;
@@ -174,13 +176,14 @@ static int fat16_read_super(struct fat16_vol *v, const char *source)
 	if (ret != 0)
 		return ret;
 	v->dev = bdev.dev;
-	if (bdev_read(v->dev, 0, 1, boot))
+	if (bdev_read(v->dev, 0, boot, sizeof(boot)))
 		return -EIO;
 	if (fat16_disk_probe_bpb(boot, NULL) != 0)
 	{
 		if (fat16_find_fat16_partition(v->dev, &v->base_lba) != 0)
 			return -EINVAL;
-		if (bdev_read(v->dev, v->base_lba, 1, boot))
+		if (bdev_read(v->dev, (uint64_t)v->base_lba * FAT16_SECTOR, boot,
+			      sizeof(boot)))
 			return -EIO;
 	}
 	return fat16_load_bpb(v, boot);

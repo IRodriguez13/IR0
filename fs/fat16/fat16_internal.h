@@ -16,6 +16,7 @@
 #define FAT16_MAX_PATH        256
 #define FAT16_MAX_NAME          12
 #define FAT16_ROOT_MAX        512
+#define FAT16_SECTOR          512U
 #define FAT16_CLUSTER_EOF   0xFFF8U
 #define FAT16_CLUSTER_FREE  0x0000U
 #define FAT16_CLUSTER_BAD   0xFFF7U

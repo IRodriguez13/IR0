@@ -64,22 +64,20 @@ void e2_cut_after(int writes)
 	writes_left = writes;
 }
 
-int bdev_read(dev_t dev, uint64_t lba, uint32_t count, void *buf)
+int bdev_read(dev_t dev, uint64_t pos, void *buf, size_t len)
 {
 	(void)dev;
-	return pread(image, buf, (size_t)count * SECTOR, (long)(lba * SECTOR)) ==
-	       (long)count * SECTOR ? 0 : -EIO;
+	return pread(image, buf, len, (long)pos) == (long)len ? 0 : -EIO;
 }
 
-int bdev_write(dev_t dev, uint64_t lba, uint32_t count, const void *buf)
+int bdev_write(dev_t dev, uint64_t pos, const void *buf, size_t len)
 {
 	(void)dev;
 	if (writes_left == 0)
 		return -EIO;
 	if (writes_left > 0)
 		writes_left--;
-	return pwrite(image, buf, (size_t)count * SECTOR, (long)(lba * SECTOR)) ==
-	       (long)count * SECTOR ? 0 : -EIO;
+	return pwrite(image, buf, len, (long)pos) == (long)len ? 0 : -EIO;
 }
 
 dev_t ir0_block_lookup_by_name(const char *name)
@@ -366,7 +364,8 @@ int e2_swap_pages(const char *path)
 		{
 			size_t done = 0;
 
-			ret = bdev_read(dev, e->phys_lba + page * 8ULL, 8, want);
+			ret = bdev_read(dev, (e->phys_lba + page * 8ULL) * SECTOR, want,
+					8 * SECTOR);
 			do
 			{
 				if (e2_read(path, have, sizeof(have), &done,

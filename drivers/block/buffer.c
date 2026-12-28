@@ -8,6 +8,7 @@
  */
 
 #include <ir0/buffer.h>
+#include <ir0/atomic.h>
 #include <ir0/blockdev.h>
 #include <ir0/clock.h>
 #include <ir0/errno.h>
@@ -17,15 +18,20 @@
 #include <ir0/page.h>
 #include <ir0/page_tree.h>
 #include <ir0/paging.h>
+#include <ir0/partition.h>
 #include <ir0/pmm.h>
 #include <ir0/process.h>
 #include <ir0/reclaim.h>
+#include <ir0/rwsem.h>
 #include <ir0/sched.h>
 #include <ir0/spinlock.h>
 #include <string.h>
 
-#define BUFFER_DEVS	8
+#define BUFFER_DEVS	MAX_DISKS
 #define BUFFER_SIZE	PAGE_SIZE_4KB
+
+/* Parts of the cache with a lock each: neighbouring pages are in different ones. */
+#define BUFFER_SHARDS	16U
 
 /* Pages of one disk request: read ahead, or written together. */
 #define BUFFER_CLUSTER	16U
@@ -43,39 +49,49 @@
 
 /*
  * One page of a disk, with a bit per sector for what it holds and what the
- * disk does not have yet. @lock covers those and the bytes.
+ * disk does not have yet. @sem covers those and the bytes: held shared to
+ * copy what is valid, exclusive to change any of it.
  */
 struct buffer
 {
-	struct mutex lock;
+	struct rw_semaphore sem;
 	uint8_t *data;
 	uint8_t valid;
 	uint8_t dirty;
-	/* The rest, under buffer_lock. */
-	int users;
 	struct buffer_dev *owner;
 	uint64_t index;
+	/* The rest, under the lock of its shard. */
+	int users;
 	struct buffer *newer;
 	struct buffer *older;
 };
 
+/* The pages of a shard, by last use. */
+struct buffer_shard
+{
+	/* Taken alone or under dirty_lock: no buffer is filled or freed in it. */
+	ir0_spinlock_t lock;
+	struct buffer *newest;
+	struct buffer *oldest;
+	uint64_t count;
+} __attribute__((aligned(64)));
+
 struct buffer_dev
 {
 	dev_t dev;
-	struct page_tree pages;
-	struct page_tree dirty;
+	struct page_tree pages[BUFFER_SHARDS]; /* each under its shard's lock */
+	struct page_tree dirty; /* dirty_lock */
 	int error; /* of a write back nobody has been told of */
 };
 
-/*
- * The trees, the list by last use and the counters. Taken alone: no buffer
- * is locked, filled or allocated under it.
- */
-static ir0_spinlock_t buffer_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_INNER);
+static struct buffer_shard shards[BUFFER_SHARDS] = {
+	[0 ... BUFFER_SHARDS - 1] = {
+		.lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_LEAF),
+	},
+};
+/* The dirty trees, nr_dirty and which disk each buffer_dev is. */
+static ir0_spinlock_t dirty_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_INNER);
 static struct buffer_dev buffer_devs[BUFFER_DEVS];
-static struct buffer *newest;
-static struct buffer *oldest;
-static uint64_t nr_buffers;
 static uint64_t nr_dirty;
 
 /*
@@ -91,6 +107,16 @@ static uint8_t sector_mask(uint32_t first, uint32_t count)
 	return (uint8_t)(((1U << count) - 1) << first);
 }
 
+static struct buffer_shard *shard_of(uint64_t index)
+{
+	return &shards[index % BUFFER_SHARDS];
+}
+
+static struct page_tree *pages_of(struct buffer_dev *bd, uint64_t index)
+{
+	return &bd->pages[index % BUFFER_SHARDS];
+}
+
 static uint32_t sectors_per_buffer(const struct ir0_block_info *info)
 {
 	return BUFFER_SIZE / info->sector_size;
@@ -102,7 +128,7 @@ static struct buffer_dev *buffer_dev_get(dev_t dev)
 	unsigned long flags;
 	unsigned int i;
 
-	flags = ir0_spin_lock_irqsave(&buffer_lock);
+	flags = ir0_spin_lock_irqsave(&dirty_lock);
 	for (i = 0; i < BUFFER_DEVS && !found; i++)
 	{
 		if (buffer_devs[i].dev == dev || !buffer_devs[i].dev)
@@ -110,63 +136,79 @@ static struct buffer_dev *buffer_dev_get(dev_t dev)
 	}
 	if (found)
 		found->dev = dev;
-	ir0_spin_unlock_irqrestore(&buffer_lock, flags);
+	ir0_spin_unlock_irqrestore(&dirty_lock, flags);
 	return found;
 }
 
-/* The list by last use. buffer_lock held for these and the next two. */
-static void lru_add(struct buffer *b)
+/* The list by last use. The shard's lock held for these and the next one. */
+static void lru_add(struct buffer_shard *sh, struct buffer *b)
 {
 	b->newer = NULL;
-	b->older = newest;
-	if (newest)
-		newest->newer = b;
+	b->older = sh->newest;
+	if (sh->newest)
+		sh->newest->newer = b;
 	else
-		oldest = b;
-	newest = b;
+		sh->oldest = b;
+	sh->newest = b;
+	sh->count++;
 }
 
-static void lru_del(struct buffer *b)
+static void lru_del(struct buffer_shard *sh, struct buffer *b)
 {
 	if (b->newer)
 		b->newer->older = b->older;
 	else
-		newest = b->older;
+		sh->newest = b->older;
 	if (b->older)
 		b->older->newer = b->newer;
 	else
-		oldest = b->newer;
+		sh->oldest = b->newer;
+	sh->count--;
 }
 
 static struct buffer *buffer_lookup(struct buffer_dev *bd, uint64_t index)
 {
-	struct buffer *b = (struct buffer *)page_tree_load(&bd->pages, index);
+	struct buffer_shard *sh = shard_of(index);
+	struct buffer *b = (struct buffer *)page_tree_load(pages_of(bd, index), index);
 
 	if (b)
 	{
 		b->users++;
-		lru_del(b);
-		lru_add(b);
+		lru_del(sh, b);
+		lru_add(sh, b);
 	}
 	return b;
 }
 
-/* Take the oldest clean and idle buffer out of the cache, or NULL. */
-static struct buffer *buffer_steal(void)
+/* Take the oldest clean and idle buffer out of a shard, or NULL. */
+static struct buffer *shard_steal(struct buffer_shard *sh)
 {
-	unsigned long flags = ir0_spin_lock_irqsave(&buffer_lock);
-	struct buffer *b = oldest;
+	unsigned long flags = ir0_spin_lock_irqsave(&sh->lock);
+	struct buffer *b = sh->oldest;
 	unsigned int i;
 
+	/* It gets dirty and clean only in use: idle, it stays what it is. */
 	for (i = 0; b && (b->users || b->dirty); i++)
 		b = i < BUFFER_SCAN ? b->newer : NULL;
 	if (b)
 	{
-		(void)page_tree_store(&b->owner->pages, b->index, 0);
-		lru_del(b);
-		nr_buffers--;
+		(void)page_tree_store(pages_of(b->owner, b->index), b->index, 0);
+		lru_del(sh, b);
 	}
-	ir0_spin_unlock_irqrestore(&buffer_lock, flags);
+	ir0_spin_unlock_irqrestore(&sh->lock, flags);
+	return b;
+}
+
+/* One from the cache, each time from the next shard, or NULL. */
+static struct buffer *buffer_steal(void)
+{
+	static atomic_t turn = ATOMIC_INIT(0);
+	unsigned int from = (unsigned int)atomic_add_return(1, &turn);
+	struct buffer *b = NULL;
+	unsigned int i;
+
+	for (i = 0; !b && i < BUFFER_SHARDS; i++)
+		b = shard_steal(&shards[(from + i) % BUFFER_SHARDS]);
 	return b;
 }
 
@@ -195,34 +237,44 @@ static struct buffer *buffer_alloc(void)
 	return buffer_steal();
 }
 
-/* The buffer of page @index of @bd, to give back with buffer_put(), or NULL. */
+/* The buffer of page @index of @bd if it is cached, to give back with buffer_put(). */
+static struct buffer *buffer_find(struct buffer_dev *bd, uint64_t index)
+{
+	struct buffer_shard *sh = shard_of(index);
+	unsigned long flags = ir0_spin_lock_irqsave(&sh->lock);
+	struct buffer *b = buffer_lookup(bd, index);
+
+	ir0_spin_unlock_irqrestore(&sh->lock, flags);
+	return b;
+}
+
+/* The same, made when it is not cached; NULL without memory. */
 static struct buffer *buffer_get(struct buffer_dev *bd, uint64_t index)
 {
-	unsigned long flags = ir0_spin_lock_irqsave(&buffer_lock);
-	struct buffer *b = buffer_lookup(bd, index);
+	struct buffer_shard *sh = shard_of(index);
+	struct buffer *b = buffer_find(bd, index);
 	struct buffer *made;
+	unsigned long flags;
 
-	ir0_spin_unlock_irqrestore(&buffer_lock, flags);
 	if (b)
 		return b;
 	made = buffer_alloc();
 	if (!made)
 		return NULL;
-	mutex_init(&made->lock);
+	init_rwsem(&made->sem);
 	made->valid = 0;
 	made->dirty = 0;
 	made->users = 1;
 	made->owner = bd;
 	made->index = index;
-	flags = ir0_spin_lock_irqsave(&buffer_lock);
+	flags = ir0_spin_lock_irqsave(&sh->lock);
 	b = buffer_lookup(bd, index);
-	if (!b && page_tree_store(&bd->pages, index, (uintptr_t)made) == 0)
+	if (!b && page_tree_store(pages_of(bd, index), index, (uintptr_t)made) == 0)
 	{
 		b = made;
-		lru_add(b);
-		nr_buffers++;
+		lru_add(sh, b);
 	}
-	ir0_spin_unlock_irqrestore(&buffer_lock, flags);
+	ir0_spin_unlock_irqrestore(&sh->lock, flags);
 	if (b != made)
 		buffer_free(made);
 	return b;
@@ -230,18 +282,19 @@ static struct buffer *buffer_get(struct buffer_dev *bd, uint64_t index)
 
 static void buffer_put(struct buffer *b)
 {
-	unsigned long flags = ir0_spin_lock_irqsave(&buffer_lock);
+	struct buffer_shard *sh = shard_of(b->index);
+	unsigned long flags = ir0_spin_lock_irqsave(&sh->lock);
 
 	b->users--;
-	ir0_spin_unlock_irqrestore(&buffer_lock, flags);
+	ir0_spin_unlock_irqrestore(&sh->lock, flags);
 }
 
-/* @b->lock held for these from here on. */
+/* @b->sem held exclusive for these from here on. */
 
 /* Note in the tree that @b has something the disk lacks, or not any more. */
 static int buffer_set_dirty(struct buffer *b, uint8_t dirty)
 {
-	unsigned long flags = ir0_spin_lock_irqsave(&buffer_lock);
+	unsigned long flags = ir0_spin_lock_irqsave(&dirty_lock);
 	int ret = 0;
 
 	if (!b->dirty != !dirty)
@@ -253,7 +306,7 @@ static int buffer_set_dirty(struct buffer *b, uint8_t dirty)
 	}
 	if (ret == 0)
 		b->dirty = dirty;
-	ir0_spin_unlock_irqrestore(&buffer_lock, flags);
+	ir0_spin_unlock_irqrestore(&dirty_lock, flags);
 	return ret;
 }
 
@@ -329,14 +382,14 @@ static void buffer_read_ahead(struct buffer_dev *bd,
 
 		if (!b)
 			break;
-		if (!mutex_trylock(&b->lock))
+		if (!down_write_trylock(&b->sem))
 		{
 			buffer_put(b);
 			break;
 		}
 		if (b->valid)
 		{
-			mutex_unlock(&b->lock);
+			up_write(&b->sem);
 			buffer_put(b);
 			break;
 		}
@@ -350,7 +403,7 @@ static void buffer_read_ahead(struct buffer_dev *bd,
 			memcpy(run[i]->data, data + i * BUFFER_SIZE, BUFFER_SIZE);
 			run[i]->valid = sector_mask(0, per);
 		}
-		mutex_unlock(&run[i]->lock);
+		up_write(&run[i]->sem);
 		buffer_put(run[i]);
 	}
 	kfree(data);
@@ -358,65 +411,115 @@ static void buffer_read_ahead(struct buffer_dev *bd,
 
 static int buffer_cached(struct buffer_dev *bd, uint64_t index)
 {
-	unsigned long flags = ir0_spin_lock_irqsave(&buffer_lock);
-	int cached = page_tree_load(&bd->pages, index) != 0;
+	struct buffer *b = buffer_find(bd, index);
 
-	ir0_spin_unlock_irqrestore(&buffer_lock, flags);
-	return cached;
+	if (b)
+		buffer_put(b);
+	return b != NULL;
 }
 
-/*
- * Move what is left of a request, up to the end of its first page, between
- * @data and the cache. The sectors moved, or -errno.
- */
-static int buffer_move(struct buffer_dev *bd, const struct ir0_block_info *info,
-		       uint64_t lba, uint32_t count, uint8_t *data, int write)
+/* The sectors that bytes [@from, @from + @len) of a page are in. */
+static uint8_t sectors_of(const struct ir0_block_info *info, uint32_t from,
+			  uint32_t len)
 {
-	uint32_t per = sectors_per_buffer(info);
-	uint64_t index = lba / per;
-	uint32_t first = (uint32_t)(lba % per);
-	uint32_t n = count < per - first ? count : per - first;
-	uint8_t mask = sector_mask(first, n);
-	uint8_t *at;
-	struct buffer *b;
+	uint32_t first = from / info->sector_size;
+
+	return sector_mask(first, (from + len - 1) / info->sector_size - first + 1);
+}
+
+/* Bytes [@from, @from + @len) of page @index of @bd to @data. */
+static int buffer_read(struct buffer_dev *bd, const struct ir0_block_info *info,
+		       uint64_t index, uint32_t from, uint32_t len, uint8_t *data,
+		       int more)
+{
+	uint8_t want = sectors_of(info, from, len);
+	struct buffer *b = buffer_find(bd, index);
 	int ret = 0;
 
-	if (!write && !buffer_cached(bd, index) &&
-	    (count > per || (index && buffer_cached(bd, index - 1))))
-		buffer_read_ahead(bd, info, index);
-	b = buffer_get(bd, index);
 	if (!b)
-		return -ENOMEM;
-	at = b->data + first * info->sector_size;
-	mutex_lock(&b->lock);
-	if (write)
 	{
-		memcpy(at, data, n * info->sector_size);
-		b->valid |= mask;
-		/* Without memory to remember it, to the disk now. */
-		if (buffer_set_dirty(b, b->dirty | mask) != 0)
-			ret = ir0_block_write(bd->dev, lba, n, at);
+		if (more || (index && buffer_cached(bd, index - 1)))
+			buffer_read_ahead(bd, info, index);
+		b = buffer_get(bd, index);
+		if (!b)
+			return -ENOMEM;
+	}
+	down_read(&b->sem);
+	if ((b->valid & want) == want)
+	{
+		memcpy(data, b->data + from, len);
+		up_read(&b->sem);
 	}
 	else
 	{
-		ret = buffer_fill(b, info, mask);
+		up_read(&b->sem);
+		down_write(&b->sem);
+		ret = buffer_fill(b, info, want);
 		if (ret == 0)
-			memcpy(data, at, n * info->sector_size);
+			memcpy(data, b->data + from, len);
+		up_write(&b->sem);
 	}
-	mutex_unlock(&b->lock);
 	buffer_put(b);
-	return ret ? ret : (int)n;
+	return ret;
+}
+
+/*
+ * The other way. A sector that gets only some of its bytes is read first, and
+ * nobody else changes it meanwhile.
+ */
+static int buffer_write(struct buffer_dev *bd, const struct ir0_block_info *info,
+			uint64_t index, uint32_t from, uint32_t len,
+			const uint8_t *data)
+{
+	uint8_t mask = sectors_of(info, from, len);
+	uint8_t part = 0;
+	struct buffer *b = buffer_get(bd, index);
+	int ret = 0;
+
+	if (!b)
+		return -ENOMEM;
+	if (from % info->sector_size)
+		part |= sectors_of(info, from, 1);
+	if ((from + len) % info->sector_size)
+		part |= sectors_of(info, from + len - 1, 1);
+	down_write(&b->sem);
+	if (part)
+		ret = buffer_fill(b, info, part);
+	if (ret == 0)
+	{
+		memcpy(b->data + from, data, len);
+		b->valid |= mask;
+		/* Without memory to remember it, to the disk now. */
+		if (buffer_set_dirty(b, b->dirty | mask) != 0)
+		{
+			uint32_t first = from / info->sector_size;
+
+			ret = ir0_block_write(bd->dev,
+					      index * sectors_per_buffer(info) + first,
+					      (from + len - 1) / info->sector_size - first + 1,
+					      b->data + first * info->sector_size);
+		}
+	}
+	up_write(&b->sem);
+	buffer_put(b);
+	return ret;
 }
 
 /* The next dirty buffer of @bd from *@index on, held, or NULL. */
 static struct buffer *buffer_next_dirty(struct buffer_dev *bd, uint64_t *index)
 {
-	unsigned long flags = ir0_spin_lock_irqsave(&buffer_lock);
+	unsigned long flags = ir0_spin_lock_irqsave(&dirty_lock);
 	struct buffer *b = (struct buffer *)page_tree_next(&bd->dirty, index);
 
 	if (b)
+	{
+		struct buffer_shard *sh = shard_of(b->index);
+		unsigned long inner = ir0_spin_lock_irqsave(&sh->lock);
+
 		b->users++;
-	ir0_spin_unlock_irqrestore(&buffer_lock, flags);
+		ir0_spin_unlock_irqrestore(&sh->lock, inner);
+	}
+	ir0_spin_unlock_irqrestore(&dirty_lock, flags);
 	return b;
 }
 
@@ -474,7 +577,7 @@ static int writeback_run(struct buffer_dev *bd, const struct ir0_block_info *inf
 			buffer_put(b);
 			break;
 		}
-		mutex_lock(&b->lock);
+		down_write(&b->sem);
 		whole = b->valid == sector_mask(0, per);
 		if (whole)
 			memcpy(writeback_data + n * BUFFER_SIZE, b->data,
@@ -483,7 +586,7 @@ static int writeback_run(struct buffer_dev *bd, const struct ir0_block_info *inf
 			ret = buffer_write_sectors(b, per, info->sector_size);
 		if (whole || n == 0)
 			(void)buffer_set_dirty(b, 0);
-		mutex_unlock(&b->lock);
+		up_write(&b->sem);
 		if (!whole)
 		{
 			buffer_put(b);
@@ -525,52 +628,88 @@ static void buffer_writeback(struct buffer_dev *bd)
 	mutex_unlock(&writeback_lock);
 }
 
-static int bdev_io(dev_t dev, uint64_t lba, uint32_t count, uint8_t *data,
-		   int write)
+/* The bytes of @info's sectors, or as many as a position can say. */
+static uint64_t bytes_of(const struct ir0_block_info *info)
+{
+	return info->sector_count > UINT64_MAX / info->sector_size ?
+		       UINT64_MAX : info->sector_count * info->sector_size;
+}
+
+/* The cached disk that bytes [*@pos, *@pos + @len) of @dev are in, and where. */
+static int bdev_find(dev_t dev, uint64_t *pos, size_t len,
+		     struct ir0_block_info *info, struct buffer_dev **bd)
+{
+	uint64_t start = 0;
+	uint64_t size;
+	dev_t disk;
+
+	if (!len || ir0_block_get_info(dev, info) != 0 || !info->sector_size)
+		return -EINVAL;
+	size = bytes_of(info);
+	if (*pos >= size || len > size - *pos)
+		return -EIO;
+	/* The pages are the disk's, whoever asks: a partition sees them too. */
+	disk = blk_partition_remap(dev, &start);
+	if (disk != dev && ir0_block_get_info(disk, info) != 0)
+		return -EINVAL;
+	/* A partition starts where its table says, which may be nowhere. */
+	size = bytes_of(info);
+	if (start > size / info->sector_size ||
+	    *pos + len > size - start * info->sector_size)
+		return -EIO;
+	*pos += start * info->sector_size;
+	*bd = info->sector_size <= BUFFER_SIZE ? buffer_dev_get(disk) : NULL;
+	return *bd ? 0 : -EINVAL;
+}
+
+int bdev_read(dev_t dev, uint64_t pos, void *buf, size_t len)
 {
 	struct ir0_block_info info;
 	struct buffer_dev *bd;
-	dev_t disk;
+	uint8_t *data = buf;
+	int ret = data ? bdev_find(dev, &pos, len, &info, &bd) : -EINVAL;
 
-	if (!data || !count || ir0_block_get_info(dev, &info) != 0)
-		return -EINVAL;
-	if (write && (info.flags & IR0_BLOCK_FLAG_READONLY))
-		return -EROFS;
-	if (lba >= info.sector_count || count > info.sector_count - lba)
-		return -EIO;
-	/* The pages are the disk's, whoever asks: a partition sees them too. */
-	disk = blk_partition_remap(dev, &lba);
-	if (disk != dev && ir0_block_get_info(disk, &info) != 0)
-		return -EINVAL;
-	dev = disk;
-	bd = info.sector_size <= BUFFER_SIZE ? buffer_dev_get(dev) : NULL;
-	if (!bd)
-		return write ? ir0_block_write(dev, lba, count, data) :
-			       ir0_block_read(dev, lba, count, data);
-	while (count)
+	while (ret == 0 && len)
 	{
-		int n = buffer_move(bd, &info, lba, count, data, write);
+		uint32_t from = (uint32_t)(pos % BUFFER_SIZE);
+		uint32_t n = BUFFER_SIZE - from;
 
-		if (n < 0)
-			return n;
-		lba += (uint32_t)n;
-		count -= (uint32_t)n;
-		data += (size_t)n * info.sector_size;
+		if (n > len)
+			n = (uint32_t)len;
+		ret = buffer_read(bd, &info, pos / BUFFER_SIZE, from, n, data,
+				  len > BUFFER_SIZE);
+		pos += n;
+		data += n;
+		len -= n;
+	}
+	return ret;
+}
+
+int bdev_write(dev_t dev, uint64_t pos, const void *buf, size_t len)
+{
+	struct ir0_block_info info;
+	struct buffer_dev *bd;
+	const uint8_t *data = buf;
+	int ret = data ? bdev_find(dev, &pos, len, &info, &bd) : -EINVAL;
+
+	if (ret == 0 && (info.flags & IR0_BLOCK_FLAG_READONLY))
+		return -EROFS;
+	while (ret == 0 && len)
+	{
+		uint32_t from = (uint32_t)(pos % BUFFER_SIZE);
+		uint32_t n = BUFFER_SIZE - from;
+
+		if (n > len)
+			n = (uint32_t)len;
+		ret = buffer_write(bd, &info, pos / BUFFER_SIZE, from, n, data);
+		pos += n;
+		data += n;
+		len -= n;
 	}
 	/* Who writes faster than the disk waits for it. */
-	if (write && nr_dirty > pmm_total_frames() / BUFFER_DIRTY_SHARE)
+	if (ret == 0 && nr_dirty > pmm_total_frames() / BUFFER_DIRTY_SHARE)
 		buffer_writeback(bd);
-	return 0;
-}
-
-int bdev_read(dev_t dev, uint64_t lba, uint32_t count, void *buf)
-{
-	return bdev_io(dev, lba, count, buf, 0);
-}
-
-int bdev_write(dev_t dev, uint64_t lba, uint32_t count, const void *buf)
-{
-	return bdev_io(dev, lba, count, (void *)(uintptr_t)buf, 1);
+	return ret;
 }
 
 int sync_blockdev(dev_t dev)
@@ -606,42 +745,54 @@ void sync_bdevs(void)
 	}
 }
 
+/* Drop the idle and clean pages of @bd that are in shard @n. */
+static void invalidate_shard(struct buffer_dev *bd, unsigned int n)
+{
+	struct buffer_shard *sh = &shards[n];
+	uint64_t index = 0;
+	struct buffer *b;
+
+	do
+	{
+		unsigned long flags = ir0_spin_lock_irqsave(&sh->lock);
+		int gone;
+
+		b = (struct buffer *)page_tree_next(&bd->pages[n], &index);
+		gone = b && !b->users && !b->dirty;
+		if (gone)
+		{
+			(void)page_tree_store(&bd->pages[n], index, 0);
+			lru_del(sh, b);
+		}
+		ir0_spin_unlock_irqrestore(&sh->lock, flags);
+		if (gone)
+			buffer_free(b);
+		index++;
+	} while (b);
+}
+
 int invalidate_bdev(dev_t dev)
 {
 	uint64_t start = 0;
 	dev_t disk = blk_partition_remap(dev, &start);
 	int ret = sync_blockdev(disk);
 	struct buffer_dev *bd = buffer_dev_get(disk);
-	struct buffer *b;
-	uint64_t index = 0;
+	unsigned int n;
 
-	while (bd)
-	{
-		unsigned long flags = ir0_spin_lock_irqsave(&buffer_lock);
-
-		b = (struct buffer *)page_tree_next(&bd->pages, &index);
-		if (b && !b->users && !b->dirty)
-		{
-			(void)page_tree_store(&bd->pages, index, 0);
-			lru_del(b);
-			nr_buffers--;
-			ir0_spin_unlock_irqrestore(&buffer_lock, flags);
-			buffer_free(b);
-		}
-		else
-		{
-			ir0_spin_unlock_irqrestore(&buffer_lock, flags);
-		}
-		if (!b)
-			break;
-		index++;
-	}
+	for (n = 0; bd && n < BUFFER_SHARDS; n++)
+		invalidate_shard(bd, n);
 	return ret;
 }
 
+/* Added up without the locks, as every count of memory that others change. */
 uint64_t nr_buffer_pages(void)
 {
-	return nr_buffers;
+	uint64_t sum = 0;
+	unsigned int n;
+
+	for (n = 0; n < BUFFER_SHARDS; n++)
+		sum += shards[n].count;
+	return sum;
 }
 
 uint64_t nr_dirty_buffer_pages(void)
@@ -651,11 +802,10 @@ uint64_t nr_dirty_buffer_pages(void)
 
 uint64_t nr_clean_buffer_pages(void)
 {
-	unsigned long flags = ir0_spin_lock_irqsave(&buffer_lock);
-	uint64_t clean = nr_buffers - nr_dirty;
+	uint64_t all = nr_buffer_pages();
+	uint64_t kept = nr_dirty + BUFFER_RESERVE;
 
-	ir0_spin_unlock_irqrestore(&buffer_lock, flags);
-	return clean > BUFFER_RESERVE ? clean - BUFFER_RESERVE : 0;
+	return all > kept ? all - kept : 0;
 }
 
 static uint64_t buffer_reclaim_count(void *ctx)

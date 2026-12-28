@@ -76,7 +76,7 @@ static int reads_back(dev_t dev, uint32_t first, uint32_t count)
 
 	for (i = first; i < first + count; i++)
 	{
-		if (bdev_read(dev, i, 1, buf) != 0 || buf[0] != disk_byte(i) ||
+		if (bdev_read(dev, i * SECTOR, buf, SECTOR) != 0 || buf[0] != disk_byte(i) ||
 		    buf[SECTOR - 1] != disk_byte(i))
 			return 0;
 	}
@@ -108,9 +108,9 @@ void ktest_buffer_cache_contract(void)
 	/* A write is there for the next read, and on the disk after a sync. */
 	memset(buf, 0xEE, sizeof(buf));
 	for (i = 64; i < 128; i++)
-		KASSERT_EQ(bdev_write(dev, i, 1, buf), 0);
+		KASSERT_EQ(bdev_write(dev, i * SECTOR, buf, SECTOR), 0);
 	memset(buf, 0, sizeof(buf));
-	KASSERT_EQ(bdev_read(dev, 100, 2, buf), 0);
+	KASSERT_EQ(bdev_read(dev, 100 * SECTOR, buf, 2 * SECTOR), 0);
 	KASSERT_EQ(buf[0], 0xEE);
 	KASSERT_EQ(disk_writes, 0U);
 	KASSERT_EQ(sync_blockdev(dev), 0);
@@ -125,28 +125,44 @@ void ktest_buffer_cache_contract(void)
 	/* Forgotten, it is read again: what the disk says now. */
 	KASSERT_EQ(invalidate_bdev(dev), 0);
 	memset(disk_data, 0x77, SECTOR);
-	KASSERT_EQ(bdev_read(dev, 0, 1, buf), 0);
+	KASSERT_EQ(bdev_read(dev, 0, buf, SECTOR), 0);
 	KASSERT_EQ(buf[0], 0x77);
 
 	/* Part of a page the cache has not read does not need the rest. */
 	disk_reads = 0;
-	KASSERT_EQ(bdev_write(dev, 201, 1, buf), 0);
+	KASSERT_EQ(bdev_write(dev, 201 * SECTOR, buf, SECTOR), 0);
 	KASSERT_EQ(sync_blockdev(dev), 0);
 	KASSERT_EQ(disk_reads, 0U);
 	KASSERT_EQ(disk_data[201 * SECTOR], 0x77);
 	KASSERT_EQ(disk_data[200 * SECTOR], disk_byte(200));
 	KASSERT(reads_back(dev, 202, 6));
 
+	/* Bytes across two sectors: the rest of both is what it was. */
+	KASSERT_EQ(invalidate_bdev(dev), 0);
+	KASSERT_EQ(bdev_write(dev, 151 * SECTOR - 2, buf, 5), 0);
+	KASSERT_EQ(sync_blockdev(dev), 0);
+	KASSERT_EQ(disk_data[151 * SECTOR - 3], disk_byte(150));
+	KASSERT_EQ(disk_data[151 * SECTOR - 2], 0x77);
+	KASSERT_EQ(disk_data[151 * SECTOR + 2], 0x77);
+	KASSERT_EQ(disk_data[151 * SECTOR + 3], disk_byte(151));
+	/* A read across two pages. */
+	KASSERT_EQ(bdev_read(dev, 160 * SECTOR - 1, buf, 2), 0);
+	KASSERT_EQ(buf[0], disk_byte(159));
+	KASSERT_EQ(buf[1], disk_byte(160));
+	KASSERT_EQ(bdev_read(dev, DISK_SECTORS * SECTOR - 1, buf, 2), -EIO);
+	memset(buf, 0x77, sizeof(buf));
+	KASSERT_EQ(invalidate_bdev(dev), 0);
+
 	/* A failed write back is told once, by the next sync. */
-	KASSERT_EQ(bdev_write(dev, 8, 1, buf), 0);
+	KASSERT_EQ(bdev_write(dev, 8 * SECTOR, buf, SECTOR), 0);
 	disk_error = -EIO;
 	KASSERT_EQ(sync_blockdev(dev), -EIO);
-	KASSERT_EQ(bdev_read(dev, 240, 1, buf), -EIO);
+	KASSERT_EQ(bdev_read(dev, 240 * SECTOR, buf, SECTOR), -EIO);
 	disk_error = 0;
 	KASSERT_EQ(sync_blockdev(dev), 0);
 
-	KASSERT_EQ(bdev_read(dev, DISK_SECTORS, 1, buf), -EIO);
-	KASSERT_EQ(bdev_write(dev, DISK_SECTORS - 1, 2, buf), -EIO);
+	KASSERT_EQ(bdev_read(dev, DISK_SECTORS * SECTOR, buf, SECTOR), -EIO);
+	KASSERT_EQ(bdev_write(dev, (DISK_SECTORS - 1) * SECTOR, buf, 2 * SECTOR), -EIO);
 	KASSERT_EQ(invalidate_bdev(dev), 0);
 	KTEST_END();
 }

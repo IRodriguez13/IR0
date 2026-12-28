@@ -52,8 +52,6 @@ bool minix_root_block_present(void)
 
 int minix_read_block(uint32_t block_num, void *buffer)
 {
-	uint32_t lba = block_num * 2;
-	uint8_t num_sectors = 2;
 	dev_t dev;
 	int ret;
 
@@ -62,7 +60,8 @@ int minix_read_block(uint32_t block_num, void *buffer)
 	if (dev == 0)
 		return -ENODEV;
 
-	ret = bdev_read(dev, lba, num_sectors, buffer);
+	ret = bdev_read(dev, (uint64_t)block_num * MINIX_BLOCK_SIZE, buffer,
+			MINIX_BLOCK_SIZE);
 	if (ret != 0)
 		return -EIO;
 
@@ -71,8 +70,6 @@ int minix_read_block(uint32_t block_num, void *buffer)
 
 int minix_write_block(uint32_t block_num, const void *buffer)
 {
-	uint32_t lba = block_num * 2;
-	uint8_t num_sectors = 2;
 	dev_t dev;
 	int ret;
 
@@ -81,7 +78,8 @@ int minix_write_block(uint32_t block_num, const void *buffer)
 	if (dev == 0)
 		return -ENODEV;
 
-	ret = bdev_write(dev, lba, num_sectors, buffer);
+	ret = bdev_write(dev, (uint64_t)block_num * MINIX_BLOCK_SIZE, buffer,
+			 MINIX_BLOCK_SIZE);
 	if (ret != 0)
 		return -EIO;
 

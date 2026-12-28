@@ -535,12 +535,12 @@ bool ir0_block_is_present(uint32_t dev)
 	return dev == 1;
 }
 
-int bdev_read(uint32_t dev, uint64_t lba, uint32_t count, void *buf)
+int bdev_read(uint32_t dev, uint64_t pos, void *buf, size_t len)
 {
 	(void)dev;
-	if (lba >= DISK_SECTORS || count > DISK_SECTORS - lba)
+	if (pos >= sizeof(disk) || len > sizeof(disk) - pos)
 		return -EIO;
-	memcpy(buf, disk[lba], count * SECTOR);
+	memcpy(buf, (const uint8_t *)disk + pos, len);
 	return 0;
 }
 

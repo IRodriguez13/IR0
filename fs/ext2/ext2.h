@@ -45,6 +45,9 @@
 #define EXT2_FAST_SYMLINK_MAX (EXT2_N_BLOCKS * 4U)
 
 #define EXT2_SECTOR_SIZE 512U
+/* Blocks of 1, 2 or 4 KiB. */
+#define EXT2_MAX_LOG_BLOCK 2U
+#define EXT2_MAX_BLOCK_SIZE (1024U << EXT2_MAX_LOG_BLOCK)
 
 struct ext2_super
 {

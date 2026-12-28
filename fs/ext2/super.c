@@ -26,82 +26,34 @@ uint32_t ext2_now(void)
 	return (uint32_t)clock_get_current_time();
 }
 
-/*
- * Whole sectors go straight to or from @buf; the bytes of one that is only
- * partly in the range go through @sector.
- */
-static int ext2_dev_rw(struct ext2_vol *v, uint64_t pos, uint8_t *buf,
-		       size_t len, int write)
+/* Bytes of the volume. Those of one block change at once for a reader. */
+static int ext2_in_volume(const struct ext2_vol *v, uint64_t pos, size_t len)
 {
-	uint8_t sector[EXT2_SECTOR_SIZE];
+	uint64_t size = (uint64_t)v->super.s_blocks_count * v->block_size;
 
-	if (pos + len > (uint64_t)v->super.s_blocks_count * v->block_size)
-		return -EIO;
-	while (len > 0)
-	{
-		uint64_t lba = pos / EXT2_SECTOR_SIZE;
-		size_t off = pos % EXT2_SECTOR_SIZE;
-		size_t chunk;
-		int ret;
-
-		if (off == 0 && len >= EXT2_SECTOR_SIZE)
-		{
-			uint32_t count = (uint32_t)(len / EXT2_SECTOR_SIZE);
-
-			chunk = (size_t)count * EXT2_SECTOR_SIZE;
-			ret = write ? bdev_write(v->dev, lba, count, buf) :
-				      bdev_read(v->dev, lba, count, buf);
-		}
-		else
-		{
-			chunk = EXT2_SECTOR_SIZE - off;
-			if (chunk > len)
-				chunk = len;
-			ret = bdev_read(v->dev, lba, 1, sector);
-			if (ret == 0 && write)
-			{
-				memcpy(sector + off, buf, chunk);
-				ret = bdev_write(v->dev, lba, 1, sector);
-			}
-			else if (ret == 0)
-			{
-				memcpy(buf, sector + off, chunk);
-			}
-		}
-		if (ret != 0)
-			return -EIO;
-		pos += chunk;
-		buf += chunk;
-		len -= chunk;
-	}
-	return 0;
+	return pos <= size && len <= size - pos;
 }
 
 int ext2_dev_read(struct ext2_vol *v, uint64_t pos, void *buf, size_t len)
 {
-	return ext2_dev_rw(v, pos, buf, len, 0);
+	if (!ext2_in_volume(v, pos, len))
+		return -EIO;
+	return len == 0 || bdev_read(v->dev, pos, buf, len) == 0 ? 0 : -EIO;
 }
 
 int ext2_dev_write(struct ext2_vol *v, uint64_t pos, const void *buf,
 		   size_t len)
 {
-	return ext2_dev_rw(v, pos, (uint8_t *)(uintptr_t)buf, len, 1);
+	if (!ext2_in_volume(v, pos, len))
+		return -EIO;
+	return len == 0 || bdev_write(v->dev, pos, buf, len) == 0 ? 0 : -EIO;
 }
 
 int ext2_zero_block(struct ext2_vol *v, uint32_t block)
 {
-	static const uint8_t zero[EXT2_SECTOR_SIZE];
-	uint64_t pos = ext2_block_pos(v, block);
-	uint32_t off;
+	static const uint8_t zero[EXT2_MAX_BLOCK_SIZE];
 
-	for (off = 0; off < v->block_size; off += sizeof(zero))
-	{
-		int ret = ext2_dev_write(v, pos + off, zero, sizeof(zero));
-
-		if (ret != 0)
-			return ret;
-	}
-	return 0;
+	return ext2_dev_write(v, ext2_block_pos(v, block), zero, v->block_size);
 }
 
 int ext2_write_super(struct ext2_vol *v, uint32_t group)
@@ -150,7 +102,7 @@ static int ext2_check_super(const struct ext2_super *s)
 {
 	if (s->s_magic != EXT2_SUPER_MAGIC)
 		return -EINVAL;
-	if (s->s_log_block_size > 2 || s->s_blocks_per_group == 0 ||
+	if (s->s_log_block_size > EXT2_MAX_LOG_BLOCK || s->s_blocks_per_group == 0 ||
 	    s->s_inodes_per_group == 0 ||
 	    s->s_blocks_per_group > (1024U << s->s_log_block_size) * 8 ||
 	    s->s_inodes_per_group > (1024U << s->s_log_block_size) * 8 ||
@@ -178,7 +130,7 @@ static int ext2_read_super(struct ext2_vol *v)
 	size_t size;
 	int ret;
 
-	if (bdev_read(v->dev, EXT2_SUPER_OFFSET / EXT2_SECTOR_SIZE, 2, raw) != 0)
+	if (bdev_read(v->dev, EXT2_SUPER_OFFSET, raw, sizeof(raw)) != 0)
 		return -EIO;
 	memcpy(&v->super, raw, sizeof(v->super));
 	ret = ext2_check_super(&v->super);
