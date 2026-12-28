@@ -55,6 +55,9 @@
 #include <ir0/sched.h>
 #include <ir0/process.h>
 #include <ir0/idle.h>
+#include <ir0/percpu.h>
+#include <ir0/tlb.h>
+#include <ir0/tlb_sync.h>
 #include <ir0/process_exit.h>
 #include <ir0/rootfs_base.h>
 #include <ir0/boot_params.h>
@@ -300,6 +303,19 @@ void boot_core_ready(void)
 	klog_notice("BOOT", "kernel core initialization complete");
 }
 
+/*
+ * Linux init_task: the boot code is the boot CPU's idle task, until its work
+ * ends in kernel_idle_loop(). Other CPUs take locks from now on; boot waits
+ * for one as any task does.
+ */
+void boot_sched_start(void)
+{
+	if (!fork_idle(cpu_id()))
+		panic("boot: no memory for the idle task");
+	sched_start_cpu();
+	mm_tlb_note_root(mm_current_root());
+}
+
 void boot_diagnostics(void)
 {
 #if CONFIG_KTM
@@ -317,12 +333,13 @@ void boot_diagnostics(void)
 #if defined(IR0_KERNEL_TESTS)
 	{
 		process_t *saved = process_get_current();
+		int saved_running = cpu_local()->sched_has_running_context;
 		process_t *holder;
 
 		/*
 		 * The suite runs on the boot stack with @holder as current. Its
 		 * tests drive the scheduler of this CPU by hand, so it and the
-		 * tasks they spawn stay here.
+		 * tasks they spawn stay here, and only a test switches tasks.
 		 */
 		holder = create_task(kernel_idle_loop, "ktest-ctx", KERNEL_MODE);
 		if (holder)
@@ -330,8 +347,10 @@ void boot_diagnostics(void)
 			holder->cpu_affinity = 1ULL << cpu_id();
 			wake_up_new_task(holder);
 			process_set_current(holder);
+			cpu_local()->sched_has_running_context = 0;
 			if (ktm_scenario_run("kernel.ktest") != KTM_OK)
 				klog_error("KTEST", "kernel.ktest scenario failed");
+			cpu_local()->sched_has_running_context = saved_running;
 			process_set_current(saved);
 		}
 		else
@@ -364,15 +383,6 @@ static long handoff_load_init(void *context, const char *path,
 	return kexecve(path, argv, envp_init);
 }
 
-static int handoff_spawn_idle(void *context)
-{
-	(void)context;
-	if (fork_idle(cpu_id()))
-		return 0;
-	klog_notice("BOOT", "idle task spawn failed; UP idle heuristic only");
-	return -1;
-}
-
 static void handoff_init_loaded(void *context, long init_pid)
 {
 	(void)context;
@@ -392,10 +402,10 @@ static void handoff_attach_console(void *context)
 	ir0_console_on_userspace_attach();
 }
 
-static void handoff_schedule(void *context)
+static void handoff_idle(void *context)
 {
 	(void)context;
-	schedule();
+	kernel_idle_loop();
 }
 
 void boot_enter_userspace(void)
@@ -407,9 +417,8 @@ void boot_enter_userspace(void)
 		.prepare_init_task = handoff_prepare_init_task,
 		.load_init = handoff_load_init,
 		.init_loaded = handoff_init_loaded,
-		.spawn_idle = handoff_spawn_idle,
 		.attach_console = handoff_attach_console,
-		.schedule = handoff_schedule,
+		.idle = handoff_idle,
 	};
 
 	klog_set_boot_phase(KLOG_BOOT_USERSPACE);
@@ -423,5 +432,5 @@ void boot_enter_userspace(void)
 		klog_error("BOOT", "FAILED to load /sbin/init");
 		panic("Failed to load /sbin/init");
 	}
-	panic("schedule returned after userspace init");
+	panic("the boot CPU left its idle loop");
 }

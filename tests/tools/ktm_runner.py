@@ -27,6 +27,7 @@ REQUIRED = (
     "TEST_END|mm.cow_fork|PASS",
     "TEST_END|process.exec|PASS",
     "TEST_END|process.fork_rollback|PASS",
+    "TEST_END|sched.boot_blocks|PASS",
 )
 
 

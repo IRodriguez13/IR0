@@ -110,8 +110,11 @@ void set_user_nice(process_t *p, int nice);
  * runqueue and runs only when nothing queued is runnable.
  */
 void init_idle(process_t *idle, unsigned int cpu);
-/* On an AP: its idle task is what runs on it already. */
-void sched_start_secondary(void);
+/*
+ * What runs on this CPU becomes its idle task: from here on it can wait in
+ * schedule() and come back. The boot CPU calls it before the others start.
+ */
+void sched_start_cpu(void);
 /* @p is a CPU's idle task, by its per-CPU slot, never by name. */
 int is_idle_task(const process_t *p);
 

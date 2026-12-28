@@ -101,6 +101,7 @@ void ktm_scenarios_register_builtins(void)
 	ktm_scenario_register_process_reclaim_exit();
 	ktm_scenario_register_process_exec();
 	ktm_scenario_register_process_fork_rollback();
+	ktm_scenario_register_sched_boot_blocks();
 	ktm_scenario_register_ktest_bridge();
 #if defined(CONFIG_KTM_BLOCK_FAKE) && CONFIG_KTM_BLOCK_FAKE
 	ktm_scenario_register_block_read_eio();

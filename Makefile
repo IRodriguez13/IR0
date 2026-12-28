@@ -597,6 +597,7 @@ KERNEL_OBJS += \
     tests/ktm/scenarios/process_reclaim_exit.o \
     tests/ktm/scenarios/process_exec.o \
     tests/ktm/scenarios/process_fork_rollback.o \
+    tests/ktm/scenarios/sched_boot_blocks.o \
     tests/ktm/scenarios/ktest_bridge.o \
     ktm/control.o \
     ktm/userdev.o \

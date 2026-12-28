@@ -44,7 +44,7 @@ void secondary_start_kernel(void)
 {
 	struct ir0_cpu_local *cpu = cpu_local();
 
-	sched_start_secondary();
+	sched_start_cpu();
 	mm_tlb_note_root(mm_current_root());
 	smp_store_cpu_info();
 	cpu_local_timer_init();

@@ -75,6 +75,9 @@ void kmain(uintptr_t firmware_handle)
 	boot_rootfs_init();
 	boot_core_ready();
 
+	/* From here on the boot code is a task: it can sleep and come back. */
+	boot_sched_start();
+
 	/* Boot CPU identified; secondary CPUs to their idle loops (CONFIG_SMP). */
 	smp_init();
 

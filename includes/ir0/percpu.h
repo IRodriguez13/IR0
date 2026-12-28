@@ -62,7 +62,7 @@ struct ir0_cpu_local
 	 */
 	atomic64_t next_event_ns;
 	void *irq_frame;	/* opaque ISA frame of the IRQ being handled */
-	/* Set by the first switch_to() on this CPU, which leaves the boot stack. */
+	/* Set by sched_start_cpu(): what runs here is a task (Linux init_task). */
 	int sched_has_running_context;
 	/*
 	 * Switch in flight on this CPU: prepare_task_switch() records the task

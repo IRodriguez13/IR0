@@ -18,6 +18,7 @@
 #include <ir0/nsproxy.h>
 #include <ir0/idle.h>
 #include <ir0/process_domains.h>
+#include <ir0/sched.h>
 #include <ir0/task_ops.h>
 #include <ir0/timekeeping.h>
 
@@ -35,7 +36,12 @@
 static process_t *__create_task(void (*entry)(void), const char *name,
 				process_mode_t mode, int idle)
 {
+	process_t *creator = process_get_current();
 	process_t *proc;
+
+	/* Boot starts tasks as nobody's children, free to run on any CPU. */
+	if (is_idle_task(creator))
+		creator = NULL;
 
 	klog_debug_fmt("KERN", "spawn: begin %s", name);
 
@@ -81,9 +87,8 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 	proc->tgid = proc->task.pid;
 	proc->sid = proc->task.pid;
 	proc->pgid = proc->task.pid;
-	proc->ppid = process_get_current() ? process_get_current()->tgid : 0;
-	proc->parent_tid = process_get_current() ?
-			   process_get_current()->task.pid : 0;
+	proc->ppid = creator ? creator->tgid : 0;
+	proc->parent_tid = creator ? creator->task.pid : 0;
 	proc->start_boottime = ktime_get_ns();
 	sched_fork(proc);
 	proc->sched_prio = IR0_SCHED_PRIO_DEFAULT;
@@ -138,26 +143,26 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 	}
 
 	/* Inherit permissions from current process or default to root */
-	if (process_get_current()) {
-		proc->uid = process_get_current()->uid;
-		proc->gid = process_get_current()->gid;
-		proc->euid = process_get_current()->euid;
-		proc->egid = process_get_current()->egid;
-		proc->suid = process_get_current()->suid;
-		proc->sgid = process_get_current()->sgid;
-		proc->no_new_privs = process_get_current()->no_new_privs;
-		proc->dumpable = process_get_current()->dumpable;
-		proc->cap_inheritable = process_get_current()->cap_inheritable;
-		proc->cap_permitted = process_get_current()->cap_permitted;
-		proc->cap_effective = process_get_current()->cap_effective;
-		proc->cap_bset = process_get_current()->cap_bset;
-		proc->cap_ambient = process_get_current()->cap_ambient;
-		proc->securebits = process_get_current()->securebits;
-		proc->timer_slack_ns = process_get_current()->timer_slack_ns;
-		proc->default_timer_slack_ns = process_get_current()->timer_slack_ns;
-		proc->cpu_affinity = process_get_current()->cpu_affinity;
-		proc->at_secure = process_get_current()->at_secure;
-		proc->umask = process_get_current()->umask;
+	if (creator) {
+		proc->uid = creator->uid;
+		proc->gid = creator->gid;
+		proc->euid = creator->euid;
+		proc->egid = creator->egid;
+		proc->suid = creator->suid;
+		proc->sgid = creator->sgid;
+		proc->no_new_privs = creator->no_new_privs;
+		proc->dumpable = creator->dumpable;
+		proc->cap_inheritable = creator->cap_inheritable;
+		proc->cap_permitted = creator->cap_permitted;
+		proc->cap_effective = creator->cap_effective;
+		proc->cap_bset = creator->cap_bset;
+		proc->cap_ambient = creator->cap_ambient;
+		proc->securebits = creator->securebits;
+		proc->timer_slack_ns = creator->timer_slack_ns;
+		proc->default_timer_slack_ns = creator->timer_slack_ns;
+		proc->cpu_affinity = creator->cpu_affinity;
+		proc->at_secure = creator->at_secure;
+		proc->umask = creator->umask;
 	} else {
 		proc->uid = ROOT_UID;
 		proc->gid = ROOT_GID;
@@ -201,8 +206,8 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 	/* Initialize file descriptor table */
 	process_init_fd_table(proc);
 	/* The creator's root and cwd, or "/" for the first tasks. */
-	if (process_fs_clone(proc, process_get_current(), 0) != 0 ||
-	    copy_namespaces(0, proc, process_get_current()) != 0)
+	if (process_fs_clone(proc, creator, 0) != 0 ||
+	    copy_namespaces(0, proc, creator) != 0)
 		goto fail_proc;
 
 	if (process_signals_init(proc) != 0)

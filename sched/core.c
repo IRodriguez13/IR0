@@ -163,7 +163,8 @@ static void activate_task(struct rq *rq, process_t *p)
 {
 	enqueue_task(rq, p);
 	policy_promote(rq, p);
-	if (rq_curr(rq) != p)
+	/* The boot code waits halted, as its CPU's idle task: see schedule(). */
+	if (rq_curr(rq) != p || p == rq->idle)
 		resched_rq(rq);
 }
 
@@ -225,7 +226,7 @@ void init_idle(process_t *idle, unsigned int cpu)
 	rq_unlock(rq, flags);
 }
 
-void sched_start_secondary(void)
+void sched_start_cpu(void)
 {
 	struct ir0_cpu_local *cpu = cpu_local();
 
@@ -617,6 +618,17 @@ void schedule(void)
 	if (next && (next != prev || !cpu_local()->sched_has_running_context))
 	{
 		context_switch(rq, next);
+		return;
+	}
+	/*
+	 * The boot code, its CPU's idle task, waits and nothing else runs here:
+	 * halt until an interrupt. The lock goes with IRQs still masked, so the
+	 * interrupt of a wake that follows ends the halt.
+	 */
+	if (next && next == rq->idle && next->state == PROCESS_BLOCKED)
+	{
+		rq_unlock_masked(rq);
+		cpu_idle();
 		return;
 	}
 	if (next)

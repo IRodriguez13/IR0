@@ -234,11 +234,10 @@ static void ktest_resched_peer_entry(void)
 }
 
 /*
- * Until this CPU's scheduler runs its first task, the code that runs (boot,
- * or this suite on the boot stack) is no task the scheduler can resume: a
- * switch away from it is the CPU's first switch and never comes back. So a
- * voluntary yield there does nothing, as clock_sleep() and completion waits
- * already do without a running context. A peer is queued on this CPU and a
+ * Until sched_start_cpu(), and in this suite, the code that runs on this CPU
+ * is no task the scheduler can resume: a switch away from it never comes
+ * back. So a voluntary yield there does nothing, as clock_sleep() and
+ * completion waits already do without a running context. A peer is queued on this CPU and a
  * reschedule is asked: cond_resched() must return to its caller.
  */
 void ktest_sched_cond_resched_before_start(void)

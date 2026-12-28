@@ -12,9 +12,8 @@ struct ir0_init_handoff_ops
 	int (*prepare_init_task)(void *context);
 	long (*load_init)(void *context, const char *path, char *const argv[]);
 	void (*init_loaded)(void *context, long init_pid);
-	int (*spawn_idle)(void *context);
 	void (*attach_console)(void *context);
-	void (*schedule)(void *context);
+	void (*idle)(void *context);
 };
 
 enum ir0_init_handoff_error

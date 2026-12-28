@@ -165,6 +165,12 @@ static inline void rq_lock_next(struct rq *rq, struct rq *next)
 	(void)ir0_spin_lock_irqsave(&next->lock);
 }
 
+/* Free @rq and leave IRQs masked: the caller halts, and that unmasks them. */
+static inline void rq_unlock_masked(struct rq *rq)
+{
+	ir0_spin_unlock_irqrestore(&rq->lock, irq_save());
+}
+
 /* Linux raw_spin_rq_unlock_irq(). */
 static inline void rq_unlock_irq(struct rq *rq)
 {

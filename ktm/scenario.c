@@ -114,6 +114,7 @@ void ktm_scenarios_run_boot(void)
 		"process.reclaim_exit",
 		"process.exec",
 		"process.fork_rollback",
+		"sched.boot_blocks",
 	};
 	unsigned i;
 
