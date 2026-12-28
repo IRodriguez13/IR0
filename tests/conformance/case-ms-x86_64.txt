@@ -769,3 +769,4 @@ x86_entry_clears_direction_flag 113
 fs_dev_rtc 10
 procfs_pid_stat_addresses 10
 netns_multicast 1500
+fs_posix_lock_deadlock 700

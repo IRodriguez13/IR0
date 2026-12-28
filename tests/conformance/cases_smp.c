@@ -23,6 +23,7 @@
 #include <sys/un.h>
 #include <netinet/in.h>
 #include <stddef.h>
+#include <string.h>
 #include <termios.h>
 
 #define WAIT_MS 20000L
@@ -47,6 +48,8 @@
 #define CORE_ROUNDS 6
 #define HOG_WORKERS 4
 #define HOG_BYTES (1UL << 30)
+#define LOCK_ROUNDS 10
+#define LOCK_BLOCKS_MS 20
 #define RECORD 5000
 #define RECORD_ROUNDS 15 /* each worker: 300 KB fit the test disk */
 
@@ -1225,6 +1228,59 @@ static int flock_sum_round(int worker, int round)
 int smp_flock_excludes(void)
 {
 	return storm_run(flock_sum_round);
+}
+
+static long posix_lock(long fd, int cmd, int type, long at)
+{
+	struct flock fl;
+
+	memset(&fl, 0, sizeof(fl));
+	fl.l_type = (short)type;
+	fl.l_start = at;
+	fl.l_len = 1;
+	return S3(SYS_fcntl, fd, cmd, &fl);
+}
+
+/* Holds byte 0 and waits for byte 1. */
+static int lock_waiter_child(long fd, long ready)
+{
+	if (posix_lock(fd, F_SETLKW, F_WRLCK, 0) != 0 || S3(SYS_write, ready, "x", 1) != 1)
+		return 20;
+	if (posix_lock(fd, F_SETLKW, F_WRLCK, 1) != 0)
+		return 21;
+	return posix_lock(fd, F_SETLK, F_UNLCK, 0) == 0 ? 0 : 22;
+}
+
+/*
+ * A task that waited for a lock no longer waits for its owner once the
+ * owner gave it up, though it has not run yet: the owner may wait for a
+ * lock of that task. Before that, the same wait is a deadlock.
+ */
+int fs_posix_lock_deadlock(void)
+{
+	long fd, pid;
+	int p[2];
+	int status;
+	char c;
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "deadlk", O_CREAT | O_RDWR, 0600));
+	EXPECT(S2(SYS_pipe2, p, 0), 0);
+	for (int i = 0; i < LOCK_ROUNDS; i++)
+	{
+		EXPECT(posix_lock(fd, F_SETLK, F_WRLCK, 1), 0);
+		OK(pid, rt_fork());
+		if (pid == 0)
+			rt_exit(lock_waiter_child(fd, p[1]));
+		EXPECT(S3(SYS_read, p[0], &c, 1), 1);
+		rt_sleep_ms(LOCK_BLOCKS_MS);
+		EXPECT_ERR(posix_lock(fd, F_SETLKW, F_WRLCK, 0), EDEADLK);
+		EXPECT(posix_lock(fd, F_SETLK, F_UNLCK, 1), 0);
+		EXPECT(posix_lock(fd, F_SETLKW, F_WRLCK, 0), 0);
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+		EXPECT(status, 0);
+		EXPECT(posix_lock(fd, F_SETLK, F_UNLCK, 0), 0);
+	}
+	return CONF_PASS;
 }
 
 /*

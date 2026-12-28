@@ -295,7 +295,11 @@ static void waiter_unlink(struct lock_waiter *w)
 	}
 }
 
-/* Wake every task waiting for a lock on @key: the locks there changed. */
+/*
+ * Wake every task waiting for a lock on @key: the locks there changed. It
+ * waits for nobody until it looks again (Linux __locks_wake_up_blocks()),
+ * or posix_locks_deadlock() would see a wait that is over.
+ */
 static void locks_wake(const struct lock_key *key)
 {
 	struct lock_waiter *w;
@@ -303,7 +307,10 @@ static void locks_wake(const struct lock_key *key)
 	for (w = lock_waiters; w; w = w->next)
 	{
 		if (lock_key_equal(&w->key, key))
+		{
+			w->blocker = NULL;
 			(void)wake_up_process(w->task);
+		}
 	}
 }
 
