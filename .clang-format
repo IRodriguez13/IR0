@@ -2,7 +2,7 @@ BasedOnStyle: LLVM
 IndentWidth: 4
 UseTab: ForIndentation
 TabWidth: 4
-BreakBeforeBraces: Linux
+BreakBeforeBraces: Allman
 ColumnLimit: 100
 AllowShortFunctionsOnASingleLine: None
 AllowShortIfStatementsOnASingleLine: false
