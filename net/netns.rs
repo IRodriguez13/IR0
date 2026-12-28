@@ -64,6 +64,7 @@ impl NetState {
 /// Linux inetdev_destroy(), addrconf_ifdown(): `dev` leaves its namespace,
 /// and with it go its addresses, routes, neighbours and timers.
 pub fn dev_down_for_good(dev: Dev<'_>) {
+    crate::mcast::dev_gone(dev);
     crate::addrconf::dev_gone(dev);
     crate::devinet::dev_gone(dev);
     crate::fib::dev_gone(dev);
@@ -97,5 +98,6 @@ pub fn exit(net: NetId) {
 /// The round of the receive thread in `net`.
 pub fn tick(net: &Net, now: u32) {
     crate::addrconf::tick(net, now);
+    crate::mcast::tick(net, now);
     crate::reassembly::tick(net, now);
 }

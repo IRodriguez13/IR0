@@ -326,7 +326,7 @@ static size_t ip_frame(uint8_t *f, ip4_addr_t dst)
 	f[14] = 0x45;
 	f[17] = 28;
 	f[22] = 7;	/* ttl */
-	f[23] = 2;	/* IGMP: a protocol in C */
+	f[23] = 89;	/* OSPF: a protocol that is not in Rust */
 	__builtin_memcpy(f + 26, &src, 4);
 	__builtin_memcpy(f + 30, &dst, 4);
 	sum = ip_checksum(f + 14, 20);
@@ -691,14 +691,14 @@ int rust_netcore_test(void)
 	NC_CHECK(delivered == 0);
 	net_rx_drain();
 	NC_CHECK(delivered == 1);
-	NC_CHECK(seen_proto == 2 && seen_len == 8 && seen_ttl == 7);
+	NC_CHECK(seen_proto == 89 && seen_len == 8 && seen_ttl == 7);
 	NC_CHECK(seen_src == gw);
-	/* A bad checksum, another host, multicast IP and a runt: dropped. */
+	/* A bad checksum, another host, a group nobody joined and a runt: dropped. */
 	f[24] ^= 1;
 	netif_rx(&dev, f, n);
 	n = ip_frame(f, ADDR(10, 0, 2, 99));
 	netif_rx(&dev, f, n);
-	n = ip_frame(f, cfg.local);
+	n = ip_frame(f, ADDR(224, 0, 0, 251));
 	f[0] = 0x01;
 	netif_rx(&dev, f, n);
 	netif_rx(&dev, f, 10);

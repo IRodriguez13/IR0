@@ -148,6 +148,11 @@ pub fn is_local(net: &Net, addr: u32) -> bool {
     addr == 0 || net.addrs4.lock().iter().any(|a| a.local == addr)
 }
 
+/// The index of the interface that holds `addr` (Linux ip_dev_find()).
+pub fn dev_of(net: &Net, addr: u32) -> Option<i32> {
+    net.addrs4.lock().iter().find(|a| a.local == addr).map(|a| a.ifindex)
+}
+
 /// The limited broadcast or the broadcast of an address `dev` holds.
 pub fn is_broadcast_on(dev: Dev<'_>, addr: u32) -> bool {
     addr == LIMITED_BROADCAST

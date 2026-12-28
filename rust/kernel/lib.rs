@@ -159,6 +159,11 @@ mod arp;
 
 #[cfg(ir0_net)]
 #[deny(unsafe_code)]
+#[path = "../../net/mcast.rs"]
+mod mcast;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
 #[path = "../../net/ipv4.rs"]
 mod ipv4;
 

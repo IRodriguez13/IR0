@@ -64,6 +64,11 @@
 #define OPER_LOWERLAYERDOWN 3
 #define OPER_UP 6
 #define ECHO_PORT 7077
+#define MCAST_PORT 7078
+#define MCAST_IGMP_LEN 40		/* header, router alert, one record */
+#define MCAST_JOINED 4			/* CHANGE_TO_EXCLUDE_MODE */
+#define MCAST_LEFT 3			/* CHANGE_TO_INCLUDE_MODE */
+#define ETH_P_IP_BE 0x0008
 #define POLL_STEP_MS 10
 
 struct net_ifreq
@@ -857,6 +862,219 @@ int netns_veth(void)
 	far = net_exit_code(far);
 	EXPECT(far, CHILD_OK);
 	EXPECT(near, CHILD_OK);
+	return CONF_PASS;
+}
+
+/* The byte of the next datagram of @fd, with its sender in @from. */
+static long mc_recv(long fd, void *from, unsigned int len)
+{
+	char c;
+
+	for (long t = 0; t < WAIT_MS; t += POLL_STEP_MS)
+	{
+		unsigned int n = len;
+		long ret = S6(SYS_recvfrom, fd, &c, 1, MSG_DONTWAIT, from, from ? &n : 0);
+
+		if (ret != -EAGAIN)
+			return ret == 1 ? c : -1;
+		rt_sleep_ms(POLL_STEP_MS);
+	}
+	return -EAGAIN;
+}
+
+static long mc_int(long fd, int level, int name, int v)
+{
+	return S5(SYS_setsockopt, fd, level, name, &v, sizeof(v));
+}
+
+/* An IGMPv3 report that the last change to @group is @kind, on the wire. */
+static int mc_reported(long sniff, const uint8_t group[4], int kind)
+{
+	uint8_t f[128];
+
+	for (long t = 0; t < WAIT_MS; t += POLL_STEP_MS)
+	{
+		long n = S6(SYS_recvfrom, sniff, f, sizeof(f), MSG_DONTWAIT, 0, 0);
+
+		if (n == -EAGAIN)
+		{
+			rt_sleep_ms(POLL_STEP_MS);
+			continue;
+		}
+		/* 224.0.0.22, TTL 1, IGMP: type 0x22, one record. */
+		if (n >= 14 + MCAST_IGMP_LEN && f[14 + 8] == 1 && f[14 + 9] == 2 &&
+		    rt_memeq(f + 14 + 16, "\340\0\0\026", 4) && f[14 + 24] == 0x22 &&
+		    f[14 + 32] == kind && rt_memeq(f + 14 + 36, group, 4))
+			return 1;
+	}
+	return 0;
+}
+
+static long mc_socket(const struct sockaddr_in *at)
+{
+	long s = S3(SYS_socket, AF_INET, SOCK_DGRAM, 0);
+
+	mc_int(s, SOL_SOCKET, SO_REUSEADDR, 1);
+	return S3(SYS_bind, s, at, sizeof(*at)) == 0 ? s : -1;
+}
+
+/* IPv4: @near and @tx on va, @rx and @other on vb, the other namespace. */
+static int mc_child4(long tx, long near, long rx, long other, long sniff, int vb)
+{
+	static const uint8_t group[4] = { 239, 1, 2, 3 };
+	struct ip_mreqn m = { { 0 }, { 0 }, vb };
+	struct sockaddr_in to = net_lo4(MCAST_PORT);
+	struct sockaddr_in uni = veth_addr(2, MCAST_PORT);
+	struct sockaddr_in me = veth_addr(1, 0);
+	struct sockaddr_in from;
+	unsigned int len = sizeof(from.sin_addr);
+
+	memcpy(&to.sin_addr, group, 4);
+	memcpy(&m.imr_multiaddr, group, 4);
+	if (S5(SYS_setsockopt, tx, IPPROTO_IP, IP_MULTICAST_IF, &me.sin_addr, 4) != 0 ||
+	    S5(SYS_getsockopt, tx, IPPROTO_IP, IP_MULTICAST_IF, &from.sin_addr, &len) != 0 ||
+	    from.sin_addr.s_addr != me.sin_addr.s_addr)
+		return 30;
+	if (mc_int(other, IPPROTO_IP, IP_MULTICAST_ALL, 0) != 0 ||
+	    mc_int(tx, IPPROTO_IP, IP_MULTICAST_TTL, 256) != -EINVAL)
+		return 31;
+	/* Nobody is in the group yet. */
+	S6(SYS_sendto, tx, "0", 1, 0, &to, sizeof(to));
+	S6(SYS_sendto, tx, "u", 1, 0, &uni, sizeof(uni));
+	if (mc_recv(rx, 0, 0) != 'u')
+		return 32;
+	if (S5(SYS_setsockopt, rx, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof(m)) != 0 ||
+	    S5(SYS_setsockopt, rx, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof(m)) != -EADDRINUSE)
+		return 33;
+	if (!mc_reported(sniff, group, MCAST_JOINED))
+		return 34;
+	/* By the address of the interface. */
+	m.imr_address = me.sin_addr;
+	m.imr_ifindex = 0;
+	if (S5(SYS_setsockopt, near, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, 8) != 0)
+		return 35;
+	S6(SYS_sendto, tx, "2", 1, 0, &to, sizeof(to));
+	mc_int(tx, IPPROTO_IP, IP_MULTICAST_LOOP, 0);
+	S6(SYS_sendto, tx, "3", 1, 0, &to, sizeof(to));
+	mc_int(tx, IPPROTO_IP, IP_MULTICAST_LOOP, 1);
+	mc_int(tx, IPPROTO_IP, IP_MULTICAST_TTL, 0);
+	S6(SYS_sendto, tx, "4", 1, 0, &to, sizeof(to));
+	mc_int(tx, IPPROTO_IP, IP_MULTICAST_TTL, 1);
+	S6(SYS_sendto, tx, "5", 1, 0, &to, sizeof(to));
+	if (mc_recv(rx, &from, sizeof(from)) != '2' || from.sin_addr.s_addr != me.sin_addr.s_addr)
+		return 36;
+	if (mc_recv(rx, 0, 0) != '3' || mc_recv(rx, 0, 0) != '5')
+		return 37;
+	if (mc_recv(near, 0, 0) != '2' || mc_recv(near, 0, 0) != '4' || mc_recv(near, 0, 0) != '5')
+		return 38;
+	m.imr_address.s_addr = 0;
+	m.imr_ifindex = vb;
+	if (S5(SYS_setsockopt, rx, IPPROTO_IP, IP_DROP_MEMBERSHIP, &m, sizeof(m)) != 0 ||
+	    S5(SYS_setsockopt, rx, IPPROTO_IP, IP_DROP_MEMBERSHIP, &m, sizeof(m)) != -EADDRNOTAVAIL)
+		return 39;
+	if (!mc_reported(sniff, group, MCAST_LEFT))
+		return 40;
+	S6(SYS_sendto, tx, "6", 1, 0, &to, sizeof(to));
+	S6(SYS_sendto, tx, "v", 1, 0, &uni, sizeof(uni));
+	if (mc_recv(rx, 0, 0) != 'v')
+		return 41;
+	/* It joined nothing and does not take the groups of others. */
+	if (S6(SYS_recvfrom, other, &from, 1, MSG_DONTWAIT, 0, 0) != -EAGAIN)
+		return 42;
+	return CHILD_OK;
+}
+
+/* IPv6: ff02::1234 from the link-local address of va to vb. */
+static int mc_child6(long tx, long rx, int va, int vb)
+{
+	struct sockaddr_in6 at = net_lo6(MCAST_PORT);
+	struct sockaddr_in6 from;
+	struct ipv6_mreq m;
+
+	memset(&at.sin6_addr, 0, 16);
+	if (S3(SYS_bind, rx, &at, sizeof(at)) != 0)
+		return 50;
+	at.sin6_addr.s6_addr[0] = 0xff;
+	at.sin6_addr.s6_addr[1] = 2;
+	at.sin6_addr.s6_addr[14] = 0x12;
+	at.sin6_addr.s6_addr[15] = 0x34;
+	m.ipv6mr_multiaddr = at.sin6_addr;
+	m.ipv6mr_interface = (unsigned int)vb;
+	if (S5(SYS_setsockopt, rx, IPPROTO_IPV6, IPV6_JOIN_GROUP, &m, sizeof(m)) != 0 ||
+	    S5(SYS_setsockopt, rx, IPPROTO_IPV6, IPV6_JOIN_GROUP, &m, sizeof(m)) != -EADDRINUSE)
+		return 51;
+	if (mc_int(tx, IPPROTO_IPV6, IPV6_MULTICAST_IF, 9999) != -ENODEV)
+		return 52;
+	at.sin6_scope_id = (unsigned int)va;
+	/* Until duplicate address detection ends va has no address. */
+	for (long t = 0; t < WAIT_MS; t += 10 * POLL_STEP_MS)
+	{
+		unsigned int n = sizeof(from);
+		char c;
+
+		S6(SYS_sendto, tx, "6", 1, 0, &at, sizeof(at));
+		rt_sleep_ms(10 * POLL_STEP_MS);
+		if (S6(SYS_recvfrom, rx, &c, 1, MSG_DONTWAIT, &from, &n) == 1 &&
+		    from.sin6_addr.s6_addr[0] == 0xfe)
+		{
+			if (from.sin6_scope_id != (unsigned int)vb)
+				return 53;
+			return S5(SYS_setsockopt, rx, IPPROTO_IPV6, IPV6_LEAVE_GROUP, &m,
+				  sizeof(m)) == 0 ? CHILD_OK : 54;
+		}
+	}
+	return 55;
+}
+
+static int mc_child(void)
+{
+	struct sockaddr_in any = net_lo4(MCAST_PORT);
+	struct sockaddr_in group = any;
+	long na, nb, rx, rx6, other, near, tx, tx6, sniff;
+	int va, vb, ret;
+
+	any.sin_addr.s_addr = 0;
+	memcpy(&group.sin_addr, "\357\1\2\3", 4);
+	if (S1(SYS_unshare, CONF_CLONE_NEWNET) != 0)
+		return 20;
+	na = S4(SYS_openat, AT_FDCWD, "/proc/self/ns/net", O_RDONLY, 0);
+	if (na < 0 || S1(SYS_unshare, CONF_CLONE_NEWNET) != 0 || veth_add("va", "vb", 0) != 0 ||
+	    link_do(RTM_SETLINK_, "va", 0, IFLA_NET_NS_FD_, (uint32_t)na) != 0)
+		return 21;
+	nb = S4(SYS_openat, AT_FDCWD, "/proc/self/ns/net", O_RDONLY, 0);
+	vb = (int)link_index("vb");
+	rx = mc_socket(&any);
+	other = mc_socket(&group);
+	rx6 = S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0);
+	if (nb < 0 || link_setup("vb", 2) != 0 || rx < 0 || other < 0 || rx6 < 0)
+		return 22;
+	/* The IPv4 socket has the port. */
+	mc_int(rx6, IPPROTO_IPV6, IPV6_V6ONLY, 1);
+	if (S2(SYS_setns, na, CONF_CLONE_NEWNET) != 0 || link_setup("va", 1) != 0)
+		return 23;
+	va = (int)link_index("va");
+	tx = S3(SYS_socket, AF_INET, SOCK_DGRAM, 0);
+	tx6 = S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0);
+	near = mc_socket(&group);
+	sniff = S3(SYS_socket, AF_PACKET, SOCK_RAW, ETH_P_IP_BE);
+	if (tx < 0 || tx6 < 0 || near < 0 || sniff < 0)
+		return 24;
+	ret = mc_child4(tx, near, rx, other, sniff, vb);
+	return ret == CHILD_OK ? mc_child6(tx6, rx6, va, vb) : ret;
+}
+
+/*
+ * Multicast over a veth pair, as avahi-daemon uses it: who joined a group
+ * hears it, on both ends, and the link is told by IGMP who listens.
+ */
+int netns_multicast(void)
+{
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(mc_child());
+	EXPECT(net_exit_code(pid), CHILD_OK);
 	return CONF_PASS;
 }
 

@@ -21,7 +21,7 @@ pub const HDR_LEN: usize = 40;
 const FRAG_HDR_LEN: usize = 8;
 /// The largest payload length the header says (no jumbograms).
 pub const MAX_PAYLOAD: usize = 65535;
-const NEXTHDR_HOP: u8 = 0;
+pub const NEXTHDR_HOP: u8 = 0;
 const NEXTHDR_TCP: u8 = 6;
 const NEXTHDR_UDP: u8 = 17;
 const NEXTHDR_ROUTING: u8 = 43;
@@ -236,16 +236,17 @@ pub fn l4_checksum(proto: u8, seg: &[u8], src: &Ip, dst: &Ip) -> u16 {
 
 /// Is `dst` for this host, coming in on `dev`? Linux takes any address of
 /// any interface (the weak host model), ::1 only by lo, and the groups it
-/// joined: all-nodes and the solicited-node ones of its addresses.
+/// joined: all-nodes, the solicited-node ones of its addresses and those
+/// of the sockets.
 fn for_us(dev: Dev<'_>, dst: &Ip) -> bool {
     if *dst == Ip::ANY {
         return false;
     }
+    if dst.is_multicast() {
+        return crate::mcast::is_member(dev, dst);
+    }
     if dev.is_loopback() {
         return is_local(dev.net(), *dst);
-    }
-    if dst.is_multicast() {
-        return crate::ndisc::is_member(dev.net(), dst);
     }
     *dst != Ip::LOOPBACK6 && is_local(dev.net(), *dst)
 }

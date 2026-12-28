@@ -59,9 +59,14 @@ pub fn source(dev: Dev<'_>, dst: u32) -> u32 {
     }
 }
 
-/// Is `dst` an address of this host, or a broadcast `dev` hears? Linux
-/// takes any local address on any interface (the weak host model).
+/// Is `dst` an address of this host, a broadcast `dev` hears or a group it
+/// is in? Linux takes any local address on any interface (the weak host
+/// model).
 fn for_us(dev: Dev<'_>, dst: u32) -> bool {
+    let to = Ip::v4(dst);
+    if to.is_multicast() {
+        return crate::mcast::is_member(dev, &to);
+    }
     if dev.is_loopback() {
         return is_local(dev.net(), dst) && dst != 0;
     }
@@ -144,6 +149,8 @@ pub fn rcv(dev: Dev<'_>, pkt: &[u8]) {
         crate::udp::rcv(dev, &pkt[..total], hdr_len, src, dst);
     } else if pkt[9] == crate::tcp::IPPROTO_TCP {
         crate::tcp::rcv(dev, &pkt[hdr_len..total], Ip::v4(src), Ip::v4(dst));
+    } else if pkt[9] == crate::mcast::IPPROTO_IGMP {
+        crate::mcast::igmp_rcv(dev, payload);
     } else if deliver_ip(dev, pkt[9], payload, src, dst, pkt[8]).is_err() && !raw {
         dev.count_rx_dropped();
         if !is_broadcast(dev.net(), dst) {

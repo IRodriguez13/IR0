@@ -136,13 +136,8 @@ fn receive(dev: Dev<'_>, frame: &[u8]) {
     let multicast = dest != BROADCAST && dest[0] & 1 != 0;
 
     if multicast {
+        // The cards pass every group: IPv4 and IPv6 look for theirs.
         dev.count_multicast();
-        // No IPv4 multicast group is joined yet; ARP may come multicast,
-        // and IPv6 checks its groups (Neighbor Discovery) itself.
-        if ethertype != ETHERTYPE_ARP && ethertype != ETHERTYPE_IPV6 {
-            dev.count_rx_dropped();
-            return;
-        }
     }
     let payload = &frame[ETH_HLEN..];
     match ethertype {

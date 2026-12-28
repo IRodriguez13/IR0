@@ -62,9 +62,15 @@ impl Ip {
         *self == Self::ANY || (self.is_v4mapped() && self.v4_addr() == 0)
     }
 
-    /// ff00::/8.
+    /// ff00::/8, or 224.0.0.0/4 of IPv4.
     pub fn is_multicast(&self) -> bool {
-        self.0[0] == 0xff
+        self.0[0] == 0xff || (self.is_v4mapped() && self.0[12] & 0xf0 == 0xe0)
+    }
+
+    /// Does it say nothing without its interface: fe80::/10 and ff02::/16
+    /// (Linux __ipv6_addr_needs_scope_id())?
+    fn needs_scope(&self) -> bool {
+        self.is_link_local() || (self.0[0] == 0xff && matches!(self.0[1] & 0xf, 1 | 2))
     }
 
     /// fe80::/10.
@@ -89,8 +95,20 @@ pub trait Family: Send + Sync + 'static {
     /// The address a call gave, in the family's sockaddr.
     fn parse(a: &Addr<'_>) -> Result<Endpoint>;
 
-    /// What getsockname(2) and recvfrom(2) report of `e`.
+    /// What getsockname(2) reports of `e`.
     fn name(e: Endpoint) -> Self::Name;
+
+    /// What recvfrom(2) reports of `e`, heard on interface `ifindex`.
+    fn name_on(e: Endpoint, ifindex: i32) -> Self::Name {
+        let _ = ifindex;
+        Self::name(e)
+    }
+
+    /// The interface the address of a call names (sin6_scope_id), 0: none.
+    fn scope(a: &Addr<'_>) -> i32 {
+        let _ = a;
+        0
+    }
 
     /// The peer a datagram call names. An AF_INET6 socket takes a
     /// sockaddr_in too, as ::ffff:a.b.c.d (Linux udpv6_sendmsg() and
@@ -132,6 +150,15 @@ impl Family for V6 {
 
     fn name(e: Endpoint) -> Inet6Addr {
         Inet6Addr { addr: e.ip.0, port: e.port, ..Inet6Addr::default() }
+    }
+
+    fn name_on(e: Endpoint, ifindex: i32) -> Inet6Addr {
+        let scope_id = if e.ip.needs_scope() { ifindex as u32 } else { 0 };
+        Inet6Addr { scope_id, ..Self::name(e) }
+    }
+
+    fn scope(a: &Addr<'_>) -> i32 {
+        a.inet6().ok().filter(|a| Ip(a.addr).needs_scope()).map_or(0, |a| a.scope_id as i32)
     }
 
     fn parse_peer(a: &Addr<'_>, v6only: bool, v6only_err: Errno) -> Result<Endpoint> {
@@ -241,6 +268,11 @@ pub fn bind_check(net: &Net, e: Endpoint, v6: bool, v6only: bool) -> Result<Endp
     if !local {
         return Err(EADDRNOTAVAIL);
     }
+    bind_port_check(e)
+}
+
+/// A privileged port only with CAP_NET_BIND_SERVICE.
+pub fn bind_port_check(e: Endpoint) -> Result<Endpoint> {
     if e.port != 0 && e.port < PROT_SOCK && !socket::capable_net_bind_service() {
         return Err(EACCES);
     }
@@ -483,8 +515,8 @@ impl TxCtl {
         Ok(())
     }
 
-    /// The interface `oif` (IPV6_PKTINFO as an option), unless a message
-    /// asked for one.
+    /// The interface `oif` (of the address, of IPV6_PKTINFO as an option,
+    /// of IP_MULTICAST_IF), unless something before it asked for one.
     pub fn or_oif(mut self, oif: i32) -> Self {
         if self.ifindex == 0 {
             self.ifindex = oif;
@@ -586,7 +618,7 @@ pub fn recv_dgram<N: SockName>(d: &Dgram, from: &N, msg: &mut socket::Msg<'_>) -
 
 /// Linux do_ip_setsockopt(): an int, or from 1 to 3 bytes the first one;
 /// 0 for none.
-fn opt_int_or_byte(val: &[u8]) -> i32 {
+pub fn opt_int_or_byte(val: &[u8]) -> i32 {
     opt_int(val).unwrap_or_else(|_| val.first().map_or(0, |b| i32::from(*b)))
 }
 

@@ -274,6 +274,7 @@
           "net/core.rs",
           "net/arp.rs",
           "net/ipv4.rs",
+          "net/mcast.rs",
           "net/icmp.rs",
           "net/ipv6.rs",
           "net/reassembly.rs",

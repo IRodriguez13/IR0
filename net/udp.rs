@@ -101,6 +101,17 @@ pub fn rcv6(dev: Dev<'_>, dgram: &[u8], src: Ip, dst: Ip, tclass: u8, hops: u8) 
     crate::udp_sock::deliver(dev.net(), from, dst, info, dport, &dgram[HDR_LEN..])
 }
 
+/// What a socket sent to a group that `dev` is in, for the sockets of this
+/// host (Linux ip_mc_output()): the frame itself does not come back.
+pub fn loop_back(dev: Dev<'_>, src: Ip, dst: Ip, sport: u16, dport: u16, data: &[u8], opt: TxOpt) {
+    let info = if dst.is_v4mapped() {
+        RxInfo::new(dev, src.v4_addr(), dst.v4_addr(), opt.tos, opt.ttl)
+    } else {
+        RxInfo::new6(dev, dst, opt.tos, opt.ttl)
+    };
+    crate::udp_sock::deliver(dev.net(), Endpoint { ip: src, port: sport }, dst, info, dport, data);
+}
+
 /// Linux udp_sendmsg(), udpv6_sendmsg() for a flow: header, checksum and
 /// the IP of `dst`'s family, from `src`.
 pub fn send(dev: Dev<'_>, src: Ip, dst: Ip, sport: u16, dport: u16, data: &[u8], opt: TxOpt) -> Result {

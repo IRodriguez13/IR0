@@ -46,6 +46,7 @@ pub fn rcv(dev: Dev<'_>, src: Ip, dst: Ip, tclass: u8, hops: u8, msg: &[u8]) {
         ECHO_REPLY => {
             crate::ping::deliver(dev.net(), src, dst, RxInfo::new6(dev, dst, tclass, hops), msg);
         }
+        crate::mcast::MLD_QUERY => crate::mcast::mld_query(dev, src, hops, msg),
         _ => crate::ndisc::rcv(dev, src, dst, hops, msg),
     }
 }
