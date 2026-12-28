@@ -48,13 +48,25 @@ struct fast_pool
 	unsigned int count;
 };
 
-/* A leaf that any context may take, interrupts included. */
+/*
+ * A leaf that any context may take, interrupts included: every use of the
+ * pool and of the key is under it.
+ */
 static ir0_spinlock_t random_lock = IR0_SPINLOCK_INIT(IR0_LOCK_RANDOM);
 static struct blake2s_state input_pool;
 static uint8_t crng_key[CHACHA_KEY_SIZE];
 static uint64_t crng_birth_ms;
 
 static struct fast_pool fast_pools[NR_CPUS];
+
+/* Linux mix_pool_bytes(). */
+static void mix_pool_bytes(const void *buf, size_t len)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&random_lock);
+
+	blake2s_update(&input_pool, buf, len);
+	ir0_spin_unlock_irqrestore(&random_lock, flags);
+}
 
 /*
  * Turn the pool into a new key. The pool continues from a hash of itself,
@@ -236,7 +248,7 @@ static void random_mix_jitter(void)
 	{
 		sample[i % (BLAKE2S_BLOCK_SIZE / sizeof(uint64_t))] ^=
 			timer_read();
-		blake2s_update(&input_pool, sample, sizeof(sample));
+		mix_pool_bytes(sample, sizeof(sample));
 	}
 }
 
@@ -244,9 +256,12 @@ void random_init(void)
 {
 	uint64_t words[POOL_BITS / 64];
 	rtc_time_t rtc;
+	unsigned long flags;
 	size_t i;
 
+	flags = ir0_spin_lock_irqsave(&random_lock);
 	blake2s_init(&input_pool, NULL, 0);
+	ir0_spin_unlock_irqrestore(&random_lock, flags);
 	for (i = 0; i < sizeof(words) / sizeof(words[0]); i++)
 	{
 		if (!cpu_random_seed(&words[i]))

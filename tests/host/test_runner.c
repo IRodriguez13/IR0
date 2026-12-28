@@ -111,6 +111,7 @@ extern void test_kernel_string_memcmp(void);
 extern void test_kernel_string_copy_pad(void);
 extern void test_chacha20_vectors(void);
 extern void test_blake2s_vectors(void);
+extern void test_random_pool_interrupts(void);
 extern void test_rbtree_random(void);
 extern void test_bcmgenet_register_contract(void);
 extern void test_dma_irq_contract(void);
@@ -212,6 +213,7 @@ static void (*test_functions[])(void) = {
 	test_kernel_string_copy_pad,
 	test_chacha20_vectors,
 	test_blake2s_vectors,
+	test_random_pool_interrupts,
 	test_rbtree_random,
 	test_bcmgenet_register_contract,
 	test_dma_irq_contract,

@@ -68,6 +68,7 @@ TEST_SRCS += test_fault_signal.c
 # ir0_* names so width/precision and alignment fast paths are unit-tested.
 TEST_SRCS += test_kernel_string.c
 TEST_SRCS += test_crypto.c
+TEST_SRCS += test_random.c
 TEST_SRCS += test_rbtree.c
 KERNEL_HOST_OBJS = host_pseudo_fs_registry.o host_libfs.o host_heartfs.o host_sysfs.o \
 	host_kernfs.o host_ksysfs.o host_base_core.o host_base_cpu.o \
@@ -101,7 +102,7 @@ KERNEL_HOST_OBJS += host_vbe.o host_fbmem.o host_x86_ioremap.o
 KERNEL_HOST_OBJS += host_fault.o
 KERNEL_HOST_OBJS += host_swap_header.o host_swap.o host_swap_reclaim.o host_dma.o host_irq_dispatch.o
 KERNEL_HOST_OBJS += host_net_dev.o host_net_sysfs.o
-KERNEL_HOST_OBJS += host_blake2s.o host_chacha20.o host_rbtree.o
+KERNEL_HOST_OBJS += host_blake2s.o host_chacha20.o host_random_seam.o host_rbtree.o
 KERNEL_HOST_OBJS += host_ktm_console_mock.o \
 	host_ktm_video_mock.o host_ktm_audio_mock.o \
 	host_ktm_mm_port_mock.o host_ktm_platform_mock.o
@@ -189,6 +190,10 @@ host_blake2s.o: $(KERNEL_ROOT)/lib/crypto/blake2s.c
 	$(KERNEL_CC)
 
 host_chacha20.o: $(KERNEL_ROOT)/lib/crypto/chacha20.c
+	$(KERNEL_CC)
+
+host_random_seam.o: host_random_seam.c $(KERNEL_ROOT)/drivers/char/random.c \
+		$(KERNEL_ROOT)/lib/crypto/blake2s.c
 	$(KERNEL_CC)
 
 host_rbtree.o: $(KERNEL_ROOT)/lib/rbtree.c $(KERNEL_ROOT)/includes/ir0/rbtree.h
