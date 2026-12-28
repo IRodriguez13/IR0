@@ -245,6 +245,11 @@ struct vfs_mount *vfs_find_mount(const char *path)
 	return NULL;
 }
 
+void mntput(struct vfs_mount *m)
+{
+	(void)m;
+}
+
 /* No inet stack on the host: nothing to address when a device comes up. */
 void inetdev_up(struct net_device *dev)
 {

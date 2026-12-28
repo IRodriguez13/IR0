@@ -1590,6 +1590,7 @@ int proc_pid_fdinfo_read(char *buf, size_t count, pid_t pid, int fd)
 			  (long long)pos,
 			  (unsigned int)(f->flags | (cloexec ? O_CLOEXEC : 0)),
 			  m ? m->mnt_id : 0, (unsigned long long)st.st_ino);
+	mntput(m);
 	if (f->op->show_fdinfo && off + 1 < count)
 	{
 		int n = f->op->show_fdinfo(f, buf + off, count - off);

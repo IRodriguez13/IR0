@@ -780,3 +780,4 @@ mm_cache_uses_free_ram 4000
 fs_stat_link_needs_search 100
 fs_rmdir_what_is_no_name 100
 fs_rename_replaces 100
+smp_mount_storm 700

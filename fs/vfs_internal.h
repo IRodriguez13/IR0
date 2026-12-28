@@ -48,6 +48,12 @@ extern struct mnt_namespace *mnt_ns_list;
 /* The mount of @ns whose path is the longest prefix of @path, @skip aside. */
 struct vfs_mount *vfs_ns_find_mount(struct mnt_namespace *ns, const char *path,
 				    const struct vfs_mount *skip);
+/*
+ * Around a change of the list, a path or a parent in the table of @ns, which
+ * a lookup may be reading. Nothing in between sleeps.
+ */
+unsigned long mount_write_lock(void);
+void mount_write_unlock(struct mnt_namespace *ns, unsigned long flags);
 /* Linux where_to_mount(): set @m->mnt_parent from @ns after @m is linked. */
 void vfs_ns_reparent(struct mnt_namespace *ns, struct vfs_mount *m);
 /* @m shows a mount namespace (Linux is_mnt_ns_file()). */
@@ -204,9 +210,10 @@ void fs_struct_remap_mounts(struct fs_struct *fs, struct vfs_mount *from,
 /* Mount table lookups (vfs_mount.c). */
 struct vfs_mount *mntget(struct vfs_mount *m);
 void mntput(struct vfs_mount *m);
+/*
+ * The mount that holds @path, or the one mounted exactly there: with a
+ * reference (mntput()), or NULL.
+ */
 struct vfs_mount *vfs_find_mount(const char *path);
-/* The mount whose path is exactly @path (@len bytes), or NULL. */
-struct vfs_mount *vfs_mount_at(const char *path, size_t len);
-/* The super_block of the mount that holds @path, or NULL. */
-struct super_block *vfs_sb_for_path(const char *path);
+struct vfs_mount *lookup_mnt(const char *path);
 int vfs_mount_is_readonly(const char *path);

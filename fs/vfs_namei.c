@@ -238,6 +238,7 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
     char *todo;
     char *target;
     struct vfs_mount *m;
+    struct dentry *child;
     const char *p;
     int ret = 0;
 
@@ -266,13 +267,10 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
         nd->w->root[0] = '\0';
 
     vfs_fs_op_acquire();
-    m = vfs_mount_at("/", 1);
-    if (!m || !m->mnt_root)
-    {
-        ret = -ENODEV;
-        goto out;
-    }
-    ret = nd_push(nd, dget(m->mnt_root));
+    m = lookup_mnt("/");
+    child = m ? dget(m->mnt_root) : NULL;
+    mntput(m);
+    ret = child ? nd_push(nd, child) : -ENODEV;
     if (ret != 0)
         goto out;
 
@@ -284,7 +282,6 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
         size_t len;
         int is_last;
         int slash;
-        struct dentry *child;
         struct inode *inode;
 
         while (*p == '/')
@@ -342,17 +339,18 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
         ret = nd_append(nd, name, len);
         if (ret != 0)
             goto out;
-        m = vfs_mount_at(nd->path, strlen(nd->path));
+        m = lookup_mnt(nd->path);
         if (m)
         {
             /* A mount point: the walk goes on in the mounted filesystem. */
-            if (!m->mnt_root)
+            m->mnt_expiry_mark = 0;
+            child = dget(m->mnt_root);
+            mntput(m);
+            if (!child)
             {
                 ret = -ENODEV;
                 goto out;
             }
-            m->mnt_expiry_mark = 0;
-            child = dget(m->mnt_root);
         }
         else
         {
@@ -452,7 +450,7 @@ int kern_path(const char *path, struct path *out)
     {
         out->dentry = nd.dentry;
         nd.dentry = NULL;
-        out->mnt = mntget(vfs_find_mount(nd.path));
+        out->mnt = vfs_find_mount(nd.path);
     }
     vfs_fs_op_release();
     vfs_path_release(&nd);
@@ -632,11 +630,13 @@ int vfs_name_get(const char *path, unsigned int flags, struct vfs_name *n)
     if (ret != 0)
         return ret;
     n->path = n->nd.w->todo;
-    m = vfs_mount_at(n->path, strlen(n->path));
-    if (m && m->mnt_root)
+    m = lookup_mnt(n->path);
+    if (m)
+        n->dentry = dget(m->mnt_root);
+    mntput(m);
+    if (n->dentry)
     {
         n->mounted = 1;
-        n->dentry = dget(m->mnt_root);
         return 0;
     }
     return lookup_child(n->nd.dentry, n->nd.last, strlen(n->nd.last), 0,
@@ -1099,9 +1099,17 @@ static int name_move(struct vfs_name *old, struct vfs_name *new)
  */
 static int rename_names(struct vfs_name *old, struct vfs_name *new)
 {
+    struct vfs_mount *from;
+    struct vfs_mount *to;
+    bool same;
     int ret;
 
-    if (vfs_find_mount(old->nd.path) != vfs_find_mount(new->nd.path))
+    from = vfs_find_mount(old->nd.path);
+    to = vfs_find_mount(new->nd.path);
+    same = from == to;
+    mntput(from);
+    mntput(to);
+    if (!same)
         return -EXDEV;
     if (old->nd.last_type != LAST_NORM || new->nd.last_type != LAST_NORM)
         return -EBUSY;

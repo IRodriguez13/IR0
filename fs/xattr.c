@@ -91,14 +91,9 @@ static int xattr_may_read(const char *path, const char *name)
 ssize_t vfs_getxattr_kernel(const char *path, const char *name, void *value,
 			    size_t size)
 {
-	struct super_block *sb = vfs_sb_for_path(path);
 	struct inode *inode;
-	ssize_t ret;
+	ssize_t ret = vfs_lookup_inode(path, &inode);
 
-	/* Every permission check asks for an ACL: say no before the walk. */
-	if (!sb || !sb->i_op->getxattr)
-		return -EOPNOTSUPP;
-	ret = vfs_lookup_inode(path, &inode);
 	if (ret != 0)
 		return ret;
 	ret = inode_getxattr(inode, name, value, size);

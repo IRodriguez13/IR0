@@ -2651,3 +2651,108 @@ int smp_fs_scale(void)
 	EXPECT(S2(SYS_munmap, page, PG), 0);
 	return CONF_PASS;
 }
+
+#define STORM_MS 600
+#define STORM_DETACH 2 /* MNT_DETACH */
+
+/* One look at the mounts from the side: the errors a mount or umount explains. */
+static int mount_storm_look(int turn, long fd)
+{
+	char info[] = "/proc/self/fdinfo/0";
+	char buf[128];
+	struct stat st;
+	long ret;
+
+	info[18] = (char)('0' + fd);
+	switch (turn % 4)
+	{
+	case 0:
+		ret = S4(SYS_newfstatat, AT_FDCWD, "storm/f", &st, 0);
+		return ret == 0 || ret == -ENOENT;
+	case 1:
+		ret = S4(SYS_openat, AT_FDCWD, "storm/f", O_RDONLY, 0);
+		/* Empty until the mounter writes its byte. */
+		if (ret >= 0 && (unsigned long)S3(SYS_read, ret, buf, sizeof(buf)) > 1)
+			return 0;
+		return ret >= 0 ? S1(SYS_close, ret) == 0 : ret == -ENOENT;
+	case 2:
+		/* The directory under the mount, or the mount. */
+		return S4(SYS_newfstatat, AT_FDCWD, "storm", &st, 0) == 0 &&
+		       S_ISDIR(st.st_mode);
+	default:
+		ret = S4(SYS_openat, AT_FDCWD, info, O_RDONLY, 0);
+		if (ret < 0)
+			return 0;
+		st.st_size = S3(SYS_read, ret, buf, sizeof(buf));
+		(void)S1(SYS_close, ret);
+		return st.st_size > 0;
+	}
+}
+
+/*
+ * A filesystem mounted and unmounted all the time while other CPUs walk into
+ * it, read a file of it and ask which mount a file is on: they see it or the
+ * directory below, and umount is done or EBUSY.
+ */
+int smp_mount_storm(void)
+{
+	volatile int *stop;
+	long pids[3];
+	long mounts = 0;
+	long page;
+	long end;
+	long fd;
+	int cpu[2];
+	int i;
+
+	if (!two_cpus(&cpu[0], &cpu[1]))
+		return CONF_TCONF;
+	(void)S3(SYS_mkdirat, AT_FDCWD, "/proc", 0555);
+	(void)S5(SYS_mount, "proc", "/proc", "proc", 0, 0);
+	OK(page, S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+	stop = (volatile int *)page;
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "storm", 0755), 0);
+	if (S5(SYS_mount, "none", "storm", "tmpfs", 0, 0) != 0)
+		return CONF_TCONF;
+	EXPECT(S2(SYS_umount2, "storm", 0), 0);
+	OK(fd, conf_creat("side", "x"));
+	for (i = 0; i < 3; i++)
+	{
+		OK(pids[i], rt_fork());
+		if (pids[i] == 0)
+		{
+			int turn = i;
+
+			while (!*stop)
+			{
+				if (!mount_storm_look(turn++, fd))
+					rt_exit(10 + (turn - 1) % 4);
+			}
+			rt_exit(0);
+		}
+	}
+	end = rt_now_ms() + STORM_MS;
+	while (rt_now_ms() < end)
+	{
+		long ret;
+
+		EXPECT(S5(SYS_mount, "none", "storm", "tmpfs", 0, 0), 0);
+		EXPECT(S1(SYS_close, conf_creat("storm/f", "x")), 0);
+		while ((ret = S2(SYS_umount2, "storm", mounts % 3 == 0 ? STORM_DETACH : 0)) == -EBUSY)
+			CHECK(rt_now_ms() < end + WAIT_MS);
+		EXPECT(ret, 0);
+		mounts++;
+	}
+	*stop = 1;
+	rt_diag("mounts=", mounts);
+	for (i = 0; i < 3; i++)
+	{
+		int status = 0;
+
+		EXPECT(conf_child_status(pids[i], &status, WAIT_MS), pids[i]);
+		EXPECT(status, 0);
+	}
+	CHECK(mounts > 10);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}

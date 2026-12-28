@@ -44,6 +44,13 @@
 /* ------------------------------------------------------------------ */
 static struct file_system_type *fs_types  = NULL;
 
+/*
+ * Who looks a mount up takes this, counts what it found and lets go: no other
+ * lock is taken with it. Who changes a table (the list, a path, mnt_parent)
+ * takes it for the change, and is the only one: the fs-op lock.
+ */
+static ir0_spinlock_t mount_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_LEAF);
+
 struct mnt_namespace init_mnt_ns = {
     .count = { ATOMIC_INIT(1) },
     .ns = { .inum = PROC_MNT_INIT_INO, .ops = &mntns_operations },
@@ -264,12 +271,76 @@ static int vfs_mnt_under(const struct vfs_mount *m, const struct vfs_mount *top)
     return 0;
 }
 
-/**
- * Find the mount whose path is the longest prefix of @path.
- */
-struct vfs_mount *vfs_find_mount(const char *path)
+/* The mount of the caller's table that holds @path, not counted. */
+static struct vfs_mount *find_mount(const char *path)
 {
     return vfs_ns_find_mount(current_mnt_ns(), path, NULL);
+}
+
+/* The one a path walk meets at exactly @path, not counted, or NULL. */
+static struct vfs_mount *mount_at(const char *path)
+{
+    struct mnt_namespace *ns = current_mnt_ns();
+    struct vfs_mount *m = vfs_ns_mount_at(ns, path, strlen(path), NULL);
+
+    /* A covered mount is still in the table, not on the path. */
+    return vfs_mnt_visible(ns, m) ? m : NULL;
+}
+
+/* The bit of @path in mnt_namespace.filter. */
+static unsigned int mount_filter_bit(const char *path)
+{
+    uint32_t hash = 2166136261u; /* FNV-1a */
+
+    for (; *path; path++)
+        hash = (hash ^ (uint8_t)*path) * 16777619u;
+    return (hash ^ (hash >> 16)) % MNT_FILTER_BITS;
+}
+
+unsigned long mount_write_lock(void)
+{
+    return ir0_spin_lock_irqsave(&mount_lock);
+}
+
+void mount_write_unlock(struct mnt_namespace *ns, unsigned long flags)
+{
+    uint64_t bits[MNT_FILTER_WORDS] = { 0 };
+    const struct vfs_mount *m;
+    unsigned int i;
+
+    for (m = ns->mounts; m; m = m->next)
+    {
+        i = mount_filter_bit(m->path);
+        bits[i / 64] |= 1ULL << (i % 64);
+    }
+    for (i = 0; i < MNT_FILTER_WORDS; i++)
+        atomic64_set(&ns->filter[i], (int64_t)bits[i]);
+    ir0_spin_unlock_irqrestore(&mount_lock, flags);
+}
+
+struct vfs_mount *lookup_mnt(const char *path)
+{
+    struct mnt_namespace *ns = current_mnt_ns();
+    unsigned int bit = mount_filter_bit(path);
+    struct vfs_mount *m;
+    unsigned long flags;
+
+    /* Most names of a walk are no mount point: no lock for them. */
+    if (!((uint64_t)atomic64_read(&ns->filter[bit / 64]) >> (bit % 64) & 1))
+        return NULL;
+    flags = ir0_spin_lock_irqsave(&mount_lock);
+    m = mntget(mount_at(path));
+    ir0_spin_unlock_irqrestore(&mount_lock, flags);
+    return m;
+}
+
+struct vfs_mount *vfs_find_mount(const char *path)
+{
+    unsigned long flags = ir0_spin_lock_irqsave(&mount_lock);
+    struct vfs_mount *m = mntget(find_mount(path));
+
+    ir0_spin_unlock_irqrestore(&mount_lock, flags);
+    return m;
 }
 
 void vfs_reap_later(void)
@@ -296,23 +367,6 @@ void mntput(struct vfs_mount *m)
     vfs_fs_op_release();
 }
 
-struct vfs_mount *vfs_mount_at(const char *path, size_t len)
-{
-    struct vfs_mount *m;
-
-    for (m = *mount_head(); m; m = m->next)
-    {
-        if (strlen(m->path) == len && memcmp(m->path, path, len) == 0)
-        {
-            /* A covered mount is still in the table, not on the path. */
-            if (!vfs_mnt_visible(current_mnt_ns(), m))
-                return NULL;
-            return m;
-        }
-    }
-    return NULL;
-}
-
 /*
  * The directory a new mount @m shows: a root dentry for the inode of its
  * backend root, or NULL when the filesystem has no lookup (the walk then
@@ -328,20 +382,15 @@ static struct dentry *vfs_mount_root_dentry(struct vfs_mount *m)
     return root;
 }
 
-struct super_block *vfs_sb_for_path(const char *path)
-{
-    struct vfs_mount *m = path ? vfs_find_mount(path) : NULL;
-
-    return m ? m->sb : NULL;
-}
-
 int vfs_path_mount_id(const char *path, int *at_root)
 {
     vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct vfs_mount *m = vfs_find_mount(path);
+    int id = m ? m->mnt_id : 0;
 
     *at_root = m && strcmp(m->path, path) == 0;
-    return m ? m->mnt_id : 0;
+    mntput(m);
+    return id;
 }
 
 int vfs_mnt_is_readonly(const struct vfs_mount *m)
@@ -353,8 +402,10 @@ int vfs_mount_is_readonly(const char *path)
 {
     vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct vfs_mount *m = vfs_find_mount(path);
+    int ret = m && vfs_mnt_is_readonly(m);
 
-    return m && vfs_mnt_is_readonly(m);
+    mntput(m);
+    return ret;
 }
 
 /*
@@ -366,18 +417,15 @@ int vfs_path_allows_setid(const char *path)
 {
     vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct vfs_mount *m;
+    int ret;
 
     if (!path)
         return 0;
 
     m = vfs_find_mount(path);
-    if (!m || !m->fs || !m->fs->s_op)
-        return 0;
-
-    if (m->flags & IR0_MS_NOSUID)
-        return 0;
-
-    return 1;
+    ret = m && m->fs && m->fs->s_op && !(m->flags & IR0_MS_NOSUID);
+    mntput(m);
+    return ret;
 }
 
 /*
@@ -546,11 +594,44 @@ static int vfs_view_mount_locked(struct file_system_type *ft, const char *path)
 static void vfs_unhash_mount(const struct vfs_mount *m)
 {
     struct vfs_mount **link = mount_head();
+    unsigned long flags = mount_write_lock();
 
     while (*link && *link != m)
         link = &(*link)->next;
     if (*link)
         *link = m->next;
+    mount_write_unlock(current_mnt_ns(), flags);
+}
+
+/* The same if nobody holds @m, which a walk may have found meanwhile. */
+static int vfs_unhash_idle(struct vfs_mount *m)
+{
+    struct mnt_namespace *ns = current_mnt_ns();
+    struct vfs_mount **link;
+    unsigned long flags = mount_write_lock();
+    int idle = refcount_read(&m->mnt_count) == 0;
+
+    for (link = &ns->mounts; idle && *link; link = &(*link)->next)
+    {
+        if (*link != m)
+            continue;
+        *link = m->next;
+        break;
+    }
+    mount_write_unlock(ns, flags);
+    return idle;
+}
+
+/* @m, whose path is set, joins the caller's table. */
+static void vfs_hash_mount(struct vfs_mount *m)
+{
+    struct mnt_namespace *ns = current_mnt_ns();
+    unsigned long flags = mount_write_lock();
+
+    m->next = ns->mounts;
+    ns->mounts = m;
+    m->mnt_parent = vfs_parent_for_new(ns, m->path, m);
+    mount_write_unlock(ns, flags);
 }
 
 /* The same, and it goes. */
@@ -791,7 +872,6 @@ static int vfs_mount_locked(const char *dev, const char *path,
     }
     m->fs = ft;
     m->flags = vfs_default_mount_flags(ft);
-    m->next = *mount_head();
 
     strcpy(m->root_path, "/");
     ret = ft->fill_super(m->sb, &fc);
@@ -807,8 +887,7 @@ static int vfs_mount_locked(const char *dev, const char *path,
         return ret;
     }
 
-    m->mnt_parent = vfs_parent_for_new(current_mnt_ns(), m->path, m);
-    *mount_head() = m;
+    vfs_hash_mount(m);
     return 0;
 }
 
@@ -875,6 +954,7 @@ static int vfs_bind_copy_below(const char *source_path, struct vfs_mount *b,
 {
     size_t n = vfs_bind_submounts(source_path, b, tree + 1, cap - 1);
     size_t srclen = strcmp(source_path, "/") == 0 ? 0 : strlen(source_path);
+    unsigned long flags;
     size_t i;
 
     int ret = 0;
@@ -907,6 +987,7 @@ static int vfs_bind_copy_below(const char *source_path, struct vfs_mount *b,
             vfs_mount_drop(tree[i--]);
         return ret;
     }
+    flags = mount_write_lock();
     for (i = 0; i < n; i++)
     {
         tree[1 + i]->next = *mount_head();
@@ -916,6 +997,7 @@ static int vfs_bind_copy_below(const char *source_path, struct vfs_mount *b,
         tree[1 + i]->mnt_parent = vfs_parent_for_new(current_mnt_ns(),
                                                      tree[1 + i]->path,
                                                      tree[1 + i]);
+    mount_write_unlock(current_mnt_ns(), flags);
     return (int)n;
 }
 
@@ -933,7 +1015,7 @@ int vfs_bind_mount(const char *source, const char *target, unsigned long flags)
         return -ENOMEM;
     if (!source)
         return -EINVAL;
-    src = vfs_find_mount(source);
+    src = find_mount(source);
     normalize_mount_path(source, src_path, VFS_PATH_MAX);
     if ((flags & IR0_MS_REC) && src)
         cap += vfs_bind_submounts(src_path, NULL, NULL, 0);
@@ -1015,9 +1097,7 @@ static void vfs_bind_link(struct vfs_mount *b, struct file_system_type *fs,
         sb->s_count++;
     b->mnt_root = root;
     b->flags = flags | IR0_MS_BIND;
-    b->next = *mount_head();
-    *mount_head() = b;
-    b->mnt_parent = vfs_parent_for_new(current_mnt_ns(), b->path, b);
+    vfs_hash_mount(b);
 }
 
 static int vfs_bind_mount_locked(const char *source, const char *target)
@@ -1035,7 +1115,7 @@ static int vfs_bind_mount_locked(const char *source, const char *target)
     if (ret != 0)
         return ret;
 
-    src = vfs_find_mount(source);
+    src = find_mount(source);
     /* Linux do_loopback(): an unbindable mount is not bound. */
     if (!src || !src->fs || !src->fs->s_op || src->mnt_unbindable)
         ret = -EINVAL;
@@ -1142,7 +1222,7 @@ int vfs_remount(const char *path, unsigned long flags)
         return ret;
 
     normalize_mount_path(path, mount_path, VFS_PATH_MAX);
-    m = vfs_find_mount(mount_path);
+    m = find_mount(mount_path);
     if (!m)
         return -EINVAL;
 
@@ -1170,7 +1250,7 @@ int vfs_is_mountpoint(const char *path)
     int ret;
 
     vfs_fs_op_acquire();
-    ret = vfs_mount_at(path, strlen(path)) != NULL;
+    ret = mount_at(path) != NULL;
     vfs_fs_op_release();
     return ret;
 }
@@ -1224,7 +1304,7 @@ static void vfs_detach_mount(struct vfs_mount *victim, char *path, char *scratch
 {
     strcpy(path, victim->path);
     vfs_mount_unlink(victim);
-    propagate_umount(vfs_find_mount(path), path, scratch);
+    propagate_umount(find_mount(path), path, scratch);
 }
 
 /*
@@ -1260,7 +1340,7 @@ static int vfs_umount_locked(const char *path, int flags)
         return ret;
 
     normalize_mount_path(path, mount_path, VFS_PATH_MAX);
-    victim = vfs_mount_at(mount_path, strlen(mount_path));
+    victim = mount_at(mount_path);
     if (!victim)
         return -EINVAL; /* no mount point */
     if (strcmp(mount_path, "/") == 0)
@@ -1299,15 +1379,11 @@ static int vfs_umount_locked(const char *path, int flags)
         victim->mnt_expiry_mark = 1;
         return -EAGAIN;
     }
-    vfs_unhash_mount(victim);
+    if (!vfs_unhash_idle(victim))
+        return -EBUSY;
     vfs_mount_free(victim);
-    propagate_umount(vfs_find_mount(mount_path), mount_path, scratch);
+    propagate_umount(find_mount(mount_path), mount_path, scratch);
     return 0;
-}
-
-static struct vfs_mount *vfs_mount_exact(const char *path)
-{
-    return vfs_mount_at(path, strlen(path));
 }
 
 /* Rewrite @m's path from prefix @from to @to. fs-op lock held. */
@@ -1344,6 +1420,7 @@ int vfs_move_mount(const char *source, const char *target)
     struct vfs_mount *m;
     size_t n = 0;
     size_t cap = 1;
+    unsigned long flags;
     int ret;
 
     if (!src_path || !dst_path || !scratch)
@@ -1366,7 +1443,7 @@ int vfs_move_mount(const char *source, const char *target)
     if (vfs_path_at_or_below(dst_path, src_path))
         return -ELOOP;
 
-    victim = vfs_mount_at(src_path, strlen(src_path));
+    victim = mount_at(src_path);
     if (!victim)
         return -EINVAL;
     {
@@ -1399,6 +1476,7 @@ int vfs_move_mount(const char *source, const char *target)
             tree[n++] = m;
     }
 
+    flags = mount_write_lock();
     for (n = 0; n < cap; n++)
     {
         ret = vfs_mount_rebase_path(tree[n], src_path, dst_path, scratch);
@@ -1410,11 +1488,13 @@ int vfs_move_mount(const char *source, const char *target)
                 (void)vfs_mount_rebase_path(tree[n], dst_path, src_path,
                                             scratch);
             }
+            mount_write_unlock(current_mnt_ns(), flags);
             return ret;
         }
     }
     victim->mnt_parent = vfs_parent_for_new(current_mnt_ns(), victim->path,
                                             victim);
+    mount_write_unlock(current_mnt_ns(), flags);
     ret = vfs_mount_propagate(tree, cap);
     if (ret == 0)
         vfs_mnt_ns_changed();
@@ -1477,6 +1557,7 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
     struct vfs_mount *other;
     stat_t st;
     size_t new_len;
+    unsigned long flags;
 
     if (!new_root || !put_old)
         return -EINVAL;
@@ -1497,9 +1578,9 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
     if (vfs_stat(new_path, &st) != 0 || !S_ISDIR(st.st_mode) ||
         vfs_stat(old_path, &st) != 0 || !S_ISDIR(st.st_mode))
         return -ENOTDIR;
-    if (!vfs_mount_exact("/"))
+    if (!mount_at("/"))
         return -EINVAL;
-    new_mount = vfs_mount_exact(new_path);
+    new_mount = mount_at(new_path);
     if (!new_mount)
         return -EINVAL;
 
@@ -1511,13 +1592,15 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
     {
         struct path old_fs_root;
         struct path new_fs_root;
-        struct vfs_mount *old_root_mnt = vfs_mount_exact("/");
+        struct vfs_mount *old_root_mnt = mount_at("/");
+        struct vfs_mount **link;
         size_t prefix = strlen(new_path);
 
         if (!old_root_mnt || old_root_mnt == new_mount)
             return -EBUSY;
         old_fs_root.mnt = old_root_mnt;
         old_fs_root.dentry = old_root_mnt->mnt_root;
+        flags = mount_write_lock();
         for (m = *mount_head(); m; m = m->next)
         {
             if (m == new_mount)
@@ -1529,19 +1612,18 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
             {
                 const char *suffix = m->path + prefix;
 
-                if (strlen(suffix) + 1 > sizeof(m->path))
-                    return -ENAMETOOLONG;
+                /* Shorter than it was. */
                 memmove(m->path, suffix, strlen(suffix) + 1);
             }
         }
         new_mount->mnt_parent = NULL;
         old_root_mnt->mnt_parent = new_mount;
-        if (*mount_head() != old_root_mnt)
-        {
-            vfs_unhash_mount(old_root_mnt);
-            old_root_mnt->next = *mount_head();
-            *mount_head() = old_root_mnt;
-        }
+        for (link = mount_head(); *link != old_root_mnt; link = &(*link)->next)
+            ;
+        *link = old_root_mnt->next;
+        old_root_mnt->next = *mount_head();
+        *mount_head() = old_root_mnt;
+        mount_write_unlock(current_mnt_ns(), flags);
         new_fs_root.mnt = mntget(new_mount);
         new_fs_root.dentry = dget(new_mount->mnt_root);
         chroot_fs_refs(&old_fs_root, &new_fs_root);
@@ -1571,21 +1653,23 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
     {
         struct path old_fs_root;
         struct path new_fs_root;
-        struct vfs_mount *old_root_mnt = vfs_mount_exact("/");
+        struct vfs_mount *old_root_mnt = mount_at("/");
 
         old_fs_root.mnt = old_root_mnt;
         old_fs_root.dentry = old_root_mnt ? old_root_mnt->mnt_root : NULL;
+        flags = mount_write_lock();
         for (m = *mount_head(); m; m = m->next)
         {
-            if (vfs_pivot_mount_path(m, new_mount, new_path,
-                                     old_path + new_len,
-                                     candidate, VFS_PATH_MAX) != 0)
-                return -EIO;
+            /* It fitted in the look above. */
+            (void)vfs_pivot_mount_path(m, new_mount, new_path,
+                                       old_path + new_len,
+                                       candidate, VFS_PATH_MAX);
             strncpy(m->path, candidate, sizeof(m->path) - 1);
             m->path[sizeof(m->path) - 1] = '\0';
         }
         for (m = *mount_head(); m; m = m->next)
             m->mnt_parent = vfs_parent_for_new(current_mnt_ns(), m->path, m);
+        mount_write_unlock(current_mnt_ns(), flags);
         /* Linux path_pivot_root(): tasks on the old root take the new one. */
         new_fs_root.mnt = mntget(new_mount);
         new_fs_root.dentry = dget(new_mount->mnt_root);
@@ -1686,17 +1770,25 @@ int vfs_statfs(const char *path, struct ir0_statfs *buf)
 
 	m = vfs_find_mount(path);
 	if (!m || !m->fs || !m->fs->name)
+	{
+		mntput(m);
 		return -ENODEV;
+	}
 
 	memset(buf, 0, sizeof(*buf));
 	if (m->fs->s_op->statfs)
-		return m->fs->s_op->statfs(m->sb, buf);
-
-	/* No statfs: honest empty stats (df skips f_blocks==0 unless -a). */
-	buf->f_bsize = 1024;
-	buf->f_frsize = 1024;
-	buf->f_namelen = 255;
-	return 0;
+	{
+		ret = m->fs->s_op->statfs(m->sb, buf);
+	}
+	else
+	{
+		/* No statfs: honest empty stats (df skips f_blocks==0 unless -a). */
+		buf->f_bsize = 1024;
+		buf->f_frsize = 1024;
+		buf->f_namelen = 255;
+	}
+	mntput(m);
+	return ret;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1833,6 +1925,7 @@ int copy_mnt_ns(unsigned long flags, struct mnt_namespace *old,
     if (new_fs)
         fs_struct_remap_mounts(new_fs, old->mounts, ns->mounts);
     vfs_drop_mnt_ns_mounts(ns);
+    mount_write_unlock(ns, mount_write_lock()); /* its filter */
     ns->next_ns = mnt_ns_list;
     mnt_ns_list = ns;
     vfs_fs_op_release();
@@ -1944,7 +2037,7 @@ int vfs_change_propagation(const char *path, unsigned long flags)
     normalize_mount_path(path, mount_path, VFS_PATH_MAX);
     /* Linux do_change_type(): only the root of a mount. */
     len = strlen(mount_path);
-    top = vfs_mount_at(mount_path, len);
+    top = mount_at(mount_path);
     if (!top)
         return -EINVAL;
     vfs_mount_set_propagation(top, type);

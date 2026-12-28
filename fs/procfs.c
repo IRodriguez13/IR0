@@ -35,10 +35,13 @@ struct pid_namespace *proc_pid_ns(void)
 {
     struct vfs_mount *m = vfs_find_mount("/proc");
 
-    if (m && strcmp(m->path, "/proc") == 0 && m->sb && m->sb->s_fs_info &&
-        m->fs && strcmp(m->fs->name, "proc") == 0)
-        return m->sb->s_fs_info;
-    return task_active_pid_ns(process_get_current());
+    struct pid_namespace *ns = NULL;
+
+    if (m && strcmp(m->path, "/proc") == 0 && m->sb && m->fs &&
+        strcmp(m->fs->name, "proc") == 0)
+        ns = m->sb->s_fs_info;
+    mntput(m);
+    return ns ? ns : task_active_pid_ns(process_get_current());
 }
 
 bool is_proc_path(const char *path)

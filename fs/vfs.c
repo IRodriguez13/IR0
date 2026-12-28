@@ -92,7 +92,7 @@ int vfs_validate_path(const char *path)
 
 int vfs_path_in_fs(const char *path, char *out, size_t size)
 {
-    const struct vfs_mount *m = path ? vfs_find_mount(path) : NULL;
+    struct vfs_mount *m = path ? vfs_find_mount(path) : NULL;
     const char *below;
     int n;
 
@@ -105,6 +105,7 @@ int vfs_path_in_fs(const char *path, char *out, size_t size)
         n = snprintf(out, size, "%s%s", m->root_path, below);
     else
         n = snprintf(out, size, "%s", *below ? below : "/");
+    mntput(m);
     return n < 0 || (size_t)n >= size ? -ENAMETOOLONG : 0;
 }
 

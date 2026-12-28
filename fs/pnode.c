@@ -283,14 +283,18 @@ int propagate_mnt(struct vfs_mount *dest, struct vfs_mount *const *tree,
 	}
 	{
 		struct pnode_copy *linked = NULL;
+		unsigned long flags;
 
 		while ((pc = ev.copies) != NULL)
 		{
 			ev.copies = pc->next;
 			if (ret == 0)
 			{
+				flags = mount_write_lock();
 				pc->m->next = pc->ns->mounts;
 				pc->ns->mounts = pc->m;
+				vfs_ns_reparent(pc->ns, pc->m);
+				mount_write_unlock(pc->ns, flags);
 				pc->next = linked;
 				linked = pc;
 			}
@@ -303,7 +307,9 @@ int propagate_mnt(struct vfs_mount *dest, struct vfs_mount *const *tree,
 		while ((pc = linked) != NULL)
 		{
 			linked = pc->next;
+			flags = mount_write_lock();
 			vfs_ns_reparent(pc->ns, pc->m);
+			mount_write_unlock(pc->ns, flags);
 			kfree(pc);
 		}
 	}
@@ -378,6 +384,7 @@ void propagate_umount(struct vfs_mount *parent, const char *mountpoint,
 	{
 		struct vfs_mount **link = &ns->mounts;
 		struct vfs_mount *m;
+		unsigned long flags;
 
 		while ((m = *link) != NULL)
 		{
@@ -386,7 +393,9 @@ void propagate_umount(struct vfs_mount *parent, const char *mountpoint,
 				link = &m->next;
 				continue;
 			}
+			flags = mount_write_lock();
 			*link = m->next;
+			mount_write_unlock(ns, flags);
 			m->mnt_umount = 0;
 			vfs_mount_drop(m);
 		}

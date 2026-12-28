@@ -137,10 +137,18 @@ struct vfs_mount {
  * CLONE_NEWNS copies the caller's; each copy shares the filesystems. The
  * fs-op lock guards the tables and the list of them.
  */
+#define MNT_FILTER_WORDS 16
+#define MNT_FILTER_BITS (MNT_FILTER_WORDS * 64)
+
 struct mnt_namespace {
     refcount_t count;
     struct ns_common ns;
     struct vfs_mount *mounts; /* newest first */
+    /*
+     * One bit for the path of each mount: a clear one says that nothing is
+     * mounted there. Read without a lock.
+     */
+    atomic64_t filter[MNT_FILTER_WORDS];
     struct mnt_namespace *next_ns;
     struct mnt_namespace *next_dead;
     wait_queue_head_t poll; /* Linux mnt_namespace.poll: mountinfo waiters */
