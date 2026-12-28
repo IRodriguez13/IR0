@@ -66,8 +66,8 @@ void drm_gem_object_put(struct drm_gem_object *obj)
 	mutex_unlock(&drm_gem_lock);
 	if (!last)
 		return;
-	if (obj->release)
-		obj->release(obj);
+	if (obj->funcs)
+		obj->funcs->release(obj);
 	/* Mappings hold the shmem file themselves; the pages go with it. */
 	fput(obj->filp);
 	kfree(obj);
@@ -150,7 +150,12 @@ int drm_gem_handle_create(struct drm_file *file, struct drm_gem_object *obj,
 				 uint32_t *handle)
 {
 	unsigned int i;
+	int ret;
 
+	/* First, so that no handle names an object the driver has not opened. */
+	ret = obj->funcs ? obj->funcs->open(obj, file) : 0;
+	if (ret)
+		return ret;
 	mutex_lock(&drm_gem_lock);
 	for (i = 0; i < DRM_FILE_MAX_HANDLES && file->handles[i]; i++)
 		;
@@ -158,15 +163,19 @@ int drm_gem_handle_create(struct drm_file *file, struct drm_gem_object *obj,
 		file->handles[i] = obj;
 	mutex_unlock(&drm_gem_lock);
 	if (i == DRM_FILE_MAX_HANDLES)
+	{
+		if (obj->funcs)
+			obj->funcs->close(obj, file);
 		return -ENOSPC;
+	}
 	*handle = i + 1;
 	return 0;
 }
 
 int drm_gem_handle_get(struct drm_file *file, struct drm_gem_object *obj, uint32_t *handle)
 {
-	unsigned int free_slot = DRM_FILE_MAX_HANDLES;
 	unsigned int i;
+	int ret;
 
 	mutex_lock(&drm_gem_lock);
 	for (i = 0; i < DRM_FILE_MAX_HANDLES; i++)
@@ -177,19 +186,13 @@ int drm_gem_handle_get(struct drm_file *file, struct drm_gem_object *obj, uint32
 			*handle = i + 1;
 			return 0;
 		}
-		if (!file->handles[i] && free_slot == DRM_FILE_MAX_HANDLES)
-			free_slot = i;
 	}
-	if (free_slot < DRM_FILE_MAX_HANDLES)
-	{
-		file->handles[free_slot] = obj;
-		obj->refcount++;
-	}
+	obj->refcount++;
 	mutex_unlock(&drm_gem_lock);
-	if (free_slot == DRM_FILE_MAX_HANDLES)
-		return -ENOSPC;
-	*handle = free_slot + 1;
-	return 0;
+	ret = drm_gem_handle_create(file, obj, handle);
+	if (ret)
+		drm_gem_object_put(obj);
+	return ret;
 }
 
 struct file *drm_gem_object_file(struct drm_gem_object *obj)
@@ -224,6 +227,8 @@ static int drm_gem_handle_delete(struct drm_file *file, uint32_t handle)
 	mutex_unlock(&drm_gem_lock);
 	if (!obj)
 		return -EINVAL;
+	if (obj->funcs)
+		obj->funcs->close(obj, file);
 	drm_gem_object_put(obj);
 	return 0;
 }

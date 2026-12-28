@@ -36,6 +36,7 @@ drm_virtgpu_exec 36
 drm_virtgpu_exec3d 29
 drm_virtgpu_xfer 32
 drm_virtgpu_xfer3d 26
+drm_virtgpu_prime3d 13
 epoll_close_drops_watch 25
 epoll_empty_set_waits 135
 epoll_exclusive_wakes_one 655

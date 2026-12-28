@@ -2545,3 +2545,84 @@ int drm_virtgpu_xfer3d(void)
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
+
+/* The render node of a 3D virtio-gpu; -ENOENT when there is none or it is 2D. */
+static long drm_open_virtio_3d(void)
+{
+	struct drm_virtgpu_getparam p = { 0 };
+	int value = 0;
+	long fd = drm_open_virtio_render();
+
+	if (fd < 0)
+		return fd;
+	p.param = VIRTGPU_PARAM_3D_FEATURES;
+	p.value = (unsigned long)&value;
+	S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_GETPARAM, &p);
+	if (value != 0)
+		return fd;
+	S1(SYS_close, fd);
+	return -ENOENT;
+}
+
+/*
+ * A buffer of one file imported by another with PRIME belongs to the second
+ * one's 3D context too (Linux virtio_gpu_gem_object_open()): the host takes
+ * its commands on it, also when the file that made it is gone. It is how a
+ * GL client shows its pixels in the X server or a compositor.
+ */
+int drm_virtgpu_prime3d(void)
+{
+	struct drm_virtgpu_resource_create rc = { 0 };
+	struct drm_virtgpu_resource_info info = { 0 };
+	struct drm_virtgpu_map map = { 0 };
+	struct drm_virtgpu_3d_transfer t = { 0 };
+	struct drm_prime_handle prime = { 0 };
+	struct drm_gem_close gclose = { 0 };
+	unsigned int *px;
+	long other;
+	long r;
+	long fd = drm_open_virtio_3d();
+
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	OK(other, drm_open_virtio_3d());
+
+	virtgpu_fill_texture(&rc);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE, &rc), 0);
+	map.handle = rc.bo_handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_MAP, &map), 0);
+	r = S6(SYS_mmap, 0, rc.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, map.offset);
+	CHECK(r > 0);
+	px = (unsigned int *)r;
+	px[0] = 0x11223344;
+	virtgpu_fill_box(&t, rc.bo_handle);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST, &t), 0);
+
+	prime.handle = rc.bo_handle;
+	prime.flags = O_CLOEXEC | O_RDWR;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &prime), 0);
+	prime.handle = 0;
+	EXPECT(S3(SYS_ioctl, other, DRM_IOCTL_PRIME_FD_TO_HANDLE, &prime), 0);
+	EXPECT(S1(SYS_close, prime.fd), 0);
+	info.bo_handle = prime.handle;
+	EXPECT(S3(SYS_ioctl, other, DRM_IOCTL_VIRTGPU_RESOURCE_INFO, &info), 0);
+	CHECK(info.res_handle == rc.res_handle);
+
+	px[0] = 0;
+	virtgpu_fill_box(&t, prime.handle);
+	EXPECT(S3(SYS_ioctl, other, DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST, &t), 0);
+	CHECK(px[0] == 0x11223344);
+
+	/* The maker's handle and context go; the importer's stay. */
+	gclose.handle = rc.bo_handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_GEM_CLOSE, &gclose), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	px[0] = 0;
+	EXPECT(S3(SYS_ioctl, other, DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST, &t), 0);
+	CHECK(px[0] == 0x11223344);
+
+	EXPECT(S2(SYS_munmap, px, rc.size), 0);
+	EXPECT(S1(SYS_close, other), 0);
+	return CONF_PASS;
+}

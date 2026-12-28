@@ -27,5 +27,4 @@ struct virtgpu_fpriv
 struct virtgpu_bo
 {
 	uint32_t res_handle;
-	uint32_t ctx_id;
 };

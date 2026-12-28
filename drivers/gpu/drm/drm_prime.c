@@ -121,7 +121,11 @@ int drm_prime_fd_to_handle_ioctl(struct drm_file *file, void *data)
 	if (dmabuf->ops != &drm_gem_dmabuf_ops || obj->dev != file->dev)
 		ret = -EINVAL;
 	else
+	{
+		mutex_lock(&file->prime_lock);
 		ret = drm_gem_handle_get(file, obj, &args->handle);
+		mutex_unlock(&file->prime_lock);
+	}
 	dma_buf_put(dmabuf);
 	return ret;
 }

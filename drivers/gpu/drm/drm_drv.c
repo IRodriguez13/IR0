@@ -51,6 +51,7 @@ static int drm_open(struct file *f)
 		return -ENOMEM;
 	file->dev = dev;
 	drm_file_events_init(file);
+	mutex_init(&file->prime_lock);
 	if (drm_is_virtgpu(dev))
 	{
 		int ret = virtgpu_file_open(file);

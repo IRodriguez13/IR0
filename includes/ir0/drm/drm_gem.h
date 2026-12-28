@@ -18,6 +18,20 @@ struct drm_device;
 struct dma_buf;
 struct file;
 
+struct drm_gem_object;
+struct drm_file;
+
+/* What a driver does as its objects come and go (Linux drm_gem_object_funcs). */
+struct drm_gem_object_funcs
+{
+	/* Before @file gets a handle of @obj; an error refuses it. */
+	int (*open)(struct drm_gem_object *obj, struct drm_file *file);
+	/* After @file lost a handle of @obj. */
+	void (*close)(struct drm_gem_object *obj, struct drm_file *file);
+	/* The last reference went; unpin the pages here. */
+	void (*release)(struct drm_gem_object *obj);
+};
+
 struct drm_gem_object
 {
 	struct drm_device *dev;
@@ -28,8 +42,7 @@ struct drm_gem_object
 	uintptr_t *pages;		/* pinned frames, while pin_count > 0 */
 	unsigned int pin_count;
 	void *driver_private;		/* the driver's (virtio-gpu: its resource) */
-	/* Last put: the driver unrefs a host resource and unpins. NULL for dumb. */
-	void (*release)(struct drm_gem_object *obj);
+	const struct drm_gem_object_funcs *funcs;	/* the driver's, or NULL */
 	struct dma_buf *dma_buf;	/* its export, under drm_prime_lock */
 	struct drm_gem_object *next;	/* the device's objects */
 };

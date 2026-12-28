@@ -140,22 +140,48 @@ static int virtgpu_map_ioctl(struct drm_file *file, void *data)
 }
 
 /*
- * Last GEM put of a RESOURCE_CREATE object: detach from the context that
- * created it, unref the host resource, unpin the backing.
+ * Linux virtio_gpu_gem_object_open(): the host takes commands on a resource
+ * from the contexts it is attached to, so every file with a handle attaches
+ * it. The file may have no context yet when its first ioctl is an import.
  */
+static int virtgpu_bo_open(struct drm_gem_object *obj, struct drm_file *file)
+{
+	struct virtgpu_bo *bo = obj->driver_private;
+	int ret;
+
+	if (!virtgpu_has_virgl())
+		return 0;
+	ret = virtgpu_create_context(file);
+	if (ret)
+		return ret;
+	return virtgpu_hw_ctx_attach(virtgpu_file_ctx_id(file), bo->res_handle);
+}
+
+/* Linux virtio_gpu_gem_object_close(). */
+static void virtgpu_bo_close(struct drm_gem_object *obj, struct drm_file *file)
+{
+	struct virtgpu_bo *bo = obj->driver_private;
+
+	if (virtgpu_has_virgl())
+		(void)virtgpu_hw_ctx_detach(virtgpu_file_ctx_id(file), bo->res_handle);
+}
+
+/* Last GEM put of a RESOURCE_CREATE object. */
 static void virtgpu_bo_release(struct drm_gem_object *obj)
 {
 	struct virtgpu_bo *bo = obj->driver_private;
 
-	if (!bo)
-		return;
-	if (bo->ctx_id)
-		(void)virtgpu_hw_ctx_detach(bo->ctx_id, bo->res_handle);
 	(void)virtgpu_hw_resource_unref(bo->res_handle);
 	drm_gem_unpin_pages(obj);
 	kfree(bo);
 	obj->driver_private = NULL;
 }
+
+static const struct drm_gem_object_funcs virtgpu_bo_funcs = {
+	.open = virtgpu_bo_open,
+	.close = virtgpu_bo_close,
+	.release = virtgpu_bo_release,
+};
 
 /*
  * Linux virtio_gpu_resource_create_ioctl(): 3D creates the file context
@@ -171,7 +197,6 @@ static int virtgpu_resource_create_ioctl(struct drm_file *file, void *data)
 	uint64_t size;
 	uint32_t handle = 0;
 	uint32_t res_id = 0;
-	uint32_t ctx_id = 0;
 	int virgl;
 	int ret;
 
@@ -181,7 +206,6 @@ static int virtgpu_resource_create_ioctl(struct drm_file *file, void *data)
 		ret = virtgpu_create_context(file);
 		if (ret)
 			return ret;
-		ctx_id = virtgpu_file_ctx_id(file);
 	}
 	else
 	{
@@ -231,24 +255,9 @@ static int virtgpu_resource_create_ioctl(struct drm_file *file, void *data)
 		return ret;
 	}
 
-	if (virgl)
-	{
-		ret = virtgpu_hw_ctx_attach(ctx_id, res_id);
-		if (ret)
-		{
-			(void)virtgpu_hw_resource_unref(res_id);
-			drm_gem_unpin_pages(obj);
-			kfree(bo);
-			drm_gem_object_put(obj);
-			return ret;
-		}
-		bo->ctx_id = ctx_id;
-	}
-	else
-		bo->ctx_id = 0;
 	bo->res_handle = res_id;
 	obj->driver_private = bo;
-	obj->release = virtgpu_bo_release;
+	obj->funcs = &virtgpu_bo_funcs;
 
 	ret = drm_gem_handle_create(file, obj, &handle);
 	if (ret)

@@ -11,6 +11,7 @@
 
 #include <ir0/drm/drm_drv.h>
 #include <ir0/drm/drm_gem.h>
+#include <ir0/mutex.h>
 #include <ir0/poll.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -56,6 +57,7 @@ struct drm_file
 	uint32_t event_space;
 	wait_queue_head_t event_wait;	/* readers and pollers of the events */
 	void *driver_priv;		/* virtio-gpu: per-file 3D context */
+	struct mutex prime_lock;	/* one import at a time finds or makes a handle */
 };
 
 int64_t drm_ioctl(struct drm_file *file, uint32_t cmd, void *arg);

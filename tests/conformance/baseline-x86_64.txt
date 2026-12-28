@@ -46,3 +46,4 @@ drm_virtgpu_capset TCONF  # default guest has virtio-gpu-pci (2D); 3D is ir0-con
 drm_virtgpu_resource3d TCONF  # default guest has virtio-gpu-pci (2D); 3D is ir0-conformance-x86-virgl
 drm_virtgpu_exec3d TCONF  # default guest has virtio-gpu-pci (2D); 3D is ir0-conformance-x86-virgl
 drm_virtgpu_xfer3d TCONF  # default guest has virtio-gpu-pci (2D); 3D is ir0-conformance-x86-virgl
+drm_virtgpu_prime3d TCONF  # default guest has virtio-gpu-pci (2D); 3D is ir0-conformance-x86-virgl
