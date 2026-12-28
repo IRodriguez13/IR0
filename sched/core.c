@@ -336,36 +336,31 @@ void schedule_tail(task_t *prev)
 /* Linux context_switch(): @rq is this CPU's, locked; returns with it free. */
 static void context_switch(struct rq *rq, process_t *next)
 {
-	struct ir0_cpu_local *cpu = cpu_local();
 	process_t *prev = rq_curr(rq);
 
-	if (prev)
+	/* The code that runs would have nowhere to be saved. */
+	if (!prev || !cpu_local()->sched_has_running_context)
+		panic("context_switch: no task runs on this CPU yet");
+	/* Linux nivcsw: switched away while still runnable. */
+	if (prev->state == PROCESS_RUNNING)
 	{
-		/* Linux nivcsw: switched away while still runnable. */
-		if (prev->state == PROCESS_RUNNING)
-			prev->used.nivcsw++;
-		else
-			prev->used.nvcsw++;
-		if (prev->state == PROCESS_RUNNING)
-			process_set_sched_state(prev, PROCESS_READY);
-		/* Linux clear_tsk_need_resched(prev): the request is served. */
-		prev->task.need_resched = 0;
+		prev->used.nivcsw++;
+		process_set_sched_state(prev, PROCESS_READY);
 	}
+	else
+	{
+		prev->used.nvcsw++;
+	}
+	/* Linux clear_tsk_need_resched(prev): the request is served. */
+	prev->task.need_resched = 0;
 	process_set_sched_state(next, PROCESS_RUNNING);
 	process_set_current(next);
 	cpu_local_note_context_switch();
 
-	if (!cpu->sched_has_running_context)
-	{
-		cpu->sched_has_running_context = 1;
-		prepare_task_switch(NULL, &next->task);
-		switch_to(NULL, &next->task);
-		panic("Returned from first context switch");
-	}
 	prepare_task_switch(&prev->task, &next->task);
 	/*
 	 * This task runs again, maybe after many other switches and on another
-	 * CPU: rq, prev, next and cpu describe the switch that left it, not the
+	 * CPU: rq, prev and next describe the switch that left it, not the
 	 * one that resumed it. Only "last" is valid here.
 	 */
 	finish_task_switch(switch_to(&prev->task, &next->task));
@@ -378,7 +373,7 @@ void sched_switch_to(process_t *next)
 	if (!next)
 		return;
 	(void)rq_lock(rq);
-	if (cpu_local()->sched_has_running_context && rq_curr(rq) == next)
+	if (rq_curr(rq) == next)
 	{
 		rq_unlock_irq(rq);
 		return;
@@ -615,7 +610,7 @@ void schedule(void)
 		}
 	}
 	next = pick_next_task(rq);
-	if (next && (next != prev || !cpu_local()->sched_has_running_context))
+	if (next && next != prev)
 	{
 		context_switch(rq, next);
 		return;

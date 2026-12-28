@@ -59,8 +59,7 @@ CFLAGS de boot incluyen `-mgeneral-regs-only` para no atrapar NEON en EL1 tempra
 **Context switch (producto x86):**
 
 ```text
-  schedule → first_switch_to(next)   # primera entrada
-                     → switch_to(prev, next)    # posteriores
+  schedule → switch_to(prev, next)
 ```
 
 **arm64 secuencia F7 histórica (oleadas; código borrado el 2026-11-07):**
@@ -94,7 +93,7 @@ CFLAGS de boot incluyen `-mgeneral-regs-only` para no atrapar NEON en EL1 tempra
 
 | Vecino | Interacción |
 |--------|-------------|
-| Scheduler | switch por arch; primera entrada vía `first_switch_to` |
+| Scheduler | switch por arch |
 | Syscalls | entry ASM / stub por arch |
 | Interrupts | PIC (x86) vs scaffold GIC (arm64) |
 | Drivers | port I/O vía fachada; bloques teclado solo x86 |
@@ -123,7 +122,7 @@ Checklist de porting:
   nueva arch → linker.ld + boot entry
              → early_init
              → entry syscall + ABI dispatch
-             → switch_context_* + first_switch_to
+             → switch_context_*
              → fault/MMU setup
              → revisión de exenciones architecture_guard
 ```

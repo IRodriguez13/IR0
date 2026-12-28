@@ -22,9 +22,8 @@ remain available. Set it in menuconfig or with `IR0_SCHEDULER` in `config.h`. Sc
 timer quantum on the interrupt return (`irqentry_exit_to_user_mode()`); a
 task running in the kernel is not.
 
-The first transfer into a newly runnable task goes through
-`switch_to(NULL, next)`, which hands over to the arch hook
-`first_switch_to()` (x86: `user_mode.c`; ARM: `first_switch.c`).
+The boot code is the boot CPU's idle task (`boot_sched_start()`, Linux
+`init_task`), so every switch leaves a task that can come back.
 Portable backend code must **not** embed `iretq` / ISA entry frames.
 
 ## 2. Internal architecture
@@ -50,9 +49,8 @@ default, with priority and round-robin available as alternatives.
 2. If queue empty → return (idle loop handles HLT).
 3. Pick next runnable; skip `ZOMBIE` and `BLOCKED`.
 4. The core calls `sched_switch_to(next)`.
-5. First switch: `switch_to(NULL, &next->task)` (does not return).
-6. Later: `switch_to(&prev->task, &next->task)`; it returns when @prev runs
-   again, on its own kernel stack.
+5. `switch_to(&prev->task, &next->task)` returns when @prev runs again, on
+   its own kernel stack.
 
 **Wake paths** set `PROCESS_READY` and may call `schedule`
 (poll/sleep/stdin/pipe/IPC).
@@ -77,7 +75,7 @@ default, with priority and round-robin available as alternatives.
 | Process | `sched_add` / `sched_remove` on spawn/exit |
 | Syscalls | Block in handler; wake from idle poll |
 | Timer | PIT quantum counting (preemption hook deferred) |
-| Arch | `__switch_to`, `first_switch_to`, `set_current_kernel_stack` |
+| Arch | `__switch_to`, `set_current_kernel_stack` |
 
 ## 7. Invariants
 

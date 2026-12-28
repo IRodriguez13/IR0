@@ -164,8 +164,6 @@ static void prepare_first_run(task_t *next)
 
 task_t *__switch_to(task_t *prev, task_t *next)
 {
-	static uint64_t boot_sp;
-
 	/*
 	 * As switch_x64.asm: a user code segment says the context holds user
 	 * registers to start from (a fork child's are its parent's copy), and
@@ -177,22 +175,12 @@ task_t *__switch_to(task_t *prev, task_t *next)
 	if (task_mm_root(next))
 		paging_activate_address_space((uintptr_t)task_mm_root(next));
 	fpu_switch(prev, next);
-	if (prev)
-	{
-		prev->arch.kctx_valid = 1;
-		prev->arch.cs = KERNEL_CODE_SEL;
-	}
+	prev->arch.kctx_valid = 1;
+	prev->arch.cs = KERNEL_CODE_SEL;
 	hosted_kasan_switch(next->arch.rsp);
-	prev = hosted_switch(prev, prev ? &prev->arch.rsp : &boot_sp,
-			     next->arch.rsp);
+	prev = hosted_switch(prev, &prev->arch.rsp, next->arch.rsp);
 	hosted_kasan_switched();
 	return prev;
-}
-
-void first_switch_to(struct process *next)
-{
-	(void)__switch_to(NULL, &next->task);
-	panic("first_switch_to: the boot stack ran again");
 }
 
 /*

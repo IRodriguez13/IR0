@@ -131,8 +131,8 @@ caller.
   `switch_to(prev, next)` → arch `__switch_to()`. Every task sleeps on its
   own kernel stack and continues when `switch_to()` returns; userspace is
   re-entered only through the task's syscall/exception exit (first run:
-  `switch_to_user_task()`, Linux `ret_from_fork`). `switch_to(NULL, next)`
-  is the first transfer from boot.
+  `switch_to_user_task()`, Linux `ret_from_fork`). The boot code is the
+  boot CPU's idle task (`boot_sched_start()`, Linux `init_task`).
 - FP/SIMD registers are per-task state (Linux x86 `fpu`, arm64
   `fpsimd`). The kernel is built without FP/SIMD code, so the live
   registers always belong to the current task: the arch `__switch_to()`

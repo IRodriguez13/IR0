@@ -79,8 +79,7 @@ task_t *__switch_to(task_t *prev, task_t *next)
 	if (task_mm_root(next))
 		paging_activate_address_space((uintptr_t)task_mm_root(next));
 	fpu_switch(prev, next);
-	if (prev)
-		prev->arch.kctx_valid = 1;
+	prev->arch.kctx_valid = 1;
 	return host_switch(prev, next, sp);
 }
 
@@ -94,12 +93,6 @@ int task_only_cpu(const process_t *p)
 	if (!p || !p->task.arch.kctx_valid)
 		return -1;
 	return (int)p->task.cpu;
-}
-
-void first_switch_to(struct process *next)
-{
-	(void)__switch_to(NULL, &next->task);
-	panic("first_switch_to: the boot stack ran again");
 }
 
 /*

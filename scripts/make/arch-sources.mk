@@ -123,7 +123,6 @@ ARM64_PRODUCT_SWITCH_OBJS = \
 	arch/arm64/sources/switch_early.o
 
 ARM64_FIRST_SWITCH_OBJS = \
-	arch/arm64/sources/first_switch.o \
 	arch/arm64/sources/switch.o
 
 # Product portable ARM64 kernel: common $(ALL_OBJS) path, no userspace bring-up.

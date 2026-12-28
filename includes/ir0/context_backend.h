@@ -30,11 +30,5 @@ task_t *__switch_to(task_t *prev, task_t *next);
 void ret_from_fork_asm(void);
 void ret_from_fork(task_t *last, void (*fn)(void));
 
-/*
- * First transfer from boot into @next; does not return. The task's first
- * run calls schedule_tail(NULL): nothing ran on this CPU before it.
- */
-void first_switch_to(struct process *next);
-
 /* Point the CPU's kernel-entry stack at @p's kernel stack. */
 void set_current_kernel_stack(struct process *p);

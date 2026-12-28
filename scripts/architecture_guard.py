@@ -1704,7 +1704,6 @@ CONTEXT_BACKEND_INCLUDE_ALLOW = {
     "arch/x86-64/sources/context.c",
     "arch/x86-64/sources/user_mode.c",
     "arch/arm64/sources/context.c",
-    "arch/arm64/sources/first_switch.c",
     "arch/arm64/sources/switch.c",
     "arch/hosted/task.c",
     "arch/wasm/task.c",

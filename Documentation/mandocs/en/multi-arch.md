@@ -39,7 +39,6 @@ NEON.
 | ISA backends | `arch/*/sources/arch_*.c` | switch, mm half, signal frames, syscall frames, irq_init |
 | sigcontext | `arch/<isa>/include/asm/sigcontext.h` | Linux uapi on both ISAs (`__reserved[4096]` on aarch64) |
 | Common interface | `arch/*/sources/interface.c` | Cross-arch dispatch (`irq_init` → interrupt_init) |
-| First switch | `first_switch_to` | x86 `user_mode.c`; ARM `first_switch.c` |
 | x86-64 | `arch/x86-64/` + `arch/x86-64/sources/interrupt/` | boot, IDT/PIC impl, user mode, syscalls |
 | arm64 | `arch/arm64/sources/` | VBAR+GIC via `irq_*`; `arch_switch`/`arch_mm` TTBR0; product link `kernel-arm64-product.bin` = **`$(ALL_OBJS)`** for every board |
 | Context switch | `switch_to` → ISA-private backend | portable dispatcher in `sched/switch/context_switch.c` |
@@ -63,8 +62,7 @@ NEON.
 **Context switch (product x86):**
 
 ```text
-  schedule → first_switch_to(next)   # first entry
-                     → switch_to(prev, next)    # later
+  schedule → switch_to(prev, next)
 ```
 
 **arm64 historical F7 virt sequence (wave-era smokes; code deleted 2026-11-07):**
@@ -98,7 +96,7 @@ NEON.
 
 | Neighbor | Interaction |
 |----------|---------------|
-| Scheduler | per-arch switch; first entry via `first_switch_to` |
+| Scheduler | per-arch switch |
 | Syscalls | per-arch entry ASM / stub |
 | Interrupts | Product entry: `ir0/irq.h`; impl PIC (x86 `arch/x86-64/sources/interrupt/`) vs GIC scaffold (arm64) |
 | Drivers | PC platform drivers only: port I/O via x86 `<asm/io.h>`; listed in `scripts/make/platform/pc.mk` |
@@ -127,7 +125,7 @@ Porting checklist:
   new arch → linker.ld + boot entry
           → early_init
           → syscall entry + dispatch ABI
-          → switch_context_* + first_switch_to
+          → switch_context_*
           → fault/MMU setup
           → architecture_guard exemptions review
 ```

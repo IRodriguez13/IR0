@@ -27,8 +27,7 @@ void sched_switch_to(process_t *next);
 
 /*
  * First code a new task runs (Linux schedule_tail(), called from each ISA's
- * ret_from_fork): finishes the switch that left @prev, which may be NULL
- * when the task is the first one leaving the boot stack.
+ * ret_from_fork): finishes the switch that left @prev.
  */
 void schedule_tail(struct task *prev);
 

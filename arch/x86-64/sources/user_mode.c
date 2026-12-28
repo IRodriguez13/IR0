@@ -102,7 +102,7 @@ void switch_to_user(uintptr_t entry, uintptr_t stack_top)
 
     /*
      * exec/vfork may have rebound mm after the last context switch.
-     * first_switch_to() already activates; this path must too.
+     * This path must activate it.
      */
     if (process_get_current() && process_mm_root(process_get_current()))
 	    paging_activate_address_space(
@@ -182,56 +182,6 @@ void switch_to_user_task(const task_t *task)
 #endif
 }
 
-void first_switch_to(struct process *next)
-{
-	process_t *p = (process_t *)next;
-
-	if (!p)
-		panic("first_switch_to: null process");
-	fpu_switch(NULL, &p->task);
-	/* Nothing ran on this CPU before: finish the switch from boot. */
-	schedule_tail(NULL);
-
-#if MINGW_BUILD
-	(void)p;
-	panic("first_switch_to not supported in Windows build");
-#else
-	if (p->mode == KERNEL_MODE)
-	{
-		uint64_t kds = KERNEL_DATA_SEL;
-		uint64_t kcs = KERNEL_CODE_SEL;
-
-		paging_activate_address_space((uintptr_t)process_mm_root(p));
-		__asm__ volatile(
-			"cli\n"
-			"mov %w[ds], %%ds\n"
-			"mov %w[ds], %%es\n"
-			"mov %w[ds], %%fs\n"
-			/* GS is not reloaded: that would clear the per-CPU base. */
-			"pushq %[ds]\n"
-			"pushq %[rsp_val]\n"
-			"pushq %[rflags]\n"
-			"pushq %[cs_val]\n"
-			"pushq %[rip_val]\n"
-			"iretq\n"
-			:
-			: [rsp_val] "r"(p->task.arch.rsp),
-			  [rflags] "r"((uint64_t)RFLAGS_IF),
-			  [rip_val] "r"(p->task.arch.rip),
-			  [ds] "r"(kds),
-			  [cs_val] "r"(kcs)
-			: "memory"
-		);
-	}
-	else
-	{
-		paging_activate_address_space((uintptr_t)process_mm_root(p));
-		switch_to_user((uintptr_t)p->task.arch.rip,
-				    (uintptr_t)p->task.arch.rsp);
-	}
-	panic("Returned from first_switch_to unexpectedly");
-#endif
-}
 
 
 void tls_set_base(uint64_t base)

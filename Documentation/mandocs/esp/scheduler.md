@@ -19,8 +19,9 @@ IR0 planifica procesos mediante una **fachada portable**, un **núcleo** y
 `prio` (bandas de prioridad) y `rr` (round-robin) siguen disponibles. Se elige
 en menuconfig o con `IR0_SCHEDULER` en `config.h`. Planificación **un CPU**; una tarea en userspace se desaloja al vencer el quantum, en el retorno de la interrupción (`irqentry_exit_to_user_mode()`).
 
-La primera transferencia es `switch_to(NULL, next)`, que delega en el hook
-de arquitectura `first_switch_to()`.
+El código de arranque es la tarea idle del CPU de arranque
+(`boot_sched_start()`, `init_task` en Linux): todo cambio deja una tarea que
+puede volver.
 El código portable **no** embebe `iretq`.
 
 ## 2. Arquitectura interna
@@ -40,7 +41,7 @@ CFS es la predeterminada, con prioridad y round-robin como alternativas.
 ## 3. Flujo
 
 `schedule()` → `sched_pick_next()` de la política → `sched_switch_to` →
-`switch_to(NULL, next)` (primera vez) / `switch_to(prev, next)`, que vuelve
+`switch_to(prev, next)`, que vuelve
 cuando `prev` corre otra vez sobre su propia pila de kernel.
 
 ## 4. Límites del subsistema

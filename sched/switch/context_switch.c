@@ -49,10 +49,5 @@ static void context_prepare_next(task_t *next)
 task_t *switch_to(task_t *prev, task_t *next)
 {
 	context_prepare_next(next);
-	if (!prev)
-	{
-		first_switch_to(task_to_process(next));
-		return NULL;
-	}
 	return __switch_to(prev, next);
 }

@@ -8,8 +8,7 @@
  * switch_to(prev, next) saves @prev's kernel continuation and resumes
  * @next's on its own kernel stack; it returns when @prev runs again, with
  * "last": the task that ran on this CPU just before (Linux
- * switch_to(prev, next, last)). With prev == NULL it is the first transfer
- * from boot and does not return. A task that has never run starts in the
+ * switch_to(prev, next, last)). A task that has never run starts in the
  * ISA's ret_from_fork, which calls schedule_tail(last) and then enters the
  * kernel thread or returns to userspace through switch_to_user_task().
  * ISA hooks live in <ir0/context_backend.h>, never in portable callers.

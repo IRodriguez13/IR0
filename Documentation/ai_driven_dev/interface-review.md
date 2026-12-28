@@ -221,9 +221,8 @@ facade, defined twice, `sched/rr.c:314` and `sched/prio.c:312`).
 
 ### 1.2 Arch boundary
 
-Hooks used: `__switch_to`, `first_switch_to`, `set_current_kernel_stack`
-(`context_backend.h`, both ISAs in `arch/*/sources/context.c`,
-`arch/x86-64/sources/user_mode.c:151`, `arch/arm64/sources/first_switch.c:19`);
+Hooks used: `__switch_to`, `set_current_kernel_stack`
+(`context_backend.h`, both ISAs in `arch/*/sources/context.c`);
 `set_tls` (`tls.h`); `mm_prepare_root_activation` (`arch_mm.h`);
 `irq_save/irq_restore`, `cpu_idle`, `enable_interrupts` (`cpu.h`).
 No ISA code in `sched/`.
