@@ -32,6 +32,10 @@
 #define OVERLOAD_FORKERS 4
 #define OVERLOAD_PROBE_PAGES 16
 #define OVERLOAD_KILL_MS 30000L
+/* Swap for the forks: enough to be full, little to write on a slow disk. */
+#define OVERLOAD_FORK_SWAP (24L << 20)
+/* One kill gives the forks little time to be refused: see two. */
+#define OVERLOAD_FORK_KILLS 2
 #define OVERLOAD_ANSWER_MS 5000L
 #define PR_SET_NAME 15
 #define PG RT_PAGE
@@ -1941,7 +1945,7 @@ int mm_overload_fork_waits(void)
 	fd = pressure_disk(&area, (unsigned char *)page);
 	if (fd < 0)
 		return CONF_TCONF;
-	EXPECT(swap_make(fd, (char *)page, (unsigned int)(PRESSURE_DISK_MIN / PG - 1)), CONF_PASS);
+	EXPECT(swap_make(fd, (char *)page, (unsigned int)(OVERLOAD_FORK_SWAP / PG - 1)), CONF_PASS);
 	EXPECT(S2(SYS_swapon, area, 0), 0);
 	OK(i, S1(SYS_sysinfo, &si));
 	pages = (long)((si.freeram + si.freeswap) * si.mem_unit / PG) * 3 / 2 / OVERLOAD_HOGS;
@@ -1958,7 +1962,7 @@ int mm_overload_fork_waits(void)
 			overload_forker();
 	}
 	start = rt_now_ms();
-	while (!killed && !failed && rt_now_ms() - start < OVERLOAD_KILL_MS)
+	while (killed < OVERLOAD_FORK_KILLS && !failed && rt_now_ms() - start < OVERLOAD_KILL_MS)
 	{
 		pid = rt_wait(-1, &status, WNOHANG);
 		if (pid <= 0)
@@ -1971,7 +1975,7 @@ int mm_overload_fork_waits(void)
 			if (hogs[i] == pid)
 			{
 				hogs[i] = 0;
-				killed = pid;
+				killed++;
 			}
 		}
 		for (i = 0; i < OVERLOAD_FORKERS; i++)
@@ -1990,7 +1994,7 @@ int mm_overload_fork_waits(void)
 	EXPECT(pressure_disk_done(fd, area, (unsigned char *)page), CONF_PASS);
 	EXPECT(S2(SYS_munmap, page, PG), 0);
 	EXPECT(failed, 0);
-	CHECK(killed > 0);
+	CHECK(killed == OVERLOAD_FORK_KILLS);
 	return CONF_PASS;
 }
 
