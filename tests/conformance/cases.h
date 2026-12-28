@@ -612,3 +612,4 @@ CONF_CASE(netns_bind)
  * it would run cold.
  */
 CONF_CASE(mm_swap_pressure)
+CONF_CASE(mm_overload_kills_and_answers)

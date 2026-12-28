@@ -27,6 +27,12 @@
 #define PRESSURE_WAIT_MS 300000L
 /* How long a worker waits for the others to write; then one of them died. */
 #define PRESSURE_BARRIER_MS 60000L
+/* mm_overload_kills_and_answers: its tasks, and how long it waits for them. */
+#define OVERLOAD_HOGS 4
+#define OVERLOAD_PROBE_PAGES 16
+#define OVERLOAD_KILL_MS 30000L
+#define OVERLOAD_ANSWER_MS 5000L
+#define PR_SET_NAME 15
 #define PG RT_PAGE
 #define SWAP_PAGES 64
 /* getauxval(AT_MINSIGSTKSZ), and the Linux MINSIGSTKSZ floor. */
@@ -1506,6 +1512,17 @@ static long pressure_disk(const char **name, unsigned char *page)
 	return -1;
 }
 
+/* Stop swapping to the disk @fd and leave it blank for the next case. */
+static int pressure_disk_done(long fd, const char *name, unsigned char *page)
+{
+	EXPECT(S1(SYS_swapoff, name), 0);
+	rt_fill(page, 0, PG);
+	EXPECT(S4(SYS_pwrite64, fd, page, PG, 0), PG);
+	EXPECT(S1(SYS_fsync, fd), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
 /* What the workers share. */
 struct pressure
 {
@@ -1620,11 +1637,143 @@ int mm_swap_pressure(void)
 	/* Every slot is free again once the workers are gone. */
 	OK(i, S1(SYS_sysinfo, &si));
 	EXPECT((long)si.freeswap, (long)si.totalswap);
-	EXPECT(S1(SYS_swapoff, area), 0);
-	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(pressure_disk_done(fd, area, (unsigned char *)page), CONF_PASS);
 	EXPECT(S2(SYS_munmap, shared_page, PG), 0);
 	EXPECT(S2(SYS_munmap, page, PG), 0);
 	return result;
+}
+
+/*
+ * More than there is: OVERLOAD_HOGS tasks that together write to more memory
+ * than the free RAM and all of the swap. One has to be killed for it, soon,
+ * and meanwhile the rest of the system answers: a task that starts another,
+ * which writes to new pages of its own and has the kernel write to more,
+ * takes OVERLOAD_ANSWER_MS at most and sees no error.
+ */
+
+/* Writes its pages over and over, out of order, until something kills it. */
+static void overload_hog(long pages)
+{
+	unsigned long at = 1;
+	volatile long *p;
+	long a = map_anon(pages, PROT_READ | PROT_WRITE);
+
+	/* The run fails if memory runs out for any other name. */
+	if (a < 0 || S5(SYS_prctl, PR_SET_NAME, "conf-oom", 0, 0, 0) != 0)
+		rt_exit(2);
+	p = (volatile long *)a;
+	for (;;)
+	{
+		at = at * 6364136223846793005UL + 1442695040888963407UL;
+		p[(at >> 33) % (unsigned long)pages * (PG / 8)] = (long)at;
+	}
+}
+
+/* How long a new task and its new pages take, in ms, or an error. */
+static long overload_probe(void)
+{
+	long start = rt_now_ms();
+	int status = 0;
+	long pid = rt_fork();
+	long a;
+	long i;
+
+	if (pid < 0)
+		return pid;
+	if (pid == 0)
+	{
+		a = map_anon(2 * OVERLOAD_PROBE_PAGES, PROT_READ | PROT_WRITE);
+		if (a < 0)
+			rt_exit((int)-a);
+		for (i = 0; i < 2 * OVERLOAD_PROBE_PAGES; i += 2)
+		{
+			long r = S2(SYS_clock_gettime, CLOCK_MONOTONIC, a + i * PG);
+
+			if (r < 0)
+				rt_exit((int)-r);
+			*(volatile long *)(a + (i + 1) * PG) = i;
+		}
+		rt_exit(0);
+	}
+	if (conf_child_status(pid, &status, OVERLOAD_KILL_MS) != pid)
+		return -ETIMEDOUT;
+	if (!RT_EXITED(status) || RT_EXITCODE(status) != 0 || start < 0)
+		return RT_EXITED(status) && RT_EXITCODE(status) ? -RT_EXITCODE(status) : -EFAULT;
+	return rt_now_ms() - start;
+}
+
+int mm_overload_kills_and_answers(void)
+{
+	long pids[OVERLOAD_HOGS];
+	struct sysinfo si;
+	const char *area = NULL;
+	char line[96];
+	long slowest = 0;
+	long killed = 0;
+	long start;
+	long pages;
+	long page;
+	long fd;
+	long ms;
+	long pid;
+	int status = 0;
+	int i;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	OK(page, map_anon(1, PROT_READ | PROT_WRITE));
+	fd = pressure_disk(&area, (unsigned char *)page);
+	if (fd < 0)
+		return CONF_TCONF;
+	EXPECT(swap_make(fd, (char *)page, (unsigned int)(PRESSURE_DISK_MIN / PG - 1)), CONF_PASS);
+	EXPECT(S2(SYS_swapon, area, 0), 0);
+	OK(i, S1(SYS_sysinfo, &si));
+	pages = (long)((si.freeram + si.freeswap) * si.mem_unit / PG) * 3 / 2 / OVERLOAD_HOGS;
+	start = rt_now_ms();
+	for (i = 0; i < OVERLOAD_HOGS; i++)
+	{
+		pids[i] = rt_fork();
+		if (pids[i] == 0)
+			overload_hog(pages);
+	}
+	while (!killed && rt_now_ms() - start < OVERLOAD_KILL_MS)
+	{
+		ms = overload_probe();
+		if (ms < 0 || ms > slowest)
+			slowest = ms;
+		if (ms < 0)
+			break;
+		pid = rt_wait(-1, &status, WNOHANG);
+		if (pid > 0)
+			killed = rt_now_ms() - start;
+		for (i = 0; i < OVERLOAD_HOGS; i++)
+		{
+			if (pids[i] == pid)
+				pids[i] = 0;
+		}
+		rt_sleep_ms(20);
+	}
+	for (i = 0; i < OVERLOAD_HOGS; i++)
+	{
+		if (pids[i] > 0)
+		{
+			(void)S2(SYS_kill, pids[i], SIGKILL);
+			(void)rt_wait(pids[i], NULL, 0);
+		}
+	}
+	line[0] = '\0';
+	rt_cat(line, sizeof(line), "# mm_overload: killed after ms ");
+	rt_catn(line, sizeof(line), killed);
+	rt_cat(line, sizeof(line), ", slowest answer ms ");
+	rt_catn(line, sizeof(line), slowest);
+	rt_cat(line, sizeof(line), "\n");
+	(void)S3(SYS_write, 1, line, rt_strlen(line));
+	EXPECT(pressure_disk_done(fd, area, (unsigned char *)page), CONF_PASS);
+	EXPECT(S2(SYS_munmap, page, PG), 0);
+	CHECK(killed > 0);
+	CHECK(RT_SIGNALED(status) && RT_TERMSIG(status) == SIGKILL);
+	CHECK(slowest >= 0 && slowest <= OVERLOAD_ANSWER_MS);
+	return CONF_PASS;
 }
 
 /* Does /proc/swaps hold @want? */
