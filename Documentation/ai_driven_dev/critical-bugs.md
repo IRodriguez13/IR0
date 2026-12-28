@@ -240,3 +240,25 @@ search. Keep entries short; the commit holds the details.
   echo of the typed command already contained, so it killed QEMU ~30 s
   later; under TCG that looked like a guest reset. Make the token in the
   command differ from the one in its output (`"@@""rc0"`).
+
+### The boot code left its CPU and never came back (2026-12-28)
+
+- **Symptom:** `smoke-x86-usb-hid` stopped after the first console line,
+  before "/sbin/init loaded", in two gates out of four. Every CPU idle.
+- **Why it was hard:** 0 hangs in 170 boots with KVM, about 1 in 55 under
+  TCG, which is what that gate uses. All CPUs halted looks like a lost
+  interrupt.
+- **Root cause:** the boot code ran on a stack that was no task's. When
+  another CPU held a mutex it wanted, `schedule()` switched away and had
+  nowhere to save it.
+- **Found by:** QEMU's `gdbserver` on a hung VM, listing every task and each
+  CPU's stack: init created but never queued, and CPU 0 in the idle task's
+  own stack instead of `kmain()`.
+- **Fix:** the boot code is the boot CPU's idle task (Linux `init_task`),
+  and its waits halt the CPU.
+- **Trap met on the way:** the first fix waited by calling `schedule()` in a
+  loop. The new test passed, but took 20 s under TCG: the loop kept the timer
+  interrupt out of the CPU that runs the timers. Read how long a test took,
+  not only whether it passed.
+- **Prevention:** `sched.boot_blocks`, with a time limit. Repeat a failure
+  with the gate's own accelerator before calling it a one-off.
