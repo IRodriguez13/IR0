@@ -9,6 +9,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::dma::DmaBuf;
 use crate::errno::{Result, EINVAL, EMSGSIZE, ENOBUFS, ENODEV, ENOSPC};
+use crate::heap::HeapArray;
 use crate::irq::{self, Handler, Registration};
 use crate::klog;
 use crate::net::{self, NetDev, ETH_ALEN};
@@ -19,7 +20,8 @@ const MAX_CARDS: usize = 4;
 const RX_QUEUE: u16 = 0;
 const TX_QUEUE: u16 = 1;
 const RX_SLOTS: u16 = 64;
-const TX_SLOTS: u16 = 32;
+/// More than a full TCP window of segments (45), with the ACKs beside it.
+const TX_SLOTS: u16 = 128;
 /// The device's MAC address is in its configuration space.
 const F_MAC: u64 = 1 << 5;
 /// struct virtio_net_hdr_v1 (num_buffers included with VERSION_1).
@@ -32,7 +34,7 @@ const ETH_HLEN: usize = 14;
 struct Ring {
     queue: Queue,
     /// The buffer of each descriptor the device holds, by head index.
-    bufs: [Option<DmaBuf>; RX_SLOTS as usize],
+    bufs: HeapArray<Option<DmaBuf>>,
 }
 
 /// The receive side: what the interrupt and the stack's polls look at.
@@ -47,7 +49,7 @@ struct Rx {
 struct Tx {
     transport: Transport,
     ring: Ring,
-    free: [Option<DmaBuf>; TX_SLOTS as usize],
+    free: HeapArray<Option<DmaBuf>>,
 }
 
 /// Locks in that order: rx, then tx.
@@ -197,22 +199,18 @@ fn mac_of(transport: &Transport, features: u64) -> [u8; ETH_ALEN] {
 }
 
 /// Both queues, every receive buffer offered (not yet notified: that
-/// waits for DRIVER_OK), and the send buffers. Built in place in the card:
-/// the rings are kilobytes, too much for a boot stack to move around.
+/// waits for DRIVER_OK), and the send buffers. Their tables are on the heap:
+/// they are kilobytes, too much for a boot stack.
 fn start(card: &Card, transport: Transport) -> Result {
     let queues = transport
         .queue(RX_QUEUE, RX_SLOTS)
         .and_then(|rx| Ok((rx, transport.queue(TX_QUEUE, TX_SLOTS)?)));
     let (rx_queue, tx_queue) = queues.inspect_err(|_| transport.fail())?;
-    *card.tx.lock() = Some(Tx {
-        transport,
-        ring: Ring { queue: tx_queue, bufs: [const { None }; RX_SLOTS as usize] },
-        free: [const { None }; TX_SLOTS as usize],
-    });
-    *card.rx.lock() = Some(Rx {
-        ring: Ring { queue: rx_queue, bufs: [const { None }; RX_SLOTS as usize] },
-        dev: None,
-    });
+    let slots = |n: u16| HeapArray::new(n.into(), |_| None);
+    let tables = slots(RX_SLOTS).and_then(|rx| Ok((rx, slots(TX_SLOTS)?, slots(TX_SLOTS)?)));
+    let (rx_bufs, tx_bufs, free) = tables.inspect_err(|_| transport.fail())?;
+    *card.tx.lock() = Some(Tx { transport, ring: Ring { queue: tx_queue, bufs: tx_bufs }, free });
+    *card.rx.lock() = Some(Rx { ring: Ring { queue: rx_queue, bufs: rx_bufs }, dev: None });
     let filled = (|| -> Result {
         if let Some(rx) = card.rx.lock().as_mut() {
             for _ in 0..rx.ring.queue.size() {
