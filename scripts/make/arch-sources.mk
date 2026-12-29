@@ -20,6 +20,7 @@ ARCH_OBJS_X86_64 = \
 	arch/x86-64/sources/ldt.o \
 	arch/x86-64/sources/tls.o \
 	arch/x86-64/sources/ia32_syscall.o \
+	arch/x86-64/sources/sys_ia32.o \
 	arch/x86-64/sources/segment.o \
 	arch/x86-64/sources/tss.o \
 	arch/x86-64/sources/early.o \

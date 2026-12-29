@@ -21,6 +21,7 @@
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/vfs.h>
+#include <ir0/compat.h>
 #include <ir0/copy_user.h>
 #include <ir0/elf_loader.h>
 #include <ir0/files_struct.h>
@@ -240,6 +241,20 @@ static int exec_vector_alloc(struct exec_args *args, long count, char ***out)
 	return 0;
 }
 
+/* Pointer @i of the user vector @uvec, in the layout of the caller's ABI. */
+static int get_user_arg_ptr(char *const *uvec, long i, const char **uptr)
+{
+	compat_uptr_t cptr;
+
+	if (!in_compat_syscall())
+		return copy_from_user(uptr, uvec + i, sizeof(*uptr));
+	if (copy_from_user(&cptr, (const compat_uptr_t *)uvec + i,
+			   sizeof(cptr)) != 0)
+		return -EFAULT;
+	*uptr = compat_ptr(cptr);
+	return 0;
+}
+
 /* Pointers in the NULL-terminated user vector @uvec, or -EFAULT / -E2BIG. */
 static long exec_count_user(char *const *uvec)
 {
@@ -253,8 +268,7 @@ static long exec_count_user(char *const *uvec)
 	{
 		const char *uptr;
 
-		if (copy_from_user(&uptr, (const char *)uvec + i * sizeof(char *),
-				   sizeof(uptr)) != 0)
+		if (get_user_arg_ptr(uvec, i, &uptr) != 0)
 			return -EFAULT;
 		if (!uptr)
 			return i;
@@ -284,8 +298,7 @@ static int exec_copy_strings(struct exec_args *args, char *const *uvec,
 		long limit;
 		long len;
 
-		if (copy_from_user(&uptr, (const char *)uvec + i * sizeof(char *),
-				   sizeof(uptr)) != 0)
+		if (get_user_arg_ptr(uvec, i, &uptr) != 0)
 			return -EFAULT;
 		/* Another thread may shorten the vector under us (Linux too). */
 		if (!uptr)

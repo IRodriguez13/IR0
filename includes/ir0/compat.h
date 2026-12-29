@@ -33,6 +33,12 @@ static inline void *compat_ptr(compat_uptr_t uptr)
 	return (void *)(uintptr_t)uptr;
 }
 
+struct compat_iovec
+{
+	compat_uptr_t iov_base;
+	uint32_t iov_len;
+};
+
 /*
  * One system call of the 32-bit ABI. Its arguments are the low halves of the
  * registers, zero-extended.

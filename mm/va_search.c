@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <config.h>
+#include <ir0/compat.h>
 #include <ir0/mm.h>
 #include <ir0/mm_range.h>
 #include <ir0/paging.h>
@@ -76,6 +77,9 @@ uintptr_t mm_pick_free_va_topdown(process_t *proc, size_t length)
 	const struct mmap_region *top;
 	uintptr_t va;
 
+	/* The caller gets it in a register of 32 bits. */
+	if (in_compat_syscall() && limit > COMPAT_TASK_SIZE)
+		limit = COMPAT_TASK_SIZE;
 	if (!root)
 		return hole_top(USER_MMAP_START, limit, USER_MMAP_START, limit, length);
 	top = rb_entry(root, struct mmap_region, vm_rb);

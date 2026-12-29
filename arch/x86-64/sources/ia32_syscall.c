@@ -94,10 +94,11 @@ static int adapt_loff_t(uint64_t args[6])
 	return 0;
 }
 
-/* pread64 and pwrite64: a loff_t after the buffer and its length. */
+/* pread64, preadv and their pairs: a loff_t after the buffers. */
 static int adapt_pread64(uint64_t args[6])
 {
 	args[3] = arg_u64(args[3], args[4]);
+	args[4] = 0;
 	return 0;
 }
 
@@ -245,6 +246,7 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_creat] = NATIVE(CREAT),
 	[__NR_link] = NATIVE(LINK),
 	[__NR_unlink] = NATIVE(UNLINK),
+	[__NR_execve] = NATIVE(EXECVE),
 	[__NR_chdir] = NATIVE(CHDIR),
 	[__NR_mknod] = NATIVE(MKNOD),
 	[__NR_chmod] = NATIVE(CHMOD),
@@ -286,6 +288,8 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR__llseek] = IA32(ia32_llseek),
 	[__NR_flock] = NATIVE(FLOCK),
 	[__NR_msync] = NATIVE(MSYNC),
+	[__NR_readv] = NATIVE(READV),
+	[__NR_writev] = NATIVE(WRITEV),
 	[__NR_getsid] = NATIVE(GETSID),
 	[__NR_fdatasync] = NATIVE(FDATASYNC),
 	[__NR_mlock] = NATIVE(MLOCK),
@@ -305,6 +309,9 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_mmap2] = ADAPT(MMAP, adapt_mmap2),
 	[__NR_truncate64] = ADAPT(TRUNCATE, adapt_loff_t),
 	[__NR_ftruncate64] = ADAPT(FTRUNCATE, adapt_loff_t),
+	[__NR_stat64] = NATIVE(STAT),
+	[__NR_lstat64] = NATIVE(LSTAT),
+	[__NR_fstat64] = NATIVE(FSTAT),
 	[__NR_lchown32] = NATIVE(LCHOWN),
 	[__NR_getuid32] = NATIVE(GETUID),
 	[__NR_getgid32] = NATIVE(GETGID),
@@ -340,6 +347,7 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_mkdirat] = NATIVE(MKDIRAT),
 	[__NR_mknodat] = NATIVE(MKNODAT),
 	[__NR_fchownat] = NATIVE(FCHOWNAT),
+	[__NR_fstatat64] = NATIVE(NEWFSTATAT),
 	[__NR_unlinkat] = NATIVE(UNLINKAT),
 	[__NR_renameat] = NATIVE(RENAMEAT),
 	[__NR_linkat] = NATIVE(LINKAT),
@@ -352,9 +360,12 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_epoll_create1] = NATIVE(EPOLL_CREATE1),
 	[__NR_dup3] = NATIVE(DUP3),
 	[__NR_pipe2] = NATIVE(PIPE2),
+	[__NR_preadv] = ADAPT(PREADV, adapt_pread64),
+	[__NR_pwritev] = ADAPT(PWRITEV, adapt_pread64),
 	[__NR_prlimit64] = NATIVE(PRLIMIT64),
 	[__NR_getrandom] = NATIVE(GETRANDOM),
 	[__NR_memfd_create] = NATIVE(MEMFD_CREATE),
+	[__NR_execveat] = NATIVE(EXECVEAT),
 	[__NR_copy_file_range] = NATIVE(COPY_FILE_RANGE),
 	[__NR_statx] = NATIVE(STATX),
 	[__NR_clock_gettime64] = NATIVE(CLOCK_GETTIME),

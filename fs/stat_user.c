@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/stat_user.h>
+#include <ir0/compat.h>
 #include <ir0/copy_user.h>
 #include <ir0/user_namespace.h>
 #include <string.h>
@@ -44,6 +45,8 @@ int ir0_copy_stat_to_user(void *user_buf, const stat_t *kst)
 
     if (!user_buf || !kst)
         return -1;
+    if (in_compat_syscall())
+        return cp_stat64(user_buf, kst);
 
     ir0_stat_to_user(kst, &ust);
     if (copy_to_user(user_buf, &ust, sizeof(ust)) != 0)

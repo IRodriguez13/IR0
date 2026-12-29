@@ -11,6 +11,7 @@
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
+#include <ir0/compat.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
@@ -37,6 +38,31 @@ void iov_iter_kvec(struct iov_iter *i, struct iovec *iov, void *kbuf,
 	i->kernel = 1;
 }
 
+/* The array itself, in the layout of the caller's ABI. */
+static int iovec_from_user(struct iovec *iov, const struct iovec *uvec,
+			   size_t nr_segs)
+{
+	const struct compat_iovec *cvec = (const struct compat_iovec *)uvec;
+	struct compat_iovec v;
+	size_t seg;
+
+	if (!in_compat_syscall())
+		return nr_segs && copy_from_user(iov, uvec,
+						 nr_segs * sizeof(*iov)) != 0 ?
+			       -EFAULT : 0;
+	for (seg = 0; seg < nr_segs; seg++)
+	{
+		if (copy_from_user(&v, &cvec[seg], sizeof(v)) != 0)
+			return -EFAULT;
+		/* Negative as the ssize_t of 32 bits. */
+		if ((int32_t)v.iov_len < 0)
+			return -EINVAL;
+		iov[seg].iov_base = compat_ptr(v.iov_base);
+		iov[seg].iov_len = v.iov_len;
+	}
+	return 0;
+}
+
 int import_iovec(const struct iovec *uvec, size_t nr_segs,
 		 struct iovec **iovp, struct iov_iter *i)
 {
@@ -44,7 +70,7 @@ int import_iovec(const struct iovec *uvec, size_t nr_segs,
 	struct iovec *heap = NULL;
 	size_t total = 0;
 	size_t seg;
-	int err = 0;
+	int err;
 
 	*iovp = NULL;
 	if (nr_segs > IR0_UIO_MAXIOV)
@@ -56,9 +82,7 @@ int import_iovec(const struct iovec *uvec, size_t nr_segs,
 			return -ENOMEM;
 		iov = heap;
 	}
-	if (nr_segs &&
-	    copy_from_user(iov, uvec, nr_segs * sizeof(*iov)) != 0)
-		err = -EFAULT;
+	err = iovec_from_user(iov, uvec, nr_segs);
 	for (seg = 0; seg < nr_segs && !err; seg++)
 	{
 		if ((ssize_t)iov[seg].iov_len < 0)
