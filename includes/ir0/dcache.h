@@ -41,6 +41,7 @@ struct dentry
 	struct super_block *d_sb;
 	struct inode *d_inode;
 	int d_count;
+	unsigned int d_children; /* the dentries whose d_parent this is */
 	unsigned int d_flags;
 	unsigned int d_hash;
 	struct dentry *d_hnext;

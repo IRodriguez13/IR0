@@ -148,6 +148,7 @@ static void d_kill(struct dentry *d)
 		if (!parent)
 			return;
 		flags = ir0_spin_lock_irqsave(&dcache_lock);
+		parent->d_children--;
 		d = --parent->d_count == 0 ? parent : NULL;
 		ir0_spin_unlock_irqrestore(&dcache_lock, flags);
 	}
@@ -326,6 +327,7 @@ struct dentry *d_add(struct dentry *parent, const char *name, size_t len,
 		return found;
 	}
 	parent->d_count++;
+	parent->d_children++;
 	d_rehash(d);
 	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
 	return d;
@@ -349,6 +351,9 @@ static struct dentry *d_unhash_tree(struct dentry *top)
 	struct dentry *next;
 	struct dentry *d;
 
+	/* Most names have nothing below them. */
+	if (top->d_children == 0)
+		return d_unhash(top) ? top : NULL;
 	for (d = dcache_lru_head; d; d = next)
 	{
 		next = d->d_lru_next;
