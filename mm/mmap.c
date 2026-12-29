@@ -321,8 +321,13 @@ int mm_apply_vma_prot(process_t *p, uintptr_t start, uintptr_t end, int prot)
 		return -ENOMEM;
 	for (vma = process_mmap_list(p); vma; vma = vma->next)
 	{
-		if ((uintptr_t)vma->addr >= start && (uintptr_t)vma->addr < end)
-			vma->prot = prot;
+		if ((uintptr_t)vma->addr < start || (uintptr_t)vma->addr >= end)
+			continue;
+		/* Written and then made read-only, as RELRO is. */
+		if (vma->file && !(vma->flags & MAP_SHARED) &&
+		    (vma->prot & PROT_WRITE) && !(prot & PROT_WRITE))
+			vma->vm_flags |= VMA_WAS_WRITABLE;
+		vma->prot = prot;
 	}
 	vma_merge(p->mm, start, end);
 	return 0;

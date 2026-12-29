@@ -1970,6 +1970,78 @@ int smp_core_dump_with_threads(void)
 	return CONF_PASS;
 }
 
+#define CORE_PHDRS 64
+
+/* p_filesz of the segment at @addr of the file "core"; -1 without one. */
+static long core_filesz_at(unsigned long addr)
+{
+	static Elf64_Phdr ph[CORE_PHDRS];
+	Elf64_Ehdr eh;
+	long fd = S4(SYS_openat, AT_FDCWD, "core", O_RDONLY, 0);
+	long size = -1;
+	int i;
+
+	if (fd < 0)
+		return -1;
+	if (S3(SYS_read, fd, &eh, sizeof(eh)) == sizeof(eh) &&
+	    eh.e_phnum <= CORE_PHDRS &&
+	    S4(SYS_pread64, fd, ph, sizeof(ph[0]) * eh.e_phnum, eh.e_phoff) ==
+		    (long)sizeof(ph[0]) * eh.e_phnum)
+	{
+		for (i = 0; i < eh.e_phnum; i++)
+		{
+			if (ph[i].p_type == PT_LOAD && ph[i].p_vaddr == addr)
+				size = (long)ph[i].p_filesz;
+		}
+	}
+	S1(SYS_close, fd);
+	return size;
+}
+
+/*
+ * A private file mapping that was written and then made read-only, as the
+ * RELRO of every program: a core has it, for a debugger finds the shared
+ * libraries by it; and not one that only was read.
+ */
+int core_dump_relro(void)
+{
+	struct rlimit lim = { CORE_LIMIT, CORE_LIMIT };
+	volatile int *volatile bad = (volatile int *)8;
+	int status = 0;
+	long clean;
+	long fd;
+	long pid;
+	long relro;
+
+	if (!conf_guest)
+		return CONF_TCONF;	/* its core(5) may be a pipe */
+	OK(fd, S4(SYS_openat, AT_FDCWD, "relro", O_RDWR | O_CREAT | O_TRUNC,
+		  0600));
+	EXPECT(S2(SYS_ftruncate, fd, 8192), 0);
+	OK(relro, S6(SYS_mmap, 0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd,
+		     4096));
+	OK(clean, S6(SYS_mmap, 0, 4096, PROT_READ, MAP_PRIVATE, fd, 4096));
+	S1(SYS_close, fd);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "relro", 0), 0);
+	*(volatile int *)relro = 1;
+	EXPECT(S3(SYS_mprotect, relro, 4096, PROT_READ), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		S4(SYS_prlimit64, 0, RLIMIT_CORE, &lim, 0);
+		*bad = 1;
+		rt_exit(3);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, SIGSEGV | 0x80);
+	EXPECT(core_filesz_at((unsigned long)relro), 4096);
+	EXPECT(core_filesz_at((unsigned long)clean), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "core", 0), 0);
+	S2(SYS_munmap, relro, 4096);
+	S2(SYS_munmap, clean, 4096);
+	return CONF_PASS;
+}
+
 static long g_crash_fd;
 
 /* A thread of a crashing process: maps and unmaps a file until it ends. */

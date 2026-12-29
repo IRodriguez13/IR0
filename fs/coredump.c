@@ -468,7 +468,9 @@ static int core_collect(struct core_vma *v, const process_t *p)
 		v[nr].dump = (r->vm_flags & VMA_DONTDUMP) ? 0 :
 			     core_dump_size(process_pgd(p), v[nr].start,
 					    v[nr].end, anon, shared,
-					    (r->prot & PROT_WRITE) != 0, r->pgoff);
+					    (r->prot & PROT_WRITE) ||
+					    (r->vm_flags & VMA_WAS_WRITABLE),
+					    r->pgoff);
 		nr++;
 	}
 	return nr;
