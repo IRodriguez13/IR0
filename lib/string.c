@@ -26,6 +26,7 @@
 
 #include "../includes/ir0/kasan.h"
 #include "../includes/string.h"
+#include <asm/string.h>
 
 /* Compiler optimization hints */
 #define likely(x) __builtin_expect(!!(x), 1)
@@ -274,65 +275,13 @@ char *strstr(const char *haystack, const char *needle)
 
 void *memset(void *ptr, int value, size_t num)
 {
-    unsigned char *p = (unsigned char *)ptr;
-    unsigned char byte = (unsigned char)value;
-    word_t word;
-
-    if (num == 0)
-        return ptr;
-
-    while (num > 0 && ((uintptr_t)p & (WORD_BYTES - 1)))
-    {
-        *p++ = byte;
-        num--;
-    }
-
-    word = (word_t)byte * WORD_ONES;
-    while (num >= WORD_BYTES)
-    {
-        *(word_t *)p = word;
-        p += WORD_BYTES;
-        num -= WORD_BYTES;
-    }
-    while (num-- > 0)
-        *p++ = byte;
-
+    __memset(ptr, (unsigned char)value, num);
     return ptr;
 }
 
 void *memcpy(void *dest, const void *src, size_t num)
 {
-    unsigned char *d = (unsigned char *)dest;
-    const unsigned char *s = (const unsigned char *)src;
-
-    if (num == 0)
-        return dest;
-
-    /*
-     * Word copies need both pointers aligned.  Walk a matching offset
-     * down to the next word boundary, then copy whole words; a pair with
-     * different offsets stays on the byte path.
-     */
-    if (((uintptr_t)d & (WORD_BYTES - 1)) ==
-        ((uintptr_t)s & (WORD_BYTES - 1)))
-    {
-        while (num > 0 && ((uintptr_t)d & (WORD_BYTES - 1)))
-        {
-            *d++ = *s++;
-            num--;
-        }
-        while (num >= WORD_BYTES)
-        {
-            *(word_t *)d = *(const word_t *)s;
-            d += WORD_BYTES;
-            s += WORD_BYTES;
-            num -= WORD_BYTES;
-        }
-    }
-
-    while (num-- > 0)
-        *d++ = *s++;
-
+    __memcpy(dest, src, num);
     return dest;
 }
 
