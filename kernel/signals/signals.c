@@ -1212,13 +1212,10 @@ static int signal_setup_frame(process_t *p, int sig,
 	return SIGFRAME_OK;
 }
 
-/*
- * Linux force_sigsegv(): a handler frame that cannot be set up becomes
- * SIGSEGV. Failing to set up SIGSEGV itself, or having no SIGSEGV handler,
- * terminates the task.
- */
-static void signal_force_segv(process_t *p, int sig)
+void force_sigsegv(int sig)
 {
+	process_t *p = process_get_current();
+
 	if (sig == SIGSEGV || !signals_has_user_handler(p, SIGSEGV))
 		signal_exit_current(SIGSEGV);
 	signal_raise(p, SIGSEGV);
@@ -1578,7 +1575,7 @@ static int handle_signal(process_t *p, int sig, const struct k_sigaction *ka,
 	if (signal_setup_frame(p, sig, ka, &ctx, info, &setup) != SIGFRAME_OK)
 	{
 		/* Linux force_sigsegv(): no frame, no handler. */
-		signal_force_segv(p, sig);
+		force_sigsegv(sig);
 		return 0;
 	}
 

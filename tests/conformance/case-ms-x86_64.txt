@@ -830,4 +830,6 @@ x86_int80_from_64bit 6
 x86_ia32_ptrace 19
 x86_ia32_restart 260
 x86_ptrace_call_number 5
+x86_sigreturn_restarts_nothing 8
 sig_mask_after_nested_handler 2
+sig_sigreturn_without_frame 4

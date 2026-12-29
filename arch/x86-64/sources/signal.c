@@ -25,6 +25,8 @@
 #include <string.h>
 #include "fpu_xstate.h"
 
+/* orig_rax of what is no system call (Linux orig_ax). */
+#define NO_SYSCALL UINT64_MAX
 /* Linux uc_flags: uc_mcontext.fpregs points at XSAVE state. */
 #define UC_FP_XSTATE 0x1UL
 /* The frame has SS, which rt_sigreturn restores. */
@@ -140,7 +142,7 @@ void signal_fill_sigcontext_from_irq_frame(struct sigcontext *ctx,
 	ctx->rdx = frame[-3];
 	ctx->rcx = frame[-2];
 	ctx->rax = frame[-1];
-	ctx->orig_rax = 0;
+	ctx->orig_rax = NO_SYSCALL;
 	ctx->rip = frame[2];
 	ctx->cs = frame[3];
 	ctx->rflags = frame[4];
@@ -314,6 +316,8 @@ void ucontext_import(const void *image, uint64_t user_va,
 	ctx->rsp = uc->gregs[15];
 	ctx->rip = uc->gregs[16];
 	ctx->rflags = uc->gregs[17];
+	/* Whatever the frame says: a restart would run a forged call. */
+	ctx->orig_rax = NO_SYSCALL;
 	/* cs, gs, fs, ss: 16 bits each. Linux restores neither gs nor fs. */
 	ctx->cs = (uc->gregs[18] & 0xffffU) | SEGMENT_RPL_MASK;
 	ctx->ss = (uc->gregs[18] >> 48) | SEGMENT_RPL_MASK;

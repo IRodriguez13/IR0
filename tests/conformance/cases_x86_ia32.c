@@ -9,6 +9,8 @@
 
 #ifdef __x86_64__
 
+#include <ucontext.h>
+
 #define WAIT_MS 10000L
 
 /* Numbers of i386. */
@@ -549,6 +551,112 @@ int x86_ptrace_call_number(void)
 	return CONF_PASS;
 }
 
+#define ERESTARTSYS_	512
+#define NR_RT_SIGRETURN	15
+
+static volatile int g_second;
+
+static void on_second(int sig)
+{
+	g_second++;
+}
+
+/*
+ * The frame says that the call to restart is exit_group and that it was
+ * interrupted. A kernel that keeps the number of the call in the frame has it
+ * right before RIP.
+ */
+static void forge_restart(int sig, siginfo_t *info, void *context)
+{
+	ucontext_t *uc = context;
+	greg_t *greg = uc->uc_mcontext.gregs;
+	unsigned long *word = __builtin_frame_address(0);
+
+	for (; word + 1 < (unsigned long *)context; word++)
+	{
+		if (word[0] == SYS_kill &&
+		    word[1] == (unsigned long)greg[REG_RIP])
+			word[0] = SYS_exit_group;
+	}
+	greg[REG_RAX] = -ERESTARTSYS_;
+	greg[REG_RDI] = 3;
+	/* One that waits for the return, so that there is work on the way. */
+	(void)S2(SYS_kill, S0(SYS_getpid), SIGUSR2);
+}
+
+/* 0 when the return from the handler is only that. */
+static int forged_return(void)
+{
+	struct ksigaction old;
+
+	rt_sigaction(SIGUSR2, on_second, SA_RESTART, &old);
+	rt_sigaction(SIGUSR1, (void (*)(int))(uintptr_t)forge_restart, SA_SIGINFO, &old);
+	S4(SYS_rt_sigaction, SIGUSR1, 0, &old, 8);
+	old.mask = 1UL << (SIGUSR2 - 1);
+	S4(SYS_rt_sigaction, SIGUSR1, &old, 0, 8);
+	if (S2(SYS_kill, S0(SYS_getpid), SIGUSR1) != -ERESTARTSYS_)
+		return 1;
+	return g_second == 1 ? 0 : 2;
+}
+
+/*
+ * A signal frame starts no system call again, whatever is written there: the
+ * return from the handler leaves none to restart (Linux orig_ax -1).
+ */
+int x86_sigreturn_restarts_nothing(void)
+{
+	unsigned long regs[PTREG_COUNT];
+	int in_sigreturn = 0;
+	int seen = 0;
+	int status = 0;
+	int traced;
+	int i;
+	long pid;
+
+	for (traced = 0; traced < 2; traced++)
+	{
+		pid = rt_fork();
+		CHECK(pid >= 0);
+		if (pid == 0)
+		{
+			if (traced)
+			{
+				S4(SYS_ptrace, 0, 0, 0, 0);
+				S2(SYS_kill, S0(SYS_getpid), SIGSTOP);
+			}
+			rt_exit(forged_return());
+		}
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+		if (!traced)
+			EXPECT(status, 0);
+	}
+	EXPECT(pt_call(PT_SETOPTIONS_, pid, 0, (void *)PT_O_SYSGOOD), 0);
+	for (i = 0; i < 64; i++)
+	{
+		int sig = status >> 8 & 0xff;
+
+		if ((status & 0xff) != 0x7f)
+			break;
+		if (sig == SIGSTOP || sig == (SIGTRAP | 0x80))
+			sig = 0;
+		EXPECT(S4(SYS_ptrace, PT_SYSCALL_, pid, 0, sig), 0);
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+		if (status >> 8 != (SIGTRAP | 0x80))
+			continue;
+		EXPECT(pt_call(PT_GETREGS_, pid, 0, regs), 0);
+		if (in_sigreturn)
+		{
+			EXPECT(regs[PTREG_ORIG_RAX], -1);
+			seen++;
+		}
+		in_sigreturn = !in_sigreturn &&
+			       regs[PTREG_ORIG_RAX] == NR_RT_SIGRETURN;
+	}
+	EXPECT(status, 0);
+	EXPECT(seen, 2);
+	return CONF_PASS;
+}
+
 /* A read that a stop interrupts goes on after it: int $0x80 runs again. */
 int x86_ia32_restart(void)
 {
@@ -608,5 +716,6 @@ X86_ONLY(x86_int80_from_64bit)
 X86_ONLY(x86_ia32_ptrace)
 X86_ONLY(x86_ia32_restart)
 X86_ONLY(x86_ptrace_call_number)
+X86_ONLY(x86_sigreturn_restarts_nothing)
 
 #endif

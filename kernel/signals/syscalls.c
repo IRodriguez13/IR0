@@ -758,7 +758,7 @@ int64_t sys_sigreturn(void)
 	if (copy_from_user(&user_frame, (const void *)(uintptr_t)user_sp,
 			   sizeof(user_frame)) != 0)
 	{
-		signal_raise(process_get_current(), SIGSEGV);
+		force_sigsegv(0);
 		return -EFAULT;
 	}
 	restored = user_frame.ctx;
@@ -769,8 +769,7 @@ int64_t sys_sigreturn(void)
 			     &restored, &mask);
 	if (!signal_sigcontext_validate_and_sanitize(restore_ctx))
 	{
-		/* Linux force_sig(SIGSEGV), delivered on the way out. */
-		signal_raise(process_get_current(), SIGSEGV);
+		force_sigsegv(0);
 		return -EFAULT;
 	}
 

@@ -1485,6 +1485,58 @@ int sig_mask_after_nested_handler(void)
 	return CONF_PASS;
 }
 
+/* rt_sigreturn(2) with the stack at 0, and exit(3) if that returns. */
+static void sigreturn_at_0(void)
+{
+#ifdef __x86_64__
+	__asm__ volatile("xorl %%esp, %%esp\n\t"
+			 "syscall\n\t"
+			 "movl $3, %%edi\n\t"
+			 "movl %0, %%eax\n\t"
+			 "syscall"
+			 : : "i"(SYS_exit_group), "a"(SYS_rt_sigreturn));
+#else
+	register long nr __asm__("x8") = SYS_rt_sigreturn;
+
+	__asm__ volatile("mov sp, %2\n\t"
+			 "svc #0\n\t"
+			 "mov x0, #3\n\t"
+			 "mov x8, %1\n\t"
+			 "svc #0"
+			 : : "r"(nr), "i"(SYS_exit_group), "r"(0L));
+#endif
+}
+
+/*
+ * rt_sigreturn(2) without a frame to read is SIGSEGV, that a program cannot
+ * put off by blocking or ignoring it.
+ */
+int sig_sigreturn_without_frame(void)
+{
+	unsigned long set = SIGBIT(SIGSEGV);
+	int status = 0;
+	int ignore;
+	long pid;
+	long r;
+
+	for (ignore = 0; ignore < 2; ignore++)
+	{
+		OK(pid, rt_fork());
+		if (pid == 0)
+		{
+			if (ignore)
+				rt_sigaction(SIGSEGV, SIG_IGN, 0, 0);
+			else
+				S4(SYS_rt_sigprocmask, SIG_BLOCK, &set, 0, 8);
+			sigreturn_at_0();
+		}
+		OK(r, conf_child_status(pid, &status, WAIT_MS));
+		CHECK(RT_SIGNALED(status));
+		EXPECT(RT_TERMSIG(status), SIGSEGV);
+	}
+	return CONF_PASS;
+}
+
 int sig_sigsuspend(void)
 {
 	unsigned long set = SIGBIT(SIGUSR1);

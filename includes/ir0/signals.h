@@ -486,6 +486,13 @@ void signal_delay_for_forks(const process_t *leader, int sig);
  */
 void signal_group_stop_check(process_t *t);
 
+/*
+ * Linux force_sigsegv(): the caller gets SIGSEGV on its way to user mode, as
+ * no frame of @sig's handler could be set up or read back (@sig 0: whose is
+ * not known). Without a handler that can take it, or when it was SIGSEGV's
+ * own frame, that ends the process.
+ */
+void force_sigsegv(int sig);
 /* Mark @sig, without a siginfo, pending for the thread @t; wakes nobody. */
 void signal_raise(process_t *t, int sig);
 /**
