@@ -18,21 +18,28 @@
 #include <ir0/vma.h>
 #include <ir0/vmstat.h>
 
-/* Pages that a pass frees at least, and looks at together (Linux SWAP_CLUSTER_MAX). */
-#define SCAN_BATCH 32U
+#define SCAN_BATCH MM_RECLAIM_BATCH
 /*
  * Turns over all of memory before a pass gives up. In the first ones a page
  * that was used since the last look stays, and has to be used again to stay the
  * next time; in the last none does.
  */
 #define SCAN_TURNS 3U
+/*
+ * The share of RAM in pages of files, as 1/n, under which the used ones stay in
+ * the last turn too: they are the code that runs, and is read back at once.
+ * Without it a system out of memory reads its programs for ever instead of
+ * ending one (Linux sc->file_is_tiny, and MGLRU's min_ttl_ms).
+ */
+#define SCAN_FEW_FILES 16U
 
 /* What a pass takes, besides pages of files. */
 struct scan_control
 {
 	bool swap; /* there is room for private pages */
-	bool old;  /* leave the pages that were used */
-	bool sole; /* and those of files that others have mapped */
+	bool old;  /* leave the private pages that were used */
+	bool old_files; /* leave the pages of files that were used */
+	bool sole; /* and those that others have mapped */
 };
 
 /*
@@ -59,7 +66,7 @@ static uintptr_t unmap_object_page(struct mmap_region *vma, uint64_t *pte,
 	if (!pte || !mm_pte_present(*pte) || !pte_user_page(*pte))
 		return 0;
 	/* Written through this entry, or about to be: not clean. */
-	if (pte_write(*pte) || (sc->old && ptep_test_and_clear_young(pte)))
+	if (pte_write(*pte) || (sc->old_files && ptep_test_and_clear_young(pte)))
 		return 0;
 	phys = mm_pte_phys(*pte);
 	/* The cache's reference, and that of the entry. */
@@ -209,13 +216,20 @@ static bool scan_swap_room(void)
 	return st.freeswap_pages != 0;
 }
 
+static bool scan_few_files(void)
+{
+	return global_node_page_state(NR_FILE_PAGES) <
+	       pmm_total_frames() / SCAN_FEW_FILES;
+}
+
 /*
  * One address space after the other, which many tasks may share, until @target
  * pages are free (Linux 2.4 swap_out(), and how MGLRU ages pages today).
  */
 static int vmscan_scan(void *ctx, uint64_t target, uint64_t *reclaimed)
 {
-	struct scan_control sc = { .swap = scan_swap_room(), .old = true };
+	struct scan_control sc = { .swap = scan_swap_room(), .old = true,
+				   .old_files = true };
 	unsigned int turns = 0;
 	uint64_t done = 0;
 
@@ -235,7 +249,14 @@ static int vmscan_scan(void *ctx, uint64_t target, uint64_t *reclaimed)
 			scan_turn++;
 			if (++turns == SCAN_TURNS)
 				break;
-			sc.old = turns != SCAN_TURNS - 1;
+			if (turns == SCAN_TURNS - 1)
+			{
+				sc.old = false;
+				sc.old_files = scan_few_files();
+				/* What was left before would be left again. */
+				if (sc.old_files && !sc.swap)
+					break;
+			}
 			continue;
 		}
 		if (mm->scan_turn != scan_turn)

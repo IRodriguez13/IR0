@@ -16,6 +16,9 @@
 #define RECLAIM_DROP_PAGECACHE	1U	/* clean copies of what a disk holds */
 #define RECLAIM_DROP_SLAB	2U	/* memory the kernel keeps for reuse */
 
+/* Pages that a pass frees at least, and looks at together (Linux SWAP_CLUSTER_MAX). */
+#define MM_RECLAIM_BATCH	32U
+
 struct ir0_reclaimer
 {
     const char *name;

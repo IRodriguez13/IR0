@@ -88,6 +88,15 @@ int mm_frames_at_reserve(void)
 	return free <= total / MM_RESERVE_SHARE;
 }
 
+int mm_frames_low(void)
+{
+	size_t total;
+	size_t free;
+
+	pmm_stats(&total, NULL, &free);
+	return free <= total / MM_RESERVE_SHARE + MM_RECLAIM_BATCH;
+}
+
 int mm_cache_may_grow(void)
 {
 	size_t total;

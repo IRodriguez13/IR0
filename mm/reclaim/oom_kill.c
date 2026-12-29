@@ -35,8 +35,11 @@
 
 /* How long a victim may take to go before another one is chosen. */
 #define OOM_VICTIM_MS 1000U
-/* Passes in a row that free nothing before the killer (Linux's name and value). */
-#define MAX_RECLAIM_RETRIES 16U
+/*
+ * Passes in a row that free next to nothing before the killer. Linux has 16;
+ * one here goes over all of memory twice and lets programs run in between.
+ */
+#define MAX_RECLAIM_RETRIES 4U
 
 static atomic64_t oom_kills;
 /* Held while a victim is chosen; it guards the two below. */
@@ -286,7 +289,7 @@ static int oom_out_of_memory(const process_t *origin, const char *reason,
 		 * Memory may have come back since the caller's pass, that of the
 		 * last victim to begin with (Linux __alloc_pages_may_oom()).
 		 */
-		if (!oom_victim_is_dying() && mm_frames_at_reserve())
+		if (!oom_victim_is_dying() && mm_frames_low())
 			rc = oom_kill_one(origin, reason, reclaim);
 		clear_bit_unlock(0, &oom_scan_active);
 	}
@@ -308,17 +311,19 @@ int oom_handle_alloc_failure(struct process *current, const char *site)
 
     /*
      * Linux __alloc_pages_slowpath() tries direct reclaim before the killer;
-     * it waits for a pass another task runs. A pass that frees nothing says
-     * little while there is something to reclaim: the pages may be of a task
-     * that holds its lock for a moment, so it tries some more
-     * (should_reclaim_retry()). Nothing to reclaim, or a pass of this task's
-     * own (-EBUSY): the killer, which waits for a victim that is already dying.
+     * it waits for a pass another task runs. A pass that frees less than a
+     * batch has been over all of memory: what it took is in use, a program's
+     * code to begin with, and is read back at once. It says little while there
+     * is something to reclaim: the pages may be of a task that holds its lock
+     * for a moment, so it tries some more (should_reclaim_retry()). Nothing to
+     * reclaim, or a pass of this task's own (-EBUSY): the killer, which waits
+     * for a victim that is already dying.
      */
     for (tries = 0; tries <= MAX_RECLAIM_RETRIES; tries++)
     {
-        if (mm_reclaim_run(1, GFP_KERNEL, &reclaimed) != 0)
+        if (mm_reclaim_run(MM_RECLAIM_BATCH, GFP_KERNEL, &reclaimed) != 0)
             break;
-        if (reclaimed.reclaimed_pages > 0 || !mm_frames_at_reserve())
+        if (reclaimed.reclaimed_pages >= MM_RECLAIM_BATCH || !mm_frames_low())
             return 0;
         if (reclaimed.reclaimable_pages == 0 || signal_pending(current))
             break;

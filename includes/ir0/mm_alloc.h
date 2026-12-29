@@ -27,6 +27,13 @@ uintptr_t mm_alloc_frame(gfp_t gfp);
 int mm_frames_at_reserve(void);
 
 /*
+ * Is less than a pass of reclaim left above them? The killer asks this one: a
+ * few frames that come and go are not memory that came back (Linux
+ * __alloc_pages_may_oom() looks at the high watermark).
+ */
+int mm_frames_low(void);
+
+/*
  * Is there RAM nobody uses? A cache whose pages go back to reclaim takes a new
  * one then, whatever it holds already, and reuses its oldest one otherwise
  * (Linux's low watermark).
