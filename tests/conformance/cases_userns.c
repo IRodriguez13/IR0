@@ -11,6 +11,7 @@
 #include "conf.h"
 #include <signal.h>
 #include <sys/ipc.h>
+#include <sys/mount.h>
 #include <sys/msg.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -116,10 +117,11 @@ static const char *proc_file(long pid, const char *name)
 	return rt_cat(path, sizeof(path), name);
 }
 
-/* USER_ID makes a namespace and is its root. */
-static int root_inside(void)
+/* USER_ID makes a namespace, and those of @flags, and is its root. */
+static int root_inside(unsigned long flags)
 {
-	return become(USER_ID) && S1(SYS_unshare, CONF_CLONE_NEWUSER) == 0 &&
+	return become(USER_ID) &&
+	       S1(SYS_unshare, CONF_CLONE_NEWUSER | flags) == 0 &&
 	       put("/proc/self/setgroups", "deny") == 0 &&
 	       put("/proc/self/gid_map", "0 1000 1") == 0 &&
 	       put("/proc/self/uid_map", "0 1000 1\n") == 0;
@@ -196,7 +198,7 @@ static int confined_child(void)
 	char c;
 	long fd;
 
-	STEP(10, root_inside());
+	STEP(10, root_inside(0));
 	STEP(11, S0(SYS_geteuid) == 0);
 	STEP(12, S4(SYS_openat, AT_FDCWD, "secret", O_RDONLY, 0) == -EACCES);
 	STEP(13, S4(SYS_openat, AT_FDCWD, "secret", O_WRONLY, 0) == -EACCES);
@@ -481,7 +483,7 @@ static int setid_child(void)
 	char *argv[] = { (char *)"suid", (char *)"--probe", (char *)"euid",
 			 (char *)"0", 0 };
 
-	STEP(10, root_inside());
+	STEP(10, root_inside(0));
 	S3(SYS_execve, "suid", argv, 0);
 	return 11;
 }
@@ -642,5 +644,120 @@ int userns_files(void)
 	EXPECT(put(proc_file(pid, "gid_map"), "0 100000 65536"), 0);
 	EXPECT(S1(SYS_close, go[1]), 0);
 	EXPECT(child_code(pid), CHILD_OK);
+	return CONF_PASS;
+}
+
+#define MOUNT(dev, dir, type, flags) S5(SYS_mount, dev, dir, type, flags, 0)
+
+/* A new file, closed: 0 or -errno. */
+static long touch(const char *path)
+{
+	long fd = conf_creat(path, "x");
+
+	return fd < 0 ? fd : S1(SYS_close, fd);
+}
+
+static int mounts_child(void)
+{
+	struct stat st;
+
+	STEP(10, root_inside(CONF_CLONE_NEWNS));
+	/* A tmpfs of its own, and no type that reads a disk or shows devices. */
+	STEP(11, MOUNT("none", "mine", "tmpfs", 0) == 0);
+	STEP(12, touch("mine/file") == 0);
+	STEP(13, S4(SYS_newfstatat, AT_FDCWD, "mine/file", &st, 0) == 0 &&
+		 st.st_uid == 0);
+	STEP(14, MOUNT("none", "mine", 0, MS_REMOUNT | MS_RDONLY) == 0);
+	STEP(15, touch("mine/more") == -EROFS);
+	STEP(16, S2(SYS_umount2, "mine", 0) == 0);
+	STEP(17, MOUNT("/dev/vda", "mine", "ext2", 0) == -EPERM);
+	STEP(18, MOUNT("none", "mine", "devtmpfs", 0) == -EPERM);
+	STEP(19, MOUNT("none", "mine", "devpts", 0) == -EPERM);
+	/* The pid and net namespaces are not its own. */
+	STEP(20, MOUNT("none", "mine", "proc", 0) == -EPERM);
+	STEP(21, MOUNT("none", "mine", "sysfs", 0) == -EPERM);
+
+	/* What a mount hides stays hidden. */
+	STEP(30, S4(SYS_faccessat2, AT_FDCWD, "hidden/file", F_OK, 0) == -ENOENT);
+	STEP(31, S2(SYS_umount2, "hidden", 0) == -EINVAL);
+	STEP(32, S2(SYS_umount2, "hidden", MNT_DETACH) == -EINVAL);
+	STEP(33, MOUNT("hidden", "mine", 0, MS_MOVE) == -EINVAL);
+	STEP(34, MOUNT(".", "mine", 0, MS_BIND) == -EINVAL);
+	STEP(35, MOUNT(".", "mine", 0, MS_BIND | MS_REC) == 0);
+	STEP(36, S4(SYS_faccessat2, AT_FDCWD, "mine/hidden/file", F_OK, 0) ==
+			 -ENOENT);
+	STEP(37, S2(SYS_umount2, "mine/hidden", MNT_DETACH) == -EINVAL);
+	STEP(38, S2(SYS_umount2, "mine", MNT_DETACH) == 0);
+
+	/* Read-only stays so, here and in a bind of it. */
+	STEP(40, MOUNT("none", "ro", 0, MS_REMOUNT | MS_BIND) == -EPERM);
+	STEP(41, MOUNT("none", "ro", 0, MS_REMOUNT) == -EPERM);
+	STEP(42, MOUNT("ro", "mine", 0, MS_BIND) == 0);
+	STEP(43, MOUNT("none", "mine", 0, MS_REMOUNT | MS_BIND) == -EPERM);
+	STEP(44, touch("mine/file") == -EROFS);
+	STEP(45, S2(SYS_umount2, "mine", 0) == 0);
+
+	/* Nothing goes back to where the mounts came from. */
+	STEP(50, MOUNT("none", "shared/in", "tmpfs", 0) == 0);
+	STEP(51, touch("shared/in/file") == 0);
+	return CHILD_OK;
+}
+
+/* Mounts of a user in a namespace of its own. */
+int userns_mounts(void)
+{
+	static const char *const dirs[] = { "mine", "hidden", "ro", "shared" };
+	long code;
+	size_t i;
+
+	for (i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
+		EXPECT(S3(SYS_mkdirat, AT_FDCWD, dirs[i], 0755), 0);
+	EXPECT(S5(SYS_fchownat, AT_FDCWD, "mine", USER_ID, USER_ID, 0), 0);
+	EXPECT(touch("hidden/file"), 0);
+	EXPECT(MOUNT("none", "hidden", "tmpfs", 0), 0);
+	EXPECT(MOUNT("none", "ro", "tmpfs", 0), 0);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "ro", 0777), 0);
+	EXPECT(MOUNT("none", "ro", 0, MS_REMOUNT | MS_BIND | MS_RDONLY), 0);
+	EXPECT(MOUNT("none", "shared", "tmpfs", 0), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "shared/in", 0777), 0);
+	EXPECT(MOUNT("none", "shared", 0, MS_SHARED), 0);
+
+	code = run_child(mounts_child);
+
+	EXPECT_ERR(S4(SYS_faccessat2, AT_FDCWD, "shared/in/file", F_OK, 0),
+		   ENOENT);
+	EXPECT(S2(SYS_umount2, "shared", 0), 0);
+	EXPECT(S2(SYS_umount2, "ro", 0), 0);
+	EXPECT(S2(SYS_umount2, "hidden", 0), 0);
+	EXPECT(code, CHILD_OK);
+	return CONF_PASS;
+}
+
+/* The first task of a pid namespace mounts its /proc: 0 or the errno. */
+static int proc_mounter(void)
+{
+	long pid;
+
+	if (!root_inside(CONF_CLONE_NEWNS | CONF_CLONE_NEWPID))
+		return 200;
+	pid = rt_fork();
+	if (pid == 0)
+		rt_exit((int)-MOUNT("none", "/proc", "proc", 0));
+	return pid < 0 ? 201 : (int)child_code(pid);
+}
+
+static int proc_covered(void)
+{
+	STEP(210, S1(SYS_unshare, CONF_CLONE_NEWNS) == 0);
+	STEP(211, MOUNT("none", "/", 0, MS_REC | MS_PRIVATE) == 0);
+	STEP(212, MOUNT("none", "/proc/sys", "tmpfs", 0) == 0);
+	return proc_mounter();
+}
+
+/* A new /proc shows what the one there does: not what root covered. */
+int userns_proc_visible(void)
+{
+	EXPECT(run_child(proc_mounter), 0);
+	EXPECT(run_child(proc_covered), EPERM);
 	return CONF_PASS;
 }

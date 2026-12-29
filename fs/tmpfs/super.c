@@ -172,7 +172,7 @@ static int tmpfs_fill_super(struct super_block *sb, const struct fs_context *fc)
     if (!root)
         return -ENOMEM;
     root->mode = S_IFDIR | 0755;
-    root->uid = ROOT_UID;
+    root->uid = ir0_current_cred()->euid;
     root->gid = ROOT_GID;
     root->is_dir = true;
     strcpy(root->name, "/");
@@ -239,6 +239,11 @@ static const struct super_operations devpts_super_ops = {
     .statfs = devpts_statfs,
 };
 
+static struct user_namespace *tmpfs_mount_user_ns(void)
+{
+    return current_user_ns();
+}
+
 struct file_system_type tmpfs_fs_type = {
     .name  = "tmpfs",
     .alias = "ramfs",
@@ -248,6 +253,7 @@ struct file_system_type tmpfs_fs_type = {
     .io_op = &tmpfs_io_ops,
     .fill_super = tmpfs_fill_super,
     .kill_sb = tmpfs_kill_sb,
+    .mount_user_ns = tmpfs_mount_user_ns,
 };
 
 /*

@@ -18,6 +18,7 @@
 #include <ir0/libfs.h>
 #include <ir0/poll.h>
 #include <ir0/net_namespace.h>
+#include <ir0/nsproxy.h>
 #include <ir0/open_flags.h>
 #include <ir0/stat.h>
 #include <ir0/statfs.h>
@@ -204,13 +205,20 @@ static const struct super_operations sysfs_super_ops = {
 	.statfs = sysfs_statfs,
 };
 
+static struct user_namespace *sysfs_mount_user_ns(void)
+{
+	return current_nsproxy()->net_ns->ns.user_ns;
+}
+
 struct file_system_type sysfs_fs_type = {
 	.name = "sysfs",
-	.fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE,
+	.fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE |
+			FS_USERNS_VISIBLE,
 	.s_op = &sysfs_super_ops,
 	.i_op = &sysfs_inode_ops,
 	.io_op = &sysfs_io_ops,
 	.fill_super = sysfs_fill_super,
 	.test_super = sysfs_test_super,
 	.kill_sb = sysfs_kill_sb,
+	.mount_user_ns = sysfs_mount_user_ns,
 };

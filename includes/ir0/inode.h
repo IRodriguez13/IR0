@@ -24,6 +24,7 @@
 
 struct filemap;
 struct pipe;
+struct user_namespace;
 
 /*
  * One mounted filesystem (Linux super_block). Bind mounts of it share it.
@@ -42,6 +43,8 @@ struct super_block
 	int s_count;  /* mount entries using it */
 	int s_inodes; /* cached inodes: umount is EBUSY while any is held */
 	int s_orphans; /* of those, the ones without a name (I_ORPHAN) */
+	/* Who may remount it: CAP_SYS_ADMIN there. Referenced. */
+	struct user_namespace *s_user_ns;
 	int s_detached; /* a mount of it left the tables (fs-op lock) */
 	ino_t s_root_ino; /* the root directory; 0 for one without a number */
 	/* Generated files: the path of the root, NULL for "" (<ir0/libfs.h>). */

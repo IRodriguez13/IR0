@@ -150,12 +150,18 @@ static const struct super_operations mqueue_super_ops = {
 	.statfs = mqueue_statfs,
 };
 
+static struct user_namespace *mqueue_mount_user_ns(void)
+{
+	return current_ipc_ns()->ns.user_ns;
+}
+
 struct file_system_type mqueue_fs_type = {
 	.name = "mqueue",
-	.fs_flags = FS_NO_DCACHE,
+	.fs_flags = FS_NOSUID_DEFAULT | FS_NO_DCACHE,
 	.s_op = &mqueue_super_ops,
 	.i_op = &mqueue_inode_ops,
 	.io_op = &mqueue_io_ops,
 	.fill_super = mqueue_fill_super,
 	.kill_sb = mqueue_kill_sb,
+	.mount_user_ns = mqueue_mount_user_ns,
 };

@@ -23,6 +23,7 @@
 #include <ir0/process.h>
 #include <ir0/stat.h>
 #include <ir0/statfs.h>
+#include <ir0/user_namespace.h>
 #include <ir0/vfs_backend.h>
 #include <string.h>
 #include "vfs.h"
@@ -104,6 +105,7 @@ static struct super_block nsfs_sb = {
 	.io_op = &nsfs_io_ops,
 	.s_dev = NSFS_DEV,
 	.s_count = 1,
+	.s_user_ns = &init_user_ns,
 };
 
 /* The inode of @ns, whose reference it takes over: 0 or -ENOMEM. */

@@ -124,7 +124,7 @@ static int64_t mount_bind(const char *source, const char *target,
 
   if (!source_resolved)
     return -ENOMEM;
-  if (!capable(CAP_SYS_ADMIN))
+  if (!may_mount())
     return -EPERM;
   rc = ir0_resolve_kpath_at(NULL, source, source_resolved, VFS_PATH_MAX);
   if (rc != 0)

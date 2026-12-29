@@ -182,6 +182,14 @@ static int pnode_copy_on(struct pnode_event *ev, struct mnt_namespace *ns,
 		c->mnt_group_id = groups ? groups[i] : 0;
 		c->mnt_master = masters ? masters[i] : 0;
 		c->mnt_unbindable = 0;
+		/* Linux attach_recursive_mnt(): the tree is kept whole there. */
+		if (ns->ns.user_ns != current_mnt_ns()->ns.user_ns)
+		{
+			lock_mnt_flags(c);
+			c->mnt_locked |= MNT_LOCKED;
+		}
+		if (i == 0)
+			c->mnt_locked &= ~MNT_LOCKED;
 	}
 	return 0;
 }
@@ -336,7 +344,9 @@ static void pnode_umount_on(struct mnt_namespace *ns,
 	for (c = ns->mounts; c; c = c->next)
 		if (strcmp(c->path, where) == 0)
 			break;
-	if (!c || vfs_ns_find_mount(ns, where, c) != t)
+	/* A locked one goes only with what it is on. */
+	if (!c || (c->mnt_locked & MNT_LOCKED) ||
+	    vfs_ns_find_mount(ns, where, c) != t)
 		return;
 	for (m = ns->mounts; m; m = m->next)
 		if (m != c && pnode_below(c->path, m->path))

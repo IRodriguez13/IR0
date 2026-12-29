@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <ir0/cleanup.h>
 #include "vfs.h"
@@ -69,6 +70,35 @@ void vfs_mount_drop(struct vfs_mount *m);
 void vfs_reap_later(void);
 /* Free what nothing holds; for vfs_fs_op_release() alone. */
 void vfs_reap(void);
+
+/*
+ * Mounts and user namespaces (fs/mnt_userns.c); the fs-op lock is held.
+ */
+/* Over which one mounting a @ft takes CAP_SYS_ADMIN. */
+struct user_namespace *mount_user_ns(const struct file_system_type *ft);
+/* May the caller change @sb itself, for every mount of it? */
+bool sb_admin(const struct super_block *sb);
+/* The flags of @m, a copy in a less privileged namespace, stay set. */
+void lock_mnt_flags(struct vfs_mount *m);
+/*
+ * @ns is a copy for a user namespace with fewer privileges: its mounts get
+ * what happens in the original and send nothing back (Linux CL_SLAVE), and
+ * each stays on what it covers, with its flags (Linux lock_mnt_tree()).
+ */
+void lock_mnt_tree(struct mnt_namespace *ns);
+/* May @m have @flags instead of its own? */
+bool can_change_locked_flags(const struct vfs_mount *m, unsigned long flags);
+/*
+ * -EPERM when @new, of the type @ft, would show the caller what a mount in
+ * its namespace hides; else 0, with @new as read-only as the one there.
+ */
+int mount_too_revealing(const struct file_system_type *ft,
+			struct vfs_mount *new);
+/*
+ * Is the directory @rel, below @root in one filesystem, empty? What is
+ * mounted there is not looked at (vfs_namei.c).
+ */
+bool vfs_dir_is_empty(struct dentry *root, const char *rel);
 
 /*
  * Mount propagation (fs/pnode.c, Linux fs/pnode.c); the fs-op lock is held.

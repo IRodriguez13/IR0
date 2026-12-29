@@ -44,6 +44,11 @@ struct vfs_dirent;
 #define FS_SINGLE_INSTANCE 4
 /* Names can change behind the VFS: no dentry is kept (super_block SB_NOCACHE). */
 #define FS_NO_DCACHE 8
+/*
+ * It shows the system: a user namespace mounts it only where one that is all
+ * visible is mounted already (Linux SB_I_USERNS_VISIBLE).
+ */
+#define FS_USERNS_VISIBLE 16
 
 struct ir0_swap_extents;
 
@@ -55,6 +60,7 @@ struct ir0_swap_extents;
 struct super_block;
 struct dentry;
 struct inode;
+struct user_namespace;
 /* What mount(2) was given (Linux struct fs_context). */
 struct fs_context {
     const char *source;  /* the device, or a name without meaning; or NULL */
@@ -86,6 +92,11 @@ struct file_system_type {
      */
     void (*kill_sb)(struct super_block *sb);
     /*
+     * The user namespace over which mounting it takes CAP_SYS_ADMIN, and
+     * which owns the new super_block. Without it the initial one.
+     */
+    struct user_namespace *(*mount_user_ns)(void);
+    /*
      * A type with no tree of its own: mounting it shows this directory of
      * another mount there (Linux's single-instance devpts). Its ops are
      * that mount's.
@@ -93,6 +104,11 @@ struct file_system_type {
     const char *view_of;
     struct file_system_type *next;
 };
+
+/* vfs_mount.mnt_locked: it stays where it is, stays read-only, no set-uid. */
+#define MNT_LOCKED        1u
+#define MNT_LOCK_READONLY 2u
+#define MNT_LOCK_NOSUID   4u
 
 /* Mount table entry */
 struct vfs_mount {
@@ -123,6 +139,8 @@ struct vfs_mount {
     uint8_t mnt_expiry_mark;
     /* Set while propagate_umount() collects the mounts that go. */
     uint8_t mnt_umount;
+    /* What a less privileged mount namespace cannot undo (MNT_LOCK*). */
+    uint8_t mnt_locked;
     /*
      * Linux mnt_parent: the mount this one sits on. An overmount sits on
      * the mount it covers (where_to_mount() of an occupied mountpoint).
@@ -155,6 +173,8 @@ struct mnt_namespace {
     unsigned long event;    /* bumped when the table changes */
 };
 
+/* CAP_SYS_ADMIN over the user namespace of the caller's mounts (Linux). */
+bool may_mount(void);
 /* The caller's mount namespace (init_mnt_ns before the first task). */
 struct mnt_namespace *current_mnt_ns(void);
 /* @p's, referenced (put_mnt_ns()), or NULL once it exited. */

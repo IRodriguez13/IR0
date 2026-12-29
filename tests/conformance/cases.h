@@ -654,6 +654,8 @@ CONF_CASE(userns_refused)
 CONF_CASE(userns_setid_exec)
 CONF_CASE(userns_own)
 CONF_CASE(userns_files)
+CONF_CASE(userns_mounts)
+CONF_CASE(userns_proc_visible)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.

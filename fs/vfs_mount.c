@@ -690,6 +690,7 @@ static void vfs_mount_free(struct vfs_mount *m)
     {
         if (m->fs && m->fs->kill_sb)
             m->fs->kill_sb(m->sb);
+        put_user_ns(m->sb->s_user_ns);
         kfree(m->sb);
     }
     kfree(m);
@@ -810,7 +811,7 @@ static int vfs_mount_locked(const char *dev, const char *path,
 
     if (!fstype || !path)
         return -EINVAL;
-    if (!capable(CAP_SYS_ADMIN))
+    if (!may_mount())
         return -EPERM;
 
     int ret = vfs_validate_path(path);
@@ -823,6 +824,8 @@ static int vfs_mount_locked(const char *dev, const char *path,
     struct file_system_type *ft = vfs_find_fstype(fstype);
     if (!ft)
         return -ENODEV;
+    if (!ns_capable(mount_user_ns(ft), CAP_SYS_ADMIN))
+        return -EPERM;
     if (ft->view_of)
         return vfs_view_mount_locked(ft, mount_path);
 
@@ -858,6 +861,7 @@ static int vfs_mount_locked(const char *dev, const char *path,
     m->sb->io_op = ft->io_op;
     m->sb->s_flags = (ft->fs_flags & FS_NO_DCACHE) ? SB_NOCACHE : 0;
     m->sb->s_count = 1;
+    m->sb->s_user_ns = get_user_ns(mount_user_ns(ft));
     m->sb->s_dev = vfs_new_sb_dev(ft, dev);
     m->mnt_id = vfs_new_mount_id();
     m->mnt_root = NULL;
@@ -875,7 +879,9 @@ static int vfs_mount_locked(const char *dev, const char *path,
     m->flags = vfs_default_mount_flags(ft);
 
     strcpy(m->root_path, "/");
-    ret = ft->fill_super(m->sb, &fc);
+    ret = mount_too_revealing(ft, m);
+    if (ret == 0)
+        ret = ft->fill_super(m->sb, &fc);
     if (ret == 0)
     {
         m->mnt_root = vfs_mount_root_dentry(m);
@@ -943,6 +949,28 @@ static size_t vfs_bind_submounts(const char *source_path,
         count++;
     }
     return count;
+}
+
+/*
+ * A bind of @path without the locked mounts below it would show what they
+ * cover (Linux has_locked_children()): -EINVAL, and with MS_REC, which only
+ * leaves out the unbindable ones, -EPERM (copy_tree()).
+ */
+static int vfs_bind_locked_below(const char *path, unsigned long flags)
+{
+    const struct vfs_mount *m;
+
+    for (m = *mount_head(); m; m = m->next)
+    {
+        if (!(m->mnt_locked & MNT_LOCKED) || strcmp(m->path, path) == 0 ||
+            !vfs_path_at_or_below(m->path, path))
+            continue;
+        if (!(flags & IR0_MS_REC))
+            return -EINVAL;
+        if (m->mnt_unbindable)
+            return -EPERM;
+    }
+    return 0;
 }
 
 /*
@@ -1018,6 +1046,9 @@ int vfs_bind_mount(const char *source, const char *target, unsigned long flags)
         return -EINVAL;
     src = find_mount(source);
     normalize_mount_path(source, src_path, VFS_PATH_MAX);
+    ret = vfs_bind_locked_below(src_path, flags);
+    if (ret != 0)
+        return ret;
     if ((flags & IR0_MS_REC) && src)
         cap += vfs_bind_submounts(src_path, NULL, NULL, 0);
     tree = kmalloc(cap * sizeof(*tree));
@@ -1030,6 +1061,7 @@ int vfs_bind_mount(const char *source, const char *target, unsigned long flags)
     /* Linux clone_mnt(): a peer of a shared source, a slave of its master. */
     b->mnt_group_id = src->mnt_group_id;
     b->mnt_master = src->mnt_master;
+    b->mnt_locked = src->mnt_locked & ~MNT_LOCKED;
     tree[0] = b;
     if (cap > 1)
     {
@@ -1211,11 +1243,12 @@ int vfs_remount(const char *path, unsigned long flags)
     if (!mount_path)
         return -ENOMEM;
     struct vfs_mount *m;
+    unsigned long new_flags;
     int ret;
 
     if (!path)
         return -EINVAL;
-    if (!capable(CAP_SYS_ADMIN))
+    if (!may_mount())
         return -EPERM;
 
     ret = vfs_validate_path(path);
@@ -1227,18 +1260,23 @@ int vfs_remount(const char *path, unsigned long flags)
     if (!m)
         return -EINVAL;
 
+    new_flags = (m->flags & ~(unsigned long)(IR0_MS_RDONLY | IR0_MS_NOSUID)) |
+                (flags & (IR0_MS_RDONLY | IR0_MS_NOSUID)) |
+                vfs_default_mount_flags(m->fs);
+    if (!can_change_locked_flags(m, new_flags))
+        return -EPERM;
     /* With MS_BIND only this mount changes, not its filesystem (Linux). */
     if (!(flags & IR0_MS_BIND))
     {
+        if (!sb_admin(m->sb))
+            return -EPERM;
         ret = remount_super(m, !!(flags & IR0_MS_RDONLY));
         if (ret != 0)
             return ret;
     }
 
     /* The bits IR0 acts on; what the type starts with stays. */
-    m->flags &= ~(unsigned long)(IR0_MS_RDONLY | IR0_MS_NOSUID);
-    m->flags |= (flags & (IR0_MS_RDONLY | IR0_MS_NOSUID)) |
-                vfs_default_mount_flags(m->fs);
+    m->flags = new_flags;
     vfs_mnt_ns_changed();
     /* As umount(2): the disk is complete when mount(2) returns. */
     if (flags & IR0_MS_RDONLY)
@@ -1333,7 +1371,7 @@ static int vfs_umount_locked(const char *path, int flags)
         return -ENOMEM;
     if (!path)
         return -EINVAL;
-    if (!capable(CAP_SYS_ADMIN))
+    if (!may_mount())
         return -EPERM;
 
     ret = vfs_validate_path(path);
@@ -1344,6 +1382,10 @@ static int vfs_umount_locked(const char *path, int flags)
     victim = mount_at(mount_path);
     if (!victim)
         return -EINVAL; /* no mount point */
+    if (victim->mnt_locked & MNT_LOCKED)
+        return -EINVAL;
+    if ((flags & IR0_MNT_FORCE) && !sb_admin(victim->sb))
+        return -EPERM;
     if (strcmp(mount_path, "/") == 0)
     {
         struct vfs_mount *under;
@@ -1428,7 +1470,7 @@ int vfs_move_mount(const char *source, const char *target)
         return -ENOMEM;
     if (!source || !target)
         return -EINVAL;
-    if (!capable(CAP_SYS_ADMIN))
+    if (!may_mount())
         return -EPERM;
 
     ret = vfs_validate_path(source);
@@ -1445,7 +1487,7 @@ int vfs_move_mount(const char *source, const char *target)
         return -ELOOP;
 
     victim = mount_at(src_path);
-    if (!victim)
+    if (!victim || (victim->mnt_locked & MNT_LOCKED))
         return -EINVAL;
     {
         stat_t st;
@@ -1562,7 +1604,7 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
 
     if (!new_root || !put_old)
         return -EINVAL;
-    if (!capable(CAP_SYS_ADMIN))
+    if (!may_mount())
         return -EPERM;
     if (vfs_validate_path(new_root) != 0 || vfs_validate_path(put_old) != 0)
         return -EINVAL;
@@ -1582,7 +1624,7 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
     if (!mount_at("/"))
         return -EINVAL;
     new_mount = mount_at(new_path);
-    if (!new_mount)
+    if (!new_mount || (new_mount->mnt_locked & MNT_LOCKED))
         return -EINVAL;
 
     /*
@@ -1924,6 +1966,8 @@ int copy_mnt_ns(unsigned long flags, struct user_namespace *user_ns,
             }
         }
     }
+    if (user_ns != old->ns.user_ns)
+        lock_mnt_tree(ns);
     if (new_fs)
         fs_struct_remap_mounts(new_fs, old->mounts, ns->mounts);
     vfs_drop_mnt_ns_mounts(ns);
@@ -2028,7 +2072,7 @@ int vfs_change_propagation(const char *path, unsigned long flags)
         return -ENOMEM;
     if (!path)
         return -EINVAL;
-    if (!capable(CAP_SYS_ADMIN))
+    if (!may_mount())
         return -EPERM;
     /* Linux flags_to_propagation_type(): exactly one type. */
     if (!type || (type & (type - 1)))

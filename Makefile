@@ -844,6 +844,7 @@ FS_OBJS = \
     fs/vfs.o \
     fs/vfs_mount.o \
     fs/pnode.o \
+    fs/mnt_userns.o \
     fs/vfs_file.o \
     fs/inode.o \
     fs/libfs.o \

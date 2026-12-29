@@ -198,6 +198,44 @@ static int lookup_child(struct dentry *dir, const char *name, size_t len,
     return 0;
 }
 
+bool vfs_dir_is_empty(struct dentry *root, const char *rel)
+{
+    /* With "." and "..", when the filesystem lists them. */
+    const int max = 3;
+    struct vfs_dirent *entries __free(kfree) = kcalloc(max, sizeof(*entries));
+    struct dentry *d = dget(root);
+    struct dentry *child;
+    bool empty = false;
+    int ret = 0;
+    int i;
+
+    while (ret == 0 && d->d_inode && *rel)
+    {
+        size_t len = 0;
+
+        while (rel[len] && rel[len] != '/')
+            len++;
+        if (len > 0)
+            ret = lookup_child(d, rel, len, 0, &child);
+        if (len > 0 && ret == 0)
+        {
+            dput(d);
+            d = child;
+        }
+        rel += len + (rel[len] == '/');
+    }
+    if (ret == 0 && entries && d->d_inode && S_ISDIR(d->d_inode->i_mode))
+    {
+        ret = d->d_sb->i_op->readdir(d->d_inode, entries, max);
+        empty = ret >= 0;
+        for (i = 0; i < ret; i++)
+            if (strcmp(entries[i].name, ".") && strcmp(entries[i].name, ".."))
+                empty = false;
+    }
+    dput(d);
+    return empty;
+}
+
 /*
  * Replace the walk's remaining components, @rest (inside w->todo), with the
  * symlink body w->target followed by @rest; an absolute target starts again

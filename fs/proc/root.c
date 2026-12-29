@@ -240,13 +240,20 @@ static const struct super_operations procfs_super_ops = {
 	.statfs = procfs_statfs,
 };
 
+static struct user_namespace *proc_mount_user_ns(void)
+{
+	return task_active_pid_ns(process_get_current())->ns.user_ns;
+}
+
 struct file_system_type proc_fs_type = {
 	.name = "proc",
 	/* Not FS_SINGLE_INSTANCE: libselinux mounts another and detaches it. */
-	.fs_flags = FS_NOSUID_DEFAULT | FS_NO_DCACHE,
+	.fs_flags = FS_NOSUID_DEFAULT | FS_NO_DCACHE |
+			FS_USERNS_VISIBLE,
 	.s_op = &procfs_super_ops,
 	.i_op = &procfs_inode_ops,
 	.io_op = &procfs_io_ops,
 	.fill_super = procfs_fill_super,
 	.kill_sb = procfs_kill_sb,
+	.mount_user_ns = proc_mount_user_ns,
 };
