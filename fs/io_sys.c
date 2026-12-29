@@ -28,6 +28,7 @@
 #include <ir0/ktm/klog.h>
 #include <ir0/file.h>
 #include <ir0/file_lock.h>
+#include <ir0/fs_compat.h>
 #include <ir0/vfs_file.h>
 #include <ir0/overflow.h>
 #include <ir0/spinlock.h>
@@ -901,6 +902,20 @@ int64_t sys_ioctl(int fd, uint64_t request, void *arg)
   return f->op->ioctl(f, cmd, arg);
 }
 
+/* The lock command @cmd of the program, which is @native for fcntl_lock(). */
+static int64_t fcntl_lock_user(struct file *f, int cmd, int native, void *uarg)
+{
+  struct linux_flock l;
+  int ret = get_flock(&l, uarg, cmd);
+
+  if (ret == 0)
+    ret = fcntl_lock(file_vfs(f), process_get_current()->files,
+                     (unsigned int)native, &l);
+  if (ret == 0 && (native == F_GETLK || native == F_OFD_GETLK))
+    ret = put_flock(&l, uarg, cmd);
+  return ret;
+}
+
 int64_t sys_fcntl(int fd, int cmd, unsigned long arg)
 {
   struct file *f __free(fput) = fget(fd);
@@ -925,8 +940,13 @@ int64_t sys_fcntl(int fd, int cmd, unsigned long arg)
   case F_OFD_GETLK:
   case F_OFD_SETLK:
   case F_OFD_SETLKW:
-    return fcntl_lock(file_vfs(f), process_get_current()->files,
-                      (unsigned int)cmd, (void *)arg);
+    return fcntl_lock_user(f, cmd, cmd, (void *)arg);
+  case F_GETLK64:
+  case F_SETLK64:
+  case F_SETLKW64:
+    if (!in_compat_syscall())
+      return -EINVAL;
+    return fcntl_lock_user(f, cmd, cmd - F_GETLK64 + F_GETLK, (void *)arg);
   case F_GETOWN:
     return f->async_owner;
   case F_SETOWN:

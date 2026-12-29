@@ -41,6 +41,10 @@
 #define F_GETLK         5   /* POSIX record locks (fs/locks/locks.c) */
 #define F_SETLK         6
 #define F_SETLKW        7
+/* The same with offsets of 64 bits, of a 32-bit ABI only. */
+#define F_GETLK64       12
+#define F_SETLK64       13
+#define F_SETLKW64      14
 #define F_SETOWN        8   /* Set owner for SIGIO (Linux x86-64) */
 #define F_GETOWN        9   /* Get owner for SIGIO (Linux x86-64) */
 #define F_DUPFD_CLOEXEC 1030

@@ -20,7 +20,8 @@ struct vfs_file;
 
 /*
  * Linux uapi struct flock (asm-generic, both ISAs): on a 64-bit kernel it is
- * also struct flock64, so F_GETLK64 and friends do not exist.
+ * also struct flock64, so F_GETLK64 and friends
+ * do not exist there (get_flock() in <ir0/fs_compat.h>).
  */
 struct linux_flock
 {
@@ -36,12 +37,12 @@ _Static_assert(sizeof(struct linux_flock) == 32, "struct flock is 32 bytes");
 /*
  * fcntl(2) lock command @cmd (F_GETLK, F_SETLK, F_SETLKW and their F_OFD_
  * forms) on @f for lock owner @owner (the caller's files_struct, Linux
- * fl_owner = current->files; an OFD lock is owned by @f), with the struct
- * flock at user address @uarg. Returns 0 or -errno. @f is NULL for a
+ * fl_owner = current->files; an OFD lock is owned by @f), with the lock
+ * @l, that F_GETLK changes. Returns 0 or -errno. @f is NULL for a
  * descriptor that is not an open file: ENOLCK once the arguments check.
  */
 int fcntl_lock(struct vfs_file *f, const void *owner, unsigned int cmd,
-	       void *uarg);
+	       struct linux_flock *l);
 
 /*
  * A descriptor of @f owned by @owner is being closed: drop every POSIX

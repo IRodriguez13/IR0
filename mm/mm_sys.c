@@ -17,6 +17,7 @@
 #include <ir0/buffer.h>
 #include <ir0/clock.h>
 #include <ir0/loadavg.h>
+#include <ir0/compat.h>
 #include <ir0/copy_user.h>
 #include <ir0/mm_port.h>
 #include <ir0/mman.h>
@@ -140,6 +141,47 @@ _Static_assert(__builtin_offsetof(struct ir0_sysinfo, procs) == 80,
 _Static_assert(__builtin_offsetof(struct ir0_sysinfo, mem_unit) == 104,
                "sysinfo ABI mem_unit");
 
+struct compat_sysinfo
+{
+  int32_t uptime;
+  uint32_t loads[3];
+  uint32_t totalram;
+  uint32_t freeram;
+  uint32_t sharedram;
+  uint32_t bufferram;
+  uint32_t totalswap;
+  uint32_t freeswap;
+  uint16_t procs;
+  uint16_t pad;
+  uint32_t totalhigh;
+  uint32_t freehigh;
+  uint32_t mem_unit;
+  char _f[8];
+};
+
+/* A unit is a page here: what 32 bits do not count is past 16 TiB. */
+static int put_compat_sysinfo(const struct ir0_sysinfo *info, void *to)
+{
+  struct compat_sysinfo out;
+
+  memset(&out, 0, sizeof(out));
+  out.uptime = (int32_t)info->uptime;
+  out.loads[0] = (uint32_t)info->loads[0];
+  out.loads[1] = (uint32_t)info->loads[1];
+  out.loads[2] = (uint32_t)info->loads[2];
+  out.totalram = (uint32_t)info->totalram;
+  out.freeram = (uint32_t)info->freeram;
+  out.sharedram = (uint32_t)info->sharedram;
+  out.bufferram = (uint32_t)info->bufferram;
+  out.totalswap = (uint32_t)info->totalswap;
+  out.freeswap = (uint32_t)info->freeswap;
+  out.procs = info->procs;
+  out.totalhigh = (uint32_t)info->totalhigh;
+  out.freehigh = (uint32_t)info->freehigh;
+  out.mem_unit = info->mem_unit;
+  return copy_to_user(to, &out, sizeof(out)) != 0 ? -EFAULT : 0;
+}
+
 int64_t sys_sysinfo(void *user_info)
 {
   struct ir0_sysinfo info;
@@ -177,6 +219,8 @@ int64_t sys_sysinfo(void *user_info)
     info.freeswap = st.freeswap_pages;
   }
 
+  if (in_compat_syscall())
+    return put_compat_sysinfo(&info, user_info);
   if (copy_to_user(user_info, &info, sizeof(info)) != 0)
     return -EFAULT;
 

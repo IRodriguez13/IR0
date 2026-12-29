@@ -863,3 +863,9 @@ x86_ia32_sock_mmsg 25
 x86_ia32_sockopt 25
 x86_ia32_socketcall 10
 x86_ia32_ifreq 5
+x86_ia32_sysv_sem 45
+x86_ia32_sysv_msg 5
+x86_ia32_sysv_shm 5
+x86_ia32_statfs 5
+x86_ia32_locks 20
+x86_ia32_limits 5

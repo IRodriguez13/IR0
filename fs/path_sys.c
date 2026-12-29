@@ -971,39 +971,44 @@ int64_t sys_readahead(int fd, off_t offset, size_t count)
   return file_fadvise(f, (off_t)count, POSIX_FADV_WILLNEED);
 }
 
-int64_t sys_statfs(const char *pathname, void *buf)
+int64_t user_statfs(const char *pathname, struct ir0_statfs *st)
 {
 	char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!resolved)
-		return -ENOMEM;
-	struct ir0_statfs kst;
 	int64_t rc;
 
-	if (!process_get_current() || !pathname || !buf)
+	if (!resolved)
+		return -ENOMEM;
+	if (!process_get_current() || !pathname)
 		return -EFAULT;
-
 	rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
-	if (rc != 0)
-		return rc;
+	return rc ? rc : vfs_statfs(resolved, st);
+}
 
-	rc = vfs_statfs(resolved, &kst);
+int64_t fd_statfs(int fd, struct ir0_statfs *st)
+{
+	struct file *f __free(fput) = fget(fd);
+
+	if (!f || file_path(f)[0] != '/')
+		return -EBADF;
+	return vfs_statfs(file_path(f), st);
+}
+
+int64_t sys_statfs(const char *pathname, void *buf)
+{
+	struct ir0_statfs st;
+	int64_t rc = user_statfs(pathname, &st);
+
 	if (rc != 0)
 		return rc;
-	if (copy_to_user(buf, &kst, sizeof(kst)) != 0)
-		return -EFAULT;
-	return 0;
+	return copy_to_user(buf, &st, sizeof(st)) != 0 ? -EFAULT : 0;
 }
 
 int64_t sys_fstatfs(int fd, void *buf)
 {
-	struct file *f __free(fput) = fget(fd);
-	struct ir0_statfs kst;
-	int rc;
+	struct ir0_statfs st;
+	int64_t rc = fd_statfs(fd, &st);
 
-	if (!f || file_path(f)[0] != '/')
-		return -EBADF;
-	rc = vfs_statfs(file_path(f), &kst);
 	if (rc != 0)
 		return rc;
-	return copy_to_user(buf, &kst, sizeof(kst)) != 0 ? -EFAULT : 0;
+	return copy_to_user(buf, &st, sizeof(st)) != 0 ? -EFAULT : 0;
 }

@@ -47,6 +47,26 @@ struct ipc_object
 	struct ipc_ids *ids; /* where ipc_add() put it */
 };
 
+struct msqid64_ds;
+struct semid64_ds;
+struct shmid64_ds;
+struct shm_info;
+struct shminfo64;
+
+/*
+ * The structures of the *ctl calls between the kernel and a program of either
+ * ABI, 0 or -EFAULT (ipc/compat.c). Of one that comes in, only what IPC_SET
+ * changes is sure to be there.
+ */
+int copy_semid_to_user(void *buf, const struct semid64_ds *ds);
+int copy_semid_from_user(struct semid64_ds *ds, const void *buf);
+int copy_msqid_to_user(void *buf, const struct msqid64_ds *ds);
+int copy_msqid_from_user(struct msqid64_ds *ds, const void *buf);
+int copy_shmid_to_user(void *buf, const struct shmid64_ds *ds);
+int copy_shmid_from_user(struct shmid64_ds *ds, const void *buf);
+int copy_shminfo_to_user(void *buf, const struct shminfo64 *info);
+int copy_shm_usage_to_user(void *buf, const struct shm_info *info);
+
 /* The objects of one type by slot (Linux struct ipc_ids). */
 struct ipc_ids
 {

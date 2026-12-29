@@ -23,6 +23,7 @@
 #include <ir0/cpu.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
+#include <ir0/fs_compat.h>
 #include <ir0/process.h>
 #include <ir0/sock_inet_ioctl.h>
 #include <ir0/syscall_frame.h>
@@ -36,6 +37,27 @@
 #include "segment.h"
 
 #define PAGE_SHIFT_MMAP2 12
+
+/* The entry of compat_sys_@name(@type1, pointer), and with a size between. */
+#define IA32_WRAP2(name, type1)                                              \
+	static int64_t ia32_##name(uint64_t a1, uint64_t a2, uint64_t a3,    \
+				   uint64_t a4, uint64_t a5, uint64_t a6)    \
+	{                                                                    \
+		(void)a3;                                                    \
+		(void)a4;                                                    \
+		(void)a5;                                                    \
+		(void)a6;                                                    \
+		return compat_sys_##name((type1)a1, (void *)a2);             \
+	}
+#define IA32_WRAP3(name, type1)                                              \
+	static int64_t ia32_##name(uint64_t a1, uint64_t a2, uint64_t a3,    \
+				   uint64_t a4, uint64_t a5, uint64_t a6)    \
+	{                                                                    \
+		(void)a4;                                                    \
+		(void)a5;                                                    \
+		(void)a6;                                                    \
+		return compat_sys_##name((type1)a1, a2, (void *)a3);         \
+	}
 
 /* Where isr_common_stub_64 saved the registers, from the vector's slot. */
 enum
@@ -165,13 +187,25 @@ static int adapt_clone(uint64_t args[6])
 	return 0;
 }
 
-/* The commands without a structure; the locks have another one in i386. */
+/* msgrcv(id, buffer, size, type, flags): two longs with a sign. */
+static int adapt_msgrcv(uint64_t args[6])
+{
+	args[2] = arg_s32(args[2]);
+	args[3] = arg_s32(args[3]);
+	return 0;
+}
+
+/*
+ * The commands without a structure, and the locks (get_flock()). As in a
+ * 64-bit Linux, fcntl(2) is the same call as fcntl64(2).
+ */
 static int adapt_fcntl(uint64_t args[6])
 {
 	static const uint16_t same[] = {
 		F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD, F_SETFD, F_GETFL, F_SETFL,
 		F_GETOWN, F_SETOWN, F_SETPIPE_SZ, F_GETPIPE_SZ, F_ADD_SEALS,
-		F_GET_SEALS,
+		F_GET_SEALS, F_GETLK, F_SETLK, F_SETLKW, F_GETLK64, F_SETLK64,
+		F_SETLKW64, F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW,
 	};
 	unsigned int i;
 
@@ -278,6 +312,21 @@ static int64_t ia32_socketcall(uint64_t a1, uint64_t a2, uint64_t a3,
 	return compat_sys_socketcall((int)a1, (const uint32_t *)a2);
 }
 
+static int64_t ia32_ipc(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
+			uint64_t a5, uint64_t a6)
+{
+	return compat_sys_ipc((uint32_t)a1, (int)a2, (int)a3, (uint32_t)a4,
+			      (uint32_t)a5, (uint32_t)a6);
+}
+
+IA32_WRAP2(old_getrlimit, unsigned int)
+IA32_WRAP2(getrlimit, unsigned int)
+IA32_WRAP2(setrlimit, unsigned int)
+IA32_WRAP2(statfs, const char *)
+IA32_WRAP2(fstatfs, int)
+IA32_WRAP3(statfs64, const char *)
+IA32_WRAP3(fstatfs64, int)
+
 #define NATIVE(id_)		{ .id = IR0_SYSCALL_##id_ }
 #define ADAPT(id_, adapt_)	{ .id = IR0_SYSCALL_##id_, .adapt = adapt_ }
 #define TIME32(id_)		{ .id = IR0_SYSCALL_##id_, .time32 = 1 }
@@ -320,6 +369,7 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_times] = NATIVE(TIMES),
 	[__NR_brk] = NATIVE(BRK),
 	[__NR_ioctl] = ADAPT(IOCTL, adapt_ioctl),
+	[__NR_fcntl] = ADAPT(FCNTL, adapt_fcntl),
 	[__NR_setpgid] = NATIVE(SETPGID),
 	[__NR_umask] = NATIVE(UMASK),
 	[__NR_chroot] = NATIVE(CHROOT),
@@ -327,6 +377,8 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_getppid] = NATIVE(GETPPID),
 	[__NR_getpgrp] = NATIVE(GETPGRP),
 	[__NR_setsid] = NATIVE(SETSID),
+	[__NR_setrlimit] = IA32(ia32_setrlimit),
+	[__NR_getrlimit] = IA32(ia32_old_getrlimit),
 	[__NR_getrusage] = NATIVE(GETRUSAGE),
 	[__NR_gettimeofday] = NATIVE(GETTIMEOFDAY),
 	[__NR_settimeofday] = NATIVE(SETTIMEOFDAY),
@@ -338,10 +390,14 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_fchmod] = NATIVE(FCHMOD),
 	[__NR_getpriority] = NATIVE(GETPRIORITY),
 	[__NR_setpriority] = NATIVE(SETPRIORITY),
+	[__NR_statfs] = IA32(ia32_statfs),
+	[__NR_fstatfs] = IA32(ia32_fstatfs),
 	[__NR_socketcall] = IA32_TIME32(ia32_socketcall),
 	[__NR_setitimer] = NATIVE(SETITIMER),
 	[__NR_getitimer] = NATIVE(GETITIMER),
 	[__NR_wait4] = NATIVE(WAIT4),
+	[__NR_sysinfo] = NATIVE(SYSINFO),
+	[__NR_ipc] = IA32_TIME32(ia32_ipc),
 	[__NR_fsync] = NATIVE(FSYNC),
 	[__NR_sigreturn] = IA32(sys_ia32_sigreturn),
 	[__NR_clone] = ADAPT(CLONE, adapt_clone),
@@ -378,6 +434,7 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_getcwd] = NATIVE(GETCWD),
 	[__NR_sigaltstack] = NATIVE(SIGALTSTACK),
 	[__NR_vfork] = NATIVE(VFORK),
+	[__NR_ugetrlimit] = IA32(ia32_getrlimit),
 	[__NR_mmap2] = ADAPT(MMAP, adapt_mmap2),
 	[__NR_truncate64] = ADAPT(TRUNCATE, adapt_loff_t),
 	[__NR_ftruncate64] = ADAPT(FTRUNCATE, adapt_loff_t),
@@ -426,6 +483,8 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_clock_gettime] = TIME32(CLOCK_GETTIME),
 	[__NR_clock_getres] = TIME32(CLOCK_GETRES),
 	[__NR_clock_nanosleep] = TIME32(CLOCK_NANOSLEEP),
+	[__NR_statfs64] = IA32(ia32_statfs64),
+	[__NR_fstatfs64] = IA32(ia32_fstatfs64),
 	[__NR_tgkill] = NATIVE(TGKILL),
 	[__NR_fadvise64_64] = ADAPT(FADVISE64, adapt_fadvise64_64),
 	[__NR_mq_open] = NATIVE(MQ_OPEN),
@@ -488,6 +547,15 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_copy_file_range] = NATIVE(COPY_FILE_RANGE),
 	[__NR_statx] = NATIVE(STATX),
 	[__NR_semget] = NATIVE(SEMGET),
+	[__NR_semctl] = NATIVE(SEMCTL),
+	[__NR_shmget] = NATIVE(SHMGET),
+	[__NR_shmctl] = NATIVE(SHMCTL),
+	[__NR_shmat] = NATIVE(SHMAT),
+	[__NR_shmdt] = NATIVE(SHMDT),
+	[__NR_msgget] = NATIVE(MSGGET),
+	[__NR_msgsnd] = NATIVE(MSGSND),
+	[__NR_msgrcv] = ADAPT(MSGRCV, adapt_msgrcv),
+	[__NR_msgctl] = NATIVE(MSGCTL),
 	[__NR_clock_gettime64] = NATIVE(CLOCK_GETTIME),
 	[__NR_clock_settime64] = NATIVE(CLOCK_SETTIME),
 	[__NR_clock_getres_time64] = NATIVE(CLOCK_GETRES),

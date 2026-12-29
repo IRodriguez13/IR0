@@ -30,8 +30,9 @@ copies it, which asks `in_compat_syscall()` (`<ir0/compat.h>`):
 `import_iovec()`, `ir0_copy_stat_to_user()`, `get_timespec64()`
 (`<ir0/time_user.h>`), the vectors of `execve`. A new call
 joins the table once all it takes is the same in both ABIs or converted; until
-then it is `-ENOSYS`: System V IPC. The structures of the socket calls are in
-`net/compat.c`.
+then it is `-ENOSYS`. The structures of the socket calls are in
+`net/compat.c`, those of System V IPC and `ipc(2)` in `ipc/compat.c`, `statfs`
+and the locks of `fcntl` in `fs/compat.c`.
 `TIME32()` marks the calls whose times have seconds of 32 bits; `struct
 timeval` and `struct rusage` are always so (`copy_longs_to_user()`). 32-bit `SYSCALL` and `SYSENTER` are closed, as
 there is no 32-bit vDSO.

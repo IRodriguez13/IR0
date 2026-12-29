@@ -142,3 +142,9 @@ x86_ia32_sock_mmsg TCONF  # hosted runs programs of the native ABI only
 x86_ia32_sockopt TCONF  # hosted runs programs of the native ABI only
 x86_ia32_socketcall TCONF  # hosted runs programs of the native ABI only
 x86_ia32_ifreq TCONF  # hosted runs programs of the native ABI only
+x86_ia32_sysv_sem TCONF  # hosted runs programs of the native ABI only
+x86_ia32_sysv_msg TCONF  # hosted runs programs of the native ABI only
+x86_ia32_sysv_shm TCONF  # hosted runs programs of the native ABI only
+x86_ia32_statfs TCONF  # hosted runs programs of the native ABI only
+x86_ia32_locks TCONF  # hosted runs programs of the native ABI only
+x86_ia32_limits TCONF  # hosted runs programs of the native ABI only

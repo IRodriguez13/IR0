@@ -59,6 +59,7 @@ EMBED(ia32sig);
 EMBED(ia32thr);
 EMBED(ia32time);
 EMBED(ia32net);
+EMBED(ia32ipc);
 EMBED(ia32dyn);
 EMBED(ia32interp);
 
@@ -422,6 +423,49 @@ int x86_ia32_ifreq(void)
 {
 	EXPECT(ia32_supported(), 0);
 	EXPECT(PART_OF(ia32net, "ifreq"), 0);
+	return CONF_PASS;
+}
+
+/* System V IPC, statfs, record locks and limits: x86/ia32ipc.c. */
+int x86_ia32_sysv_sem(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32ipc, "sem"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_sysv_msg(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32ipc, "msg"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_sysv_shm(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32ipc, "shm"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_statfs(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32ipc, "statfs"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_locks(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32ipc, "locks"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_limits(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32ipc, "limits"), 0);
 	return CONF_PASS;
 }
 
@@ -986,6 +1030,12 @@ X86_ONLY(x86_ia32_siginfo)
 X86_ONLY(x86_ia32_sigaltstack)
 X86_ONLY(x86_ia32_signal_hostile)
 X86_ONLY(x86_ia32_handler_of_64bit)
+X86_ONLY(x86_ia32_sysv_sem)
+X86_ONLY(x86_ia32_sysv_msg)
+X86_ONLY(x86_ia32_sysv_shm)
+X86_ONLY(x86_ia32_statfs)
+X86_ONLY(x86_ia32_locks)
+X86_ONLY(x86_ia32_limits)
 X86_ONLY(x86_ia32_sock_msg)
 X86_ONLY(x86_ia32_sock_control)
 X86_ONLY(x86_ia32_sock_mmsg)

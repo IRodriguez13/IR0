@@ -1322,22 +1322,20 @@ static bool prlimit_allowed(const process_t *p)
 }
 
 /*
- * prlimit64(2). The limits are of the process: each thread has a copy and
- * they change together, under the registry lock (Linux signal->rlim).
+ * Linux do_prlimit(): the soft and the hard limit. They are of the process:
+ * each thread has a copy and they change together, under the registry lock
+ * (Linux signal->rlim). @lim and @old can be NULL.
  */
-int64_t sys_prlimit64(pid_t pid, unsigned int resource, const void *new_limit,
-		      void *old_limit)
+int64_t do_prlimit(pid_t pid, unsigned int resource, const uint64_t lim[2],
+		   uint64_t old[2])
 {
-	uint64_t lim[2];
-	uint64_t old[2];
+	uint64_t was[2];
 	uint64_t flags;
 	process_t *t;
 	process_t *p __free(put_task) = NULL;
 
 	if (!process_get_current())
 		return -ESRCH;
-	if (new_limit && copy_from_user(lim, new_limit, sizeof(lim)) != 0)
-		return -EFAULT;
 	p = pid ? find_get_task_by_vpid(pid)
 		: find_get_task_by_pid(process_get_current()->task.pid);
 	if (!p)
@@ -1346,7 +1344,7 @@ int64_t sys_prlimit64(pid_t pid, unsigned int resource, const void *new_limit,
 		return -EPERM;
 	if (resource >= IR0_RLIM_NLIMITS)
 		return -EINVAL;
-	if (new_limit)
+	if (lim)
 	{
 		if (lim[0] > lim[1])
 			return -EINVAL;
@@ -1357,14 +1355,14 @@ int64_t sys_prlimit64(pid_t pid, unsigned int resource, const void *new_limit,
 	}
 
 	flags = process_registry_lock();
-	old[0] = p->rlimits[resource].rlim_cur;
-	old[1] = p->rlimits[resource].rlim_max;
-	if (new_limit && lim[1] > old[1] && !capable(CAP_SYS_RESOURCE))
+	was[0] = p->rlimits[resource].rlim_cur;
+	was[1] = p->rlimits[resource].rlim_max;
+	if (lim && lim[1] > was[1] && !capable(CAP_SYS_RESOURCE))
 	{
 		process_registry_unlock(flags);
 		return -EPERM;
 	}
-	for (t = new_limit ? process_list : NULL; t; t = t->next)
+	for (t = lim ? process_list : NULL; t; t = t->next)
 	{
 		if (t->tgid != p->tgid)
 			continue;
@@ -1372,9 +1370,25 @@ int64_t sys_prlimit64(pid_t pid, unsigned int resource, const void *new_limit,
 		t->rlimits[resource].rlim_max = lim[1];
 	}
 	process_registry_unlock(flags);
-	if (old_limit && copy_to_user(old_limit, old, sizeof(old)) != 0)
-		return -EFAULT;
+	if (old)
+		memcpy(old, was, sizeof(was));
 	return 0;
+}
+
+int64_t sys_prlimit64(pid_t pid, unsigned int resource, const void *new_limit,
+		      void *old_limit)
+{
+	uint64_t lim[2];
+	uint64_t old[2];
+	int64_t ret;
+
+	if (new_limit && copy_from_user(lim, new_limit, sizeof(lim)) != 0)
+		return -EFAULT;
+	ret = do_prlimit(pid, resource, new_limit ? lim : NULL, old);
+	if (ret == 0 && old_limit &&
+	    copy_to_user(old_limit, old, sizeof(old)) != 0)
+		return -EFAULT;
+	return ret;
 }
 
 int64_t sys_setrlimit(unsigned int resource, const void *rlim)

@@ -517,7 +517,7 @@ static int sem_stat(int semid, int cmd, void *buf)
 		ret = cmd == IPC_STAT ? 0 : set->ipc.id;
 	}
 	mutex_unlock(&sem_lock);
-	if (ret >= 0 && copy_to_user(buf, &ds, sizeof(ds)) != 0)
+	if (ret >= 0 && copy_semid_to_user(buf, &ds) != 0)
 		return -EFAULT;
 	return ret;
 }
@@ -528,7 +528,7 @@ static int sem_change(int semid, int cmd, const void *buf)
 	struct sem_set *set;
 	int ret = -EINVAL;
 
-	if (cmd == IPC_SET && copy_from_user(&ds, buf, sizeof(ds)) != 0)
+	if (cmd == IPC_SET && copy_semid_from_user(&ds, buf) != 0)
 		return -EFAULT;
 	mutex_lock(&sem_lock);
 	set = sem_find(semid, 0);

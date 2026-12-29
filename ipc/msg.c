@@ -12,6 +12,7 @@
 #include "util.h"
 #include <ir0/capability.h>
 #include <ir0/clock.h>
+#include <ir0/compat.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
@@ -183,14 +184,14 @@ int64_t sys_msgsnd(int msqid, const void *msgp, size_t msgsz, int msgflg)
 	long type;
 	int ret;
 
-	if (copy_from_user(&type, msgp, sizeof(type)) != 0)
+	if (copy_longs_from_user(&type, msgp, 1) != 0)
 		return -EFAULT;
 	if (msgsz > MSGMAX || msqid < 0 || type < 1)
 		return -EINVAL;
 	msg = kmalloc(sizeof(*msg) + msgsz);
 	if (!msg)
 		return -ENOMEM;
-	if (copy_from_user(msg->text, (const char *)msgp + sizeof(type),
+	if (copy_from_user(msg->text, (const char *)msgp + long_user_bytes(),
 			   msgsz) != 0)
 	{
 		kfree(msg);
@@ -382,8 +383,8 @@ int64_t sys_msgrcv(int msqid, void *msgp, size_t msgsz, long msgtyp,
 	/* Linux: a fault here loses the message. */
 	if (msgsz > msg->size)
 		msgsz = msg->size;
-	ret = copy_to_user(msgp, &msg->type, sizeof(msg->type)) ||
-		      copy_to_user((char *)msgp + sizeof(msg->type), msg->text,
+	ret = copy_longs_to_user(msgp, &msg->type, 1) ||
+		      copy_to_user((char *)msgp + long_user_bytes(), msg->text,
 				   msgsz) ? -EFAULT : (int64_t)msgsz;
 	kfree(msg);
 	return ret;
@@ -447,7 +448,7 @@ static int msg_stat(int msqid, int cmd, void *buf)
 		ret = cmd == IPC_STAT ? 0 : q->ipc.id;
 	}
 	mutex_unlock(&msg_lock);
-	if (ret >= 0 && copy_to_user(buf, &ds, sizeof(ds)) != 0)
+	if (ret >= 0 && copy_msqid_to_user(buf, &ds) != 0)
 		return -EFAULT;
 	return ret;
 }
@@ -458,7 +459,7 @@ static int msg_change(int msqid, int cmd, const void *buf)
 	struct msg_queue *q;
 	int ret = -EINVAL;
 
-	if (cmd == IPC_SET && copy_from_user(&ds, buf, sizeof(ds)) != 0)
+	if (cmd == IPC_SET && copy_msqid_from_user(&ds, buf) != 0)
 		return -EFAULT;
 	mutex_lock(&msg_lock);
 	q = msg_find(msqid, 0);

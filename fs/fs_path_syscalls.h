@@ -18,6 +18,8 @@
 #include <ir0/types.h>
 #include <ir0/time.h>
 
+struct ir0_statfs;
+
 int64_t sys_mount(const char *dev, const char *mountpoint, const char *fstype,
 		  unsigned long flags, const void *data);
 int64_t sys_umount(const char *target, int flags);
@@ -54,6 +56,9 @@ int64_t sys_fallocate(int fd, int mode, off_t offset, off_t len);
 int64_t sys_fadvise64(int fd, off_t offset, off_t len, int advice);
 int64_t sys_readahead(int fd, off_t offset, size_t count);
 int64_t sys_rmdir(const char *pathname);
+/* What statfs(2) and fstatfs(2) say of a path of the program, or of @fd. */
+int64_t user_statfs(const char *pathname, struct ir0_statfs *st);
+int64_t fd_statfs(int fd, struct ir0_statfs *st);
 int64_t sys_statfs(const char *pathname, void *buf);
 int64_t sys_fstatfs(int fd, void *buf);
 int64_t sys_setxattr(const char *path, const char *name, const void *value,

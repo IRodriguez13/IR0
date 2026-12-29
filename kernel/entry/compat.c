@@ -14,10 +14,14 @@
 #include <ir0/compat.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
+#include <kernel/process/process_syscalls.h>
 #include <string.h>
 
 /* Longs copied at once: struct rusage has 18. */
 #define LONGS_MAX 18U
+/* RLIM_INFINITY of the 32-bit ABI, and of its first getrlimit(2). */
+#define COMPAT_RLIM_INFINITY 0xffffffffU
+#define COMPAT_RLIM_OLD_INFINITY 0x7fffffffU
 
 int copy_longs_to_user(void *to, const void *from, unsigned int n)
 {
@@ -64,4 +68,42 @@ int get_sigevent(struct ksigevent *ev, const void *uev)
 	ev->notify = cev.notify;
 	ev->tid = cev.tid;
 	return 0;
+}
+
+/* A limit past @infinity is that one for the program. */
+static int64_t compat_getrlimit(unsigned int resource, void *rlim,
+				uint32_t infinity)
+{
+	uint64_t lim[2];
+	uint32_t out[2];
+	int64_t ret = do_prlimit(0, resource, NULL, lim);
+
+	if (ret != 0)
+		return ret;
+	out[0] = lim[0] > infinity ? infinity : (uint32_t)lim[0];
+	out[1] = lim[1] > infinity ? infinity : (uint32_t)lim[1];
+	return copy_to_user(rlim, out, sizeof(out)) != 0 ? -EFAULT : 0;
+}
+
+int64_t compat_sys_old_getrlimit(unsigned int resource, void *rlim)
+{
+	return compat_getrlimit(resource, rlim, COMPAT_RLIM_OLD_INFINITY);
+}
+
+int64_t compat_sys_getrlimit(unsigned int resource, void *rlim)
+{
+	return compat_getrlimit(resource, rlim, COMPAT_RLIM_INFINITY);
+}
+
+int64_t compat_sys_setrlimit(unsigned int resource, const void *rlim)
+{
+	uint32_t in[2];
+	uint64_t lim[2];
+	int i;
+
+	if (copy_from_user(in, rlim, sizeof(in)) != 0)
+		return -EFAULT;
+	for (i = 0; i < 2; i++)
+		lim[i] = in[i] == COMPAT_RLIM_INFINITY ? UINT64_MAX : in[i];
+	return do_prlimit(0, resource, lim, NULL);
 }

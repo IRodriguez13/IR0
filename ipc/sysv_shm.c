@@ -377,8 +377,8 @@ static int shm_info(int cmd, void *buf)
 	}
 	last = ipc_last_slot(ids);
 	mutex_unlock(&shm_lock);
-	if (cmd == IPC_INFO ? copy_to_user(buf, &limits, sizeof(limits)) :
-			      copy_to_user(buf, &info, sizeof(info)))
+	if (cmd == IPC_INFO ? copy_shminfo_to_user(buf, &limits) :
+			      copy_shm_usage_to_user(buf, &info))
 		return -EFAULT;
 	return last;
 }
@@ -400,7 +400,7 @@ static int shm_stat(int shmid, int cmd, void *buf)
 		ret = cmd == IPC_STAT ? 0 : seg->ipc.id;
 	}
 	mutex_unlock(&shm_lock);
-	if (ret >= 0 && copy_to_user(buf, &ds, sizeof(ds)) != 0)
+	if (ret >= 0 && copy_shmid_to_user(buf, &ds) != 0)
 		return -EFAULT;
 	return ret;
 }
@@ -436,7 +436,7 @@ static int shm_change(int shmid, int cmd, const void *buf)
 	struct shmid64_ds ds;
 	int ret = -EINVAL;
 
-	if (cmd == IPC_SET && copy_from_user(&ds, buf, sizeof(ds)) != 0)
+	if (cmd == IPC_SET && copy_shmid_from_user(&ds, buf) != 0)
 		return -EFAULT;
 	mutex_lock(&shm_lock);
 	seg = shm_find(shmid, 0);

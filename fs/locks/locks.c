@@ -549,9 +549,8 @@ static int posix_test_lock(const struct lock_key *key,
 }
 
 int fcntl_lock(struct vfs_file *f, const void *owner, unsigned int cmd,
-	       void *uarg)
+	       struct linux_flock *l)
 {
-	struct linux_flock l;
 	struct file_lock req = { 0 };
 	struct lock_key key;
 	process_t *cur = process_get_current();
@@ -568,12 +567,10 @@ int fcntl_lock(struct vfs_file *f, const void *owner, unsigned int cmd,
 		return -ESRCH;
 	if (!ofd && !getlk && !wait && cmd != F_SETLK)
 		return -EINVAL;
-	if (copy_from_user(&l, uarg, sizeof(l)) != 0)
-		return -EFAULT;
-	if (getlk && l.l_type != F_RDLCK && l.l_type != F_WRLCK)
+	if (getlk && l->l_type != F_RDLCK && l->l_type != F_WRLCK)
 		return -EINVAL;
 	/* Linux: an OFD request names no process, l_pid must be 0. */
-	if (ofd && l.l_pid != 0)
+	if (ofd && l->l_pid != 0)
 		return -EINVAL;
 	/*
 	 * Only open files carry locks so far. Another descriptor (pipe,
@@ -581,9 +578,9 @@ int fcntl_lock(struct vfs_file *f, const void *owner, unsigned int cmd,
 	 */
 	if (!f)
 	{
-		if (l.l_whence < SEEK_SET || l.l_whence > SEEK_END ||
-		    (l.l_type != F_RDLCK && l.l_type != F_WRLCK &&
-		     l.l_type != F_UNLCK))
+		if (l->l_whence < SEEK_SET || l->l_whence > SEEK_END ||
+		    (l->l_type != F_RDLCK && l->l_type != F_WRLCK &&
+		     l->l_type != F_UNLCK))
 			return -EINVAL;
 		return -ENOLCK;
 	}
@@ -591,23 +588,18 @@ int fcntl_lock(struct vfs_file *f, const void *owner, unsigned int cmd,
 	ret = lock_key_of(f, &key, &size);
 	if (ret != 0)
 		return ret;
-	ret = flock_to_range(f, &l, size, &req);
+	ret = flock_to_range(f, l, size, &req);
 	if (ret != 0)
 		return ret;
-	if (l.l_type != F_RDLCK && l.l_type != F_WRLCK && l.l_type != F_UNLCK)
+	if (l->l_type != F_RDLCK && l->l_type != F_WRLCK && l->l_type != F_UNLCK)
 		return -EINVAL;
-	req.type = l.l_type;
+	req.type = l->l_type;
 	/* An OFD lock belongs to the open file description, l_pid -1. */
 	req.owner = ofd ? (const void *)f : owner;
 	req.pid = ofd ? -1 : cur->tgid;
 
 	if (getlk)
-	{
-		ret = posix_test_lock(&key, &req, &l);
-		if (ret == 0 && copy_to_user(uarg, &l, sizeof(l)) != 0)
-			ret = -EFAULT;
-		return ret;
-	}
+		return posix_test_lock(&key, &req, l);
 
 	/* Linux check_fmode_for_setlk(): the lock needs the matching access. */
 	accmode = f->flags & IR0_O_ACCMODE;

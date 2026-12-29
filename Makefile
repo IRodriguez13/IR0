@@ -528,6 +528,7 @@ KERNEL_OBJS = \
     fs/meta_sys.o \
     fs/dirent_sys.o \
     fs/path_sys.o \
+    fs/compat.o \
     mm/mm_sys.o \
     mm/brk_sys.o \
     mm/swap/swap_sys.o \
@@ -538,6 +539,7 @@ KERNEL_OBJS = \
     kernel/entry/compat.o \
     kernel/entry/syscall_decode.o \
     ipc/util.o \
+    ipc/compat.o \
     ipc/sysv_shm.o \
     ipc/sem.o \
     ipc/msg.o \

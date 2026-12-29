@@ -111,6 +111,8 @@ int64_t sys_arch_prctl(int code, unsigned long addr);
 int64_t sys_set_tid_address(int *tidptr);
 int64_t sys_futex(int *uaddr, int op, int val, const struct timespec *timeout,
 		  int *uaddr2, int val3);
+int64_t do_prlimit(pid_t pid, unsigned int resource, const uint64_t lim[2],
+		   uint64_t old[2]);
 int64_t sys_prlimit64(pid_t pid, unsigned int resource, const void *new_limit,
 		      void *old_limit);
 int64_t sys_setrlimit(unsigned int resource, const void *rlim);

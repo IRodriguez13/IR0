@@ -115,3 +115,9 @@ x86_ia32_sock_mmsg TCONF  # x86-64 only
 x86_ia32_sockopt TCONF  # x86-64 only
 x86_ia32_socketcall TCONF  # x86-64 only
 x86_ia32_ifreq TCONF  # x86-64 only
+x86_ia32_sysv_sem TCONF  # x86-64 only
+x86_ia32_sysv_msg TCONF  # x86-64 only
+x86_ia32_sysv_shm TCONF  # x86-64 only
+x86_ia32_statfs TCONF  # x86-64 only
+x86_ia32_locks TCONF  # x86-64 only
+x86_ia32_limits TCONF  # x86-64 only

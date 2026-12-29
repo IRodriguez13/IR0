@@ -27,9 +27,10 @@ tabla de Linux `syscall_32.tbl`, con el mismo despachador. Una entrada es la
 identidad del handler nativo y, si hace falta, una función que adapta los
 argumentos. Una estructura en memoria de usuario la convierte la única función
 que la copia, que consulta `in_compat_syscall()` (`<ir0/compat.h>`). Lo que aún
-no se convierte es `-ENOSYS`: IPC de System V. Las
-estructuras de las llamadas de sockets están en `net/compat.c`. `TIME32()` marca las llamadas cuyos tiempos tienen segundos de
-32 bits; `struct timeval` y `struct rusage` los tienen siempre
+no se convierte es `-ENOSYS`. Las estructuras de las llamadas de sockets están
+en `net/compat.c`, las de IPC de System V e `ipc(2)` en `ipc/compat.c`,
+`statfs` y los locks de `fcntl` en `fs/compat.c`. `TIME32()` marca las llamadas
+cuyos tiempos tienen segundos de 32 bits; `struct timeval` y `struct rusage` los tienen siempre
 (`copy_longs_to_user()`). `SYSCALL` y `SYSENTER` de
 32 bits están cerrados: no hay vDSO de 32 bits.
 

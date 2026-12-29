@@ -62,7 +62,7 @@ CC := $(X86_CC)
 CFLAGS := $(COMMON_CFLAGS) -static -fno-pie -no-pie -Os \
 	-nostdinc -isystem /usr/include/x86_64-linux-musl
 # Programs without a C library that cases_x86_ia32.c holds as bytes.
-CONF_PROGS := $(addprefix $(BUILD_DIR)/x86-,regs64 ia32 ia32sig ia32thr ia32time ia32net ia32dyn ia32interp)
+CONF_PROGS := $(addprefix $(BUILD_DIR)/x86-,regs64 ia32 ia32sig ia32thr ia32time ia32net ia32ipc ia32dyn ia32interp)
 CONF_PROG_DEFS := -DX86_PROG_DIR='"$(BUILD_DIR)/x86-"'
 # i386 without its C library: only the compiler's and the kernel's headers.
 IA32_CFLAGS := -m32 -march=i686 -std=gnu11 -Wall -Wextra -Os -ffreestanding \
@@ -126,7 +126,7 @@ $(BUILD_DIR)/x86-regs64: x86/regs64.S Makefile | $(BUILD_DIR)
 	@$(CC) -nostdlib -static -no-pie -o $@.$$PPID $<
 	$(call install_static,$@)
 
-$(addprefix $(BUILD_DIR)/x86-,ia32 ia32sig ia32thr ia32time ia32net): $(BUILD_DIR)/x86-%: x86/%.c x86/ia32.h Makefile | $(BUILD_DIR)
+$(addprefix $(BUILD_DIR)/x86-,ia32 ia32sig ia32thr ia32time ia32net ia32ipc): $(BUILD_DIR)/x86-%: x86/%.c x86/ia32.h Makefile | $(BUILD_DIR)
 	@$(CC) $(IA32_CFLAGS) -fno-pic -no-pie -static -o $@.$$PPID $<
 	$(call install_static,$@)
 

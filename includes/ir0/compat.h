@@ -118,6 +118,22 @@ int get_sigevent(struct ksigevent *ev, const void *uev);
 int copy_longs_to_user(void *to, const void *from, unsigned int n);
 int copy_longs_from_user(void *to, const void *from, unsigned int n);
 
+/* The bytes of a long of the program. */
+static inline size_t long_user_bytes(void)
+{
+	return in_compat_syscall() ? sizeof(int32_t) : sizeof(long);
+}
+
+/*
+ * The calls that only a 32-bit ABI has. ipc(2) is all of System V IPC in one;
+ * the *rlimit ones have numbers of 32 bits.
+ */
+int64_t compat_sys_ipc(uint32_t call, int first, int second, uint32_t third,
+		       uint32_t uptr, uint32_t fifth);
+int64_t compat_sys_old_getrlimit(unsigned int resource, void *rlim);
+int64_t compat_sys_getrlimit(unsigned int resource, void *rlim);
+int64_t compat_sys_setrlimit(unsigned int resource, const void *rlim);
+
 /*
  * One system call of the 32-bit ABI. Its arguments are the low halves of the
  * registers, zero-extended.

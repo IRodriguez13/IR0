@@ -436,7 +436,7 @@ static void run_ipc(void)
 	      -EINVAL_);
 	CHECK(SC(__NR_semtimedop_time64, sem, &down, 1, BAD, 0, 0) ==
 	      -EFAULT_);
-	SC(__NR_semctl, sem, 0, 0x100, 0, 0, 0);
+	CHECK(SC(__NR_semctl, sem, 0, 0, 0, 0, 0) == 0);
 
 	CHECK(SC3(__NR_sched_rr_get_interval, 0, &t32, 0) == 0);
 	CHECK(SC3(__NR_sched_rr_get_interval_time64, 0, &t64, 0) == 0);
