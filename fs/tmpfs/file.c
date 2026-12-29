@@ -202,12 +202,11 @@ void tmpfs_file_truncate(tmpfs_file_t *file, size_t length)
     tmpfs_times_modified(&file->times);
 }
 
-/* inode_operations: a file by number, named or orphaned, or a directory. */
+/* inode_io_operations: a file, named or not. */
 int tmpfs_iread(struct inode *inode, void *buf, size_t count, size_t *done,
                        off_t offset)
 {
-    /* Not by number: names, and the table of files, change meanwhile. */
-    tmpfs_file_t *file = inode->i_private;
+    tmpfs_file_t *file = tmpfs_file_of(inode);
 
     if (!file)
         return -ENOENT;
@@ -217,7 +216,7 @@ int tmpfs_iread(struct inode *inode, void *buf, size_t count, size_t *done,
 int tmpfs_iwrite(struct inode *inode, const void *buf, size_t count,
                         size_t *done, off_t offset)
 {
-    tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
+    tmpfs_file_t *file = tmpfs_file_of(inode);
 
     if (!file)
         return -ENOENT;
@@ -226,7 +225,7 @@ int tmpfs_iwrite(struct inode *inode, const void *buf, size_t count,
 
 int tmpfs_itruncate(struct inode *inode, size_t length)
 {
-    tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
+    tmpfs_file_t *file = tmpfs_file_of(inode);
 
     if (!file)
         return -ENOENT;
@@ -243,7 +242,7 @@ int tmpfs_itruncate(struct inode *inode, size_t length)
 int tmpfs_ifallocate(struct inode *inode, int mode, uint64_t offset,
                             uint64_t len)
 {
-    tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
+    tmpfs_file_t *file = tmpfs_file_of(inode);
     uint64_t end = offset + len;
     size_t idx;
     int ret;

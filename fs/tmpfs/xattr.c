@@ -34,21 +34,24 @@ void tmpfs_apply_attr(uint16_t *mode, uint32_t *uid, uint32_t *gid,
     times->ctime = clock_get_current_time();
 }
 
+/* The attributes of @inode, to be used with tmpfs_data.lock held. */
 static int tmpfs_attrs_of(struct inode *inode, struct tmpfs_attrs *a)
 {
-    tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
-    tmpfs_inode_t *dir;
+    tmpfs_file_t *file = tmpfs_file_of(inode);
+    tmpfs_inode_t *dir = tmpfs_dir_of(inode);
 
     if (file)
-    {
         *a = (struct tmpfs_attrs){ &file->xattrs, &file->times, &file->mode, false };
-        return 0;
-    }
-    dir = tmpfs_dir_by_ino(inode->i_sb->s_fs_info, inode->i_ino);
-    if (!dir)
-        return -ENOENT;
-    *a = (struct tmpfs_attrs){ &dir->xattrs, &dir->times, &dir->mode, true };
-    return 0;
+    else if (dir)
+        *a = (struct tmpfs_attrs){ &dir->xattrs, &dir->times, &dir->mode, true };
+    return file || dir ? 0 : -ENOENT;
+}
+
+static struct mutex *tmpfs_attr_lock(const struct inode *inode)
+{
+    tmpfs_data_t *tmpfs = inode->i_sb->s_fs_info;
+
+    return &tmpfs->lock;
 }
 
 /* An ACL is checked, and the access one sets the mode it is equal to. */
@@ -88,7 +91,7 @@ static struct tmpfs_xattr *tmpfs_xattr_new(const char *name)
     return x;
 }
 
-int tmpfs_isetxattr(struct inode *inode, const char *name, const void *value,
+static int __tmpfs_setxattr(struct inode *inode, const char *name, const void *value,
                     size_t size, int flags)
 {
     struct tmpfs_attrs a;
@@ -135,7 +138,18 @@ int tmpfs_isetxattr(struct inode *inode, const char *name, const void *value,
     return 0;
 }
 
-ssize_t tmpfs_igetxattr(struct inode *inode, const char *name, void *value,
+int tmpfs_isetxattr(struct inode *inode, const char *name, const void *value,
+                    size_t size, int flags)
+{
+    int ret;
+
+    mutex_lock(tmpfs_attr_lock(inode));
+    ret = __tmpfs_setxattr(inode, name, value, size, flags);
+    mutex_unlock(tmpfs_attr_lock(inode));
+    return ret;
+}
+
+static ssize_t __tmpfs_getxattr(struct inode *inode, const char *name, void *value,
                         size_t size)
 {
     struct tmpfs_attrs a;
@@ -156,7 +170,23 @@ ssize_t tmpfs_igetxattr(struct inode *inode, const char *name, void *value,
     return (ssize_t)x->size;
 }
 
-ssize_t tmpfs_ilistxattr(struct inode *inode, char *list, size_t size)
+ssize_t tmpfs_igetxattr(struct inode *inode, const char *name, void *value,
+                        size_t size)
+{
+    struct tmpfs_attrs a;
+    ssize_t ret;
+
+    /* Every permission check asks for an ACL, and few files have one. */
+    if (tmpfs_attrs_of(inode, &a) == 0 && !*a.xattrs)
+        return -ENODATA;
+
+    mutex_lock(tmpfs_attr_lock(inode));
+    ret = __tmpfs_getxattr(inode, name, value, size);
+    mutex_unlock(tmpfs_attr_lock(inode));
+    return ret;
+}
+
+static ssize_t __tmpfs_listxattr(struct inode *inode, char *list, size_t size)
 {
     struct tmpfs_attrs a;
     struct tmpfs_xattr *x;
@@ -182,7 +212,17 @@ ssize_t tmpfs_ilistxattr(struct inode *inode, char *list, size_t size)
     return (ssize_t)need;
 }
 
-int tmpfs_iremovexattr(struct inode *inode, const char *name)
+ssize_t tmpfs_ilistxattr(struct inode *inode, char *list, size_t size)
+{
+    ssize_t ret;
+
+    mutex_lock(tmpfs_attr_lock(inode));
+    ret = __tmpfs_listxattr(inode, list, size);
+    mutex_unlock(tmpfs_attr_lock(inode));
+    return ret;
+}
+
+static int __tmpfs_removexattr(struct inode *inode, const char *name)
 {
     struct tmpfs_attrs a;
     struct tmpfs_xattr **slot;
@@ -203,4 +243,14 @@ int tmpfs_iremovexattr(struct inode *inode, const char *name)
         return 0;
     }
     return -ENODATA;
+}
+
+int tmpfs_iremovexattr(struct inode *inode, const char *name)
+{
+    int ret;
+
+    mutex_lock(tmpfs_attr_lock(inode));
+    ret = __tmpfs_removexattr(inode, name);
+    mutex_unlock(tmpfs_attr_lock(inode));
+    return ret;
 }

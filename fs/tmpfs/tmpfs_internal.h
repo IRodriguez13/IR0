@@ -17,6 +17,7 @@
 #include <ir0/errno.h>
 #include <ir0/inode.h>
 #include <ir0/kmem.h>
+#include <ir0/mutex.h>
 #include <ir0/mm_alloc.h>
 #include <ir0/mm_port.h>
 #include <ir0/page.h>
@@ -54,6 +55,14 @@ struct tmpfs_xattr
 };
 
 /*
+ * What an operation gets from the VFS (inode_operations.own_locks) covers the
+ * names of a directory and the data of a file; tmpfs_data.lock the rest: link
+ * counts, owner, mode, extended attributes and the files with no name yet. An
+ * inode has its file or directory in i_private, which stays until the inode is
+ * evicted.
+ */
+
+/*
  * Regular-file contents live in whole pages (Linux shmem): pages[i] is the
  * physical frame holding bytes [i * TMPFS_PAGE, (i + 1) * TMPFS_PAGE), or 0
  * for a hole that reads as zeros. Only written pages are allocated.
@@ -72,7 +81,7 @@ typedef struct tmpfs_file
     struct tmpfs_times times;
     uint32_t nlink;
     struct tmpfs_data *sb; /* the mount it is charged to */
-    struct tmpfs_file *hnext;
+    struct tmpfs_file *next_nameless;
     struct tmpfs_xattr *xattrs;
 } tmpfs_file_t;
 
@@ -86,9 +95,9 @@ typedef struct tmpfs_inode
     char name[TMPFS_MAX_NAME_LEN + 1];
     tmpfs_file_t *file; /* shared regular-file inode; NULL for directories */
     struct tmpfs_inode *parent;
+    unsigned int nr_subdirs;    /* of the children, for st_nlink */
     struct tmpfs_inode *children;
     struct tmpfs_inode *sibling;
-    struct tmpfs_inode *hnext; /* tmpfs_dirs chain (directories) */
     struct tmpfs_times times;
     struct tmpfs_xattr *xattrs;
 } tmpfs_inode_t;
@@ -101,8 +110,10 @@ typedef struct tmpfs_data
 {
     struct super_block *vsb; /* the VFS mount (fill_super) */
     tmpfs_inode_t *root;
-    size_t nr_inodes;
+    atomic64_t nr_inodes; /* names are made at once in several directories */
     size_t max_inodes;
+    struct mutex lock;
+    tmpfs_file_t *nameless; /* made by O_TMPFILE, with no inode yet */
     atomic64_t nr_pages; /* files are written at once */
     size_t max_pages;
 } tmpfs_data_t;
@@ -150,10 +161,6 @@ static inline void tmpfs_acl_chmod_list(struct tmpfs_xattr **list, mode_t mode)
         (void)posix_acl_chmod_masq(x->value, x->size, mode);
 }
 
-#define TMPFS_FILE_BUCKETS 64
-extern uint32_t tmpfs_last_ino;
-extern tmpfs_file_t *tmpfs_files[TMPFS_FILE_BUCKETS];
-extern tmpfs_inode_t *tmpfs_dirs[TMPFS_FILE_BUCKETS];
 extern const struct inode_operations tmpfs_inode_ops;
 extern const struct inode_io_operations tmpfs_io_ops;
 uint8_t *tmpfs_page_for_write(tmpfs_file_t *file, size_t idx, int *err);
@@ -162,13 +169,22 @@ void tmpfs_times_new(struct tmpfs_times *t);
 void tmpfs_times_modified(struct tmpfs_times *t);
 void tmpfs_times_to_stat(const struct tmpfs_times *t, stat_t *buf);
 tmpfs_inode_t *tmpfs_alloc_inode(tmpfs_data_t *tmpfs);
-void tmpfs_dir_hash(tmpfs_inode_t *dir);
-void tmpfs_dir_unhash(tmpfs_inode_t *dir);
-tmpfs_inode_t *tmpfs_dir_by_ino(tmpfs_data_t *tmpfs, ino_t ino);
 void tmpfs_drop_inode(tmpfs_data_t *tmpfs, tmpfs_inode_t *inode);
 void tmpfs_free_pages_from(tmpfs_file_t *file, size_t first);
-tmpfs_file_t **tmpfs_file_slot(uint32_t ino);
-tmpfs_file_t *tmpfs_file_by_ino(ino_t ino);
+uint32_t tmpfs_new_ino(void);
+void tmpfs_file_add_nameless(tmpfs_file_t *file);
+
+/* The file of @inode, or NULL for a directory. */
+static inline tmpfs_file_t *tmpfs_file_of(const struct inode *inode)
+{
+    return S_ISDIR(inode->i_mode) ? NULL : inode->i_private;
+}
+
+/* The directory of @inode, or NULL for a file. */
+static inline tmpfs_inode_t *tmpfs_dir_of(const struct inode *inode)
+{
+    return S_ISDIR(inode->i_mode) ? inode->i_private : NULL;
+}
 void tmpfs_file_free(tmpfs_file_t *file);
 void tmpfs_file_unlink(tmpfs_file_t *file);
 void tmpfs_free_inode(tmpfs_data_t *tmpfs, tmpfs_inode_t *inode);

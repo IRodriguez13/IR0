@@ -19,6 +19,7 @@ void tmpfs_add_child(tmpfs_inode_t *parent, tmpfs_inode_t *inode)
     inode->parent = parent;
     inode->sibling = *link;
     *link = inode;
+    parent->nr_subdirs += inode->is_dir;
     tmpfs_times_modified(&parent->times);
 }
 
@@ -30,6 +31,7 @@ void tmpfs_del_child(tmpfs_inode_t *inode)
     if (!inode->parent)
         return;
     tmpfs_times_modified(&inode->parent->times);
+    inode->parent->nr_subdirs -= inode->is_dir;
     for (link = &inode->parent->children; *link; link = &(*link)->sibling)
     {
         if (*link == inode)
@@ -78,11 +80,9 @@ int tmpfs_list_dir(tmpfs_inode_t *inode, struct vfs_dirent *entries,
 
 int tmpfs_ireaddir(struct inode *dir, struct vfs_dirent *entries, int max)
 {
-    tmpfs_inode_t *node = tmpfs_dir_by_ino(dir->i_sb->s_fs_info, dir->i_ino);
+    tmpfs_inode_t *node = tmpfs_dir_of(dir);
 
     if (!node)
-        return -ENOENT;
-    if (!node->is_dir)
         return -ENOTDIR;
     return tmpfs_list_dir(node, entries, max);
 }
@@ -97,26 +97,4 @@ tmpfs_inode_t *tmpfs_child_named(tmpfs_inode_t *dir, const char *name)
             return child;
     }
     return NULL;
-}
-
-void tmpfs_dir_hash(tmpfs_inode_t *dir)
-{
-    tmpfs_inode_t **slot = &tmpfs_dirs[dir->ino % TMPFS_FILE_BUCKETS];
-
-    dir->hnext = *slot;
-    *slot = dir;
-}
-
-void tmpfs_dir_unhash(tmpfs_inode_t *dir)
-{
-    tmpfs_inode_t **link = &tmpfs_dirs[dir->ino % TMPFS_FILE_BUCKETS];
-
-    for (; *link; link = &(*link)->hnext)
-    {
-        if (*link == dir)
-        {
-            *link = dir->hnext;
-            return;
-        }
-    }
 }

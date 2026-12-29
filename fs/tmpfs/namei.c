@@ -12,12 +12,12 @@
 int tmpfs_imkdir(struct inode *dir, const char *name, mode_t mode)
 {
     tmpfs_data_t *tmpfs = dir->i_sb->s_fs_info;
-    tmpfs_inode_t *parent = tmpfs_dir_by_ino(tmpfs, dir->i_ino);
+    tmpfs_inode_t *parent = tmpfs_dir_of(dir);
     tmpfs_inode_t *node;
     const struct ir0_task_cred *cr = ir0_current_cred();
     mode_t umask_value = (mode_t)(cr ? cr->umask : DEFAULT_UMASK);
 
-    if (!parent || !parent->is_dir)
+    if (!parent)
         return -ENOTDIR;
     if (!name[0] || strlen(name) > TMPFS_MAX_NAME_LEN)
         return -EINVAL;
@@ -33,7 +33,6 @@ int tmpfs_imkdir(struct inode *dir, const char *name, mode_t mode)
     strncpy(node->name, name, TMPFS_MAX_NAME_LEN);
     node->name[TMPFS_MAX_NAME_LEN] = '\0';
     tmpfs_add_child(parent, node);
-    tmpfs_dir_hash(node);
     return 0;
 }
 
@@ -41,12 +40,12 @@ int tmpfs_new_in(struct inode *dir, const char *name, mode_t mode,
 			dev_t rdev, tmpfs_file_t **out)
 {
     tmpfs_data_t *tmpfs = dir->i_sb->s_fs_info;
-    tmpfs_inode_t *parent = tmpfs_dir_by_ino(tmpfs, dir->i_ino);
+    tmpfs_inode_t *parent = tmpfs_dir_of(dir);
     tmpfs_inode_t *node;
     tmpfs_file_t *file;
     const struct ir0_task_cred *cr = ir0_current_cred();
 
-    if (!parent || !parent->is_dir)
+    if (!parent)
         return -ENOTDIR;
     if (!name[0] || strlen(name) > TMPFS_MAX_NAME_LEN)
         return -EINVAL;
@@ -70,8 +69,6 @@ int tmpfs_new_in(struct inode *dir, const char *name, mode_t mode,
     tmpfs_times_new(&file->times);
     file->nlink = 1;
     file->sb = tmpfs;
-    file->hnext = *tmpfs_file_slot(file->ino);
-    *tmpfs_file_slot(file->ino) = file;
     node->file = file;
     node->is_dir = false;
     strncpy(node->name, name, TMPFS_MAX_NAME_LEN);
@@ -99,18 +96,16 @@ int tmpfs_imknod(struct inode *dir, const char *name, mode_t mode, dev_t rdev)
 int tmpfs_iunlink(struct inode *dir, const char *name)
 {
     tmpfs_data_t *tmpfs = dir->i_sb->s_fs_info;
-    tmpfs_inode_t *parent = tmpfs_dir_by_ino(tmpfs, dir->i_ino);
+    tmpfs_inode_t *parent = tmpfs_dir_of(dir);
     tmpfs_inode_t *node;
 
-    if (!parent || !parent->is_dir)
+    if (!parent)
         return -ENOTDIR;
     node = tmpfs_child_named(parent, name);
     if (!node)
         return -ENOENT;
     if (node->is_dir)
         return -EISDIR;
-    if (node == tmpfs->root)
-        return -EINVAL;
     tmpfs_free_inode(tmpfs, node);
     return 0;
 }
@@ -118,18 +113,16 @@ int tmpfs_iunlink(struct inode *dir, const char *name)
 int tmpfs_irmdir(struct inode *dir, const char *name)
 {
     tmpfs_data_t *tmpfs = dir->i_sb->s_fs_info;
-    tmpfs_inode_t *parent = tmpfs_dir_by_ino(tmpfs, dir->i_ino);
+    tmpfs_inode_t *parent = tmpfs_dir_of(dir);
     tmpfs_inode_t *node;
 
-    if (!parent || !parent->is_dir)
+    if (!parent)
         return -ENOTDIR;
     node = tmpfs_child_named(parent, name);
     if (!node)
         return -ENOENT;
     if (!node->is_dir)
         return -ENOTDIR;
-    if (node == tmpfs->root)
-        return -EINVAL;
     if (node->children)
         return -ENOTEMPTY;
     tmpfs_free_inode(tmpfs, node);
@@ -148,15 +141,13 @@ int tmpfs_irename(struct inode *old_dir, const char *old_name,
 
     if (new_dir->i_sb != old_dir->i_sb)
         return -EXDEV;
-    oparent = tmpfs_dir_by_ino(tmpfs, old_dir->i_ino);
-    nparent = tmpfs_dir_by_ino(tmpfs, new_dir->i_ino);
-    if (!oparent || !nparent || !oparent->is_dir || !nparent->is_dir)
+    oparent = tmpfs_dir_of(old_dir);
+    nparent = tmpfs_dir_of(new_dir);
+    if (!oparent || !nparent)
         return -ENOTDIR;
     node = tmpfs_child_named(oparent, old_name);
     if (!node)
         return -ENOENT;
-    if (node == tmpfs->root)
-        return -EBUSY;
     if (!new_name[0] || strlen(new_name) > TMPFS_MAX_NAME_LEN)
         return -EINVAL;
     victim = tmpfs_child_named(nparent, new_name);
@@ -200,7 +191,7 @@ int tmpfs_isymlink(struct inode *dir, const char *name, const char *target)
 
 int tmpfs_ireadlink(struct inode *inode, char *buf, size_t buflen)
 {
-    tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
+    tmpfs_file_t *file = tmpfs_file_of(inode);
     size_t done = 0;
     int ret;
 
@@ -216,10 +207,10 @@ int tmpfs_ireadlink(struct inode *inode, char *buf, size_t buflen)
 /* inode_operations.lookup: the name @name in directory @dir. */
 int tmpfs_ilookup(struct inode *dir, const char *name, stat_t *buf)
 {
-    tmpfs_inode_t *node = tmpfs_dir_by_ino(dir->i_sb->s_fs_info, dir->i_ino);
+    tmpfs_inode_t *node = tmpfs_dir_of(dir);
     tmpfs_inode_t *child;
 
-    if (!node || !node->is_dir)
+    if (!node)
         return -ENOTDIR;
     for (child = node->children; child; child = child->sibling)
     {
@@ -239,25 +230,24 @@ int tmpfs_ilookup(struct inode *dir, const char *name, stat_t *buf)
 int tmpfs_itmpfile(struct inode *dir, mode_t mode, stat_t *st)
 {
     tmpfs_data_t *tmpfs = dir->i_sb->s_fs_info;
-    tmpfs_inode_t *node = tmpfs_dir_by_ino(tmpfs, dir->i_ino);
+    tmpfs_inode_t *node = tmpfs_dir_of(dir);
     const struct ir0_task_cred *cr = ir0_current_cred();
     tmpfs_file_t *file;
 
-    if (!node || !node->is_dir)
+    if (!node)
         return -ENOTDIR;
     file = kmalloc(sizeof(*file));
     if (!file)
         return -ENOMEM;
-    file->ino = ++tmpfs_last_ino;
+    file->ino = tmpfs_new_ino();
     file->mode = (uint16_t)(S_IFREG | (mode & 07777));
     file->uid = cr ? cr->euid : ROOT_UID;
     file->gid = cr ? cr->egid : ROOT_GID;
     tmpfs_times_new(&file->times);
     file->nlink = 0;
     file->sb = tmpfs;
-    file->hnext = *tmpfs_file_slot(file->ino);
-    *tmpfs_file_slot(file->ino) = file;
     tmpfs_file_stat(file, st);
+    tmpfs_file_add_nameless(file);
     return 0;
 }
 
@@ -266,11 +256,12 @@ int tmpfs_ilink(struct inode *inode, struct inode *dir,
                        const char *name)
 {
     tmpfs_data_t *tmpfs = dir->i_sb->s_fs_info;
-    tmpfs_inode_t *parent = tmpfs_dir_by_ino(tmpfs, dir->i_ino);
-    tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
+    tmpfs_inode_t *parent = tmpfs_dir_of(dir);
+    tmpfs_file_t *file = tmpfs_file_of(inode);
     tmpfs_inode_t *dst;
+    bool lost;
 
-    if (!parent || !parent->is_dir)
+    if (!parent)
         return -ENOTDIR;
     if (!file)
         return -EPERM;
@@ -281,7 +272,17 @@ int tmpfs_ilink(struct inode *inode, struct inode *dir,
         return -ENOSPC;
     dst->is_dir = false;
     dst->file = file;
-    file->nlink++;
+    /* A file that lost its last name stays nameless; a new one has none yet. */
+    mutex_lock(&tmpfs->lock);
+    lost = file->nlink == 0 && !(inode->i_state & I_LINKABLE);
+    if (!lost)
+        file->nlink++;
+    mutex_unlock(&tmpfs->lock);
+    if (lost)
+    {
+        tmpfs_drop_inode(tmpfs, dst);
+        return -ENOENT;
+    }
     file->times.ctime = clock_get_current_time();
     strncpy(dst->name, name, TMPFS_MAX_NAME_LEN);
     dst->name[TMPFS_MAX_NAME_LEN] = '\0';
@@ -290,6 +291,7 @@ int tmpfs_ilink(struct inode *inode, struct inode *dir,
 }
 
 const struct inode_operations tmpfs_inode_ops = {
+    .own_locks = true,
     .lookup = tmpfs_ilookup,
     .stat = tmpfs_istat,
     .tmpfile = tmpfs_itmpfile,

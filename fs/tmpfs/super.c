@@ -10,19 +10,6 @@
 #include "tmpfs_internal.h"
 #include <ir0/user_namespace.h>
 
-/*
- * Inode numbers are unique across mounts, so a regular file is found by
- * number alone (inode_operations) until mounts carry a super_block. Every
- * regular file, named or orphaned, is in tmpfs_files. The fs-op lock
- * guards both, like every other tmpfs structure.
- */
-uint32_t tmpfs_last_ino = 1; /* 1 is every mount's root */
-
-tmpfs_file_t *tmpfs_files[TMPFS_FILE_BUCKETS];
-
-/* Every directory but the mount roots (ino 1), by number, for lookup. */
-tmpfs_inode_t *tmpfs_dirs[TMPFS_FILE_BUCKETS];
-
 /* Linux shmem_default_max_blocks/_inodes: half of RAM, in pages. */
 void tmpfs_default_limits(tmpfs_data_t *tmpfs)
 {
@@ -165,6 +152,7 @@ static int tmpfs_fill_super(struct super_block *sb, const struct fs_context *fc)
     if (!tmpfs)
         return -ENOMEM;
     tmpfs->vsb = sb;
+    mutex_init(&tmpfs->lock);
     sb->s_fs_info = tmpfs;
     sb->s_root_ino = TMPFS_ROOT_INO;
     tmpfs_default_limits(tmpfs);
@@ -212,7 +200,8 @@ static int tmpfs_statfs(struct super_block *sb, struct ir0_statfs *buf)
     buf->f_bfree = used < tmpfs->max_pages ? tmpfs->max_pages - used : 0;
     buf->f_bavail = buf->f_bfree;
     buf->f_files = tmpfs->max_inodes;
-    buf->f_ffree = tmpfs->max_inodes - tmpfs->nr_inodes;
+    used = (size_t)atomic64_read(&tmpfs->nr_inodes);
+    buf->f_ffree = used < tmpfs->max_inodes ? tmpfs->max_inodes - used : 0;
     buf->f_namelen = TMPFS_MAX_NAME_LEN;
     return 0;
 }

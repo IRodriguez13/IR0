@@ -9,52 +9,31 @@
 
 #include "tmpfs_internal.h"
 
+/* Inode numbers are unique across mounts; 1 is every mount's root. */
+uint32_t tmpfs_new_ino(void)
+{
+    static atomic_t last_ino = ATOMIC_INIT(TMPFS_ROOT_INO);
+
+    return (uint32_t)atomic_add_return(1, &last_ino);
+}
+
 /* A new file or directory: the three times are now. */
 tmpfs_inode_t *tmpfs_alloc_inode(tmpfs_data_t *tmpfs)
 {
     tmpfs_inode_t *inode;
 
-    if (!tmpfs || tmpfs->nr_inodes >= tmpfs->max_inodes)
-        return NULL;
-    inode = (tmpfs_inode_t *)kmalloc(sizeof(*inode));
+    if ((uint64_t)atomic64_fetch_add(1, &tmpfs->nr_inodes) >=
+        tmpfs->max_inodes)
+        goto fail;
+    inode = kcalloc(1, sizeof(*inode));
     if (!inode)
-        return NULL;
-    memset(inode, 0, sizeof(*inode));
-    inode->ino = ++tmpfs_last_ino;
+        goto fail;
+    inode->ino = tmpfs_new_ino();
     tmpfs_times_new(&inode->times);
-    tmpfs->nr_inodes++;
     return inode;
-}
 
-tmpfs_inode_t *tmpfs_dir_by_ino(tmpfs_data_t *tmpfs, ino_t ino)
-{
-    tmpfs_inode_t *dir;
-
-    if (ino == TMPFS_ROOT_INO)
-        return tmpfs ? tmpfs->root : NULL;
-    for (dir = tmpfs_dirs[ino % TMPFS_FILE_BUCKETS]; dir; dir = dir->hnext)
-    {
-        if (dir->ino == ino)
-            return dir;
-    }
-    return NULL;
-}
-
-/* Give back an inode that was never linked into a directory. */
-tmpfs_file_t **tmpfs_file_slot(uint32_t ino)
-{
-    return &tmpfs_files[ino % TMPFS_FILE_BUCKETS];
-}
-
-tmpfs_file_t *tmpfs_file_by_ino(ino_t ino)
-{
-    tmpfs_file_t *file;
-
-    for (file = *tmpfs_file_slot((uint32_t)ino); file; file = file->hnext)
-    {
-        if (file->ino == ino)
-            return file;
-    }
+fail:
+    atomic64_add(-1, &tmpfs->nr_inodes);
     return NULL;
 }
 
@@ -79,34 +58,48 @@ void tmpfs_times_to_stat(const struct tmpfs_times *t, stat_t *buf)
     buf->st_ctime = t->ctime;
 }
 
-/* The directory of mount @tmpfs numbered @ino, or NULL. */
+/* Free @inode, in no directory. */
 void tmpfs_drop_inode(tmpfs_data_t *tmpfs, tmpfs_inode_t *inode)
 {
-    if (inode->is_dir)
-        tmpfs_dir_unhash(inode);
     tmpfs_xattrs_free(&inode->xattrs);
     kfree(inode);
-    if (tmpfs->nr_inodes > 0)
-        tmpfs->nr_inodes--;
+    atomic64_add(-1, &tmpfs->nr_inodes);
 }
 
-/* Free the frames of pages [first, npages) and uncharge them. */
+/* Free the file and its frames, and uncharge them. */
 void tmpfs_file_free(tmpfs_file_t *file)
 {
-    tmpfs_file_t **link;
-
-    for (link = tmpfs_file_slot(file->ino); *link; link = &(*link)->hnext)
-    {
-        if (*link == file)
-        {
-            *link = file->hnext;
-            break;
-        }
-    }
     tmpfs_free_pages_from(file, 0);
     kfree(file->pages);
     tmpfs_xattrs_free(&file->xattrs);
     kfree(file);
+}
+
+void tmpfs_file_add_nameless(tmpfs_file_t *file)
+{
+    tmpfs_data_t *tmpfs = file->sb;
+
+    mutex_lock(&tmpfs->lock);
+    file->next_nameless = tmpfs->nameless;
+    tmpfs->nameless = file;
+    mutex_unlock(&tmpfs->lock);
+}
+
+/* The nameless file @ino, which is its inode's from now on, or NULL. */
+static tmpfs_file_t *tmpfs_file_take_nameless(tmpfs_data_t *tmpfs, ino_t ino)
+{
+    tmpfs_file_t **link;
+    tmpfs_file_t *file;
+
+    mutex_lock(&tmpfs->lock);
+    for (link = &tmpfs->nameless; *link && (*link)->ino != ino;
+         link = &(*link)->next_nameless)
+        ;
+    file = *link;
+    if (file)
+        *link = file->next_nameless;
+    mutex_unlock(&tmpfs->lock);
+    return file;
 }
 
 /*
@@ -115,40 +108,28 @@ void tmpfs_file_free(tmpfs_file_t *file)
  */
 void tmpfs_file_unlink(tmpfs_file_t *file)
 {
-    if (file->nlink > 0)
-        file->nlink--;
-    if (file->nlink == 0 && !inode_orphan(file->sb->vsb, file->ino))
+    tmpfs_data_t *tmpfs = file->sb;
+    bool last;
+
+    mutex_lock(&tmpfs->lock);
+    last = --file->nlink == 0;
+    mutex_unlock(&tmpfs->lock);
+    if (last && !inode_orphan(tmpfs->vsb, file->ino))
         tmpfs_file_free(file);
 }
 
+/* Take the name @inode away, and all below it; the same holds for a directory. */
 void tmpfs_free_inode(tmpfs_data_t *tmpfs, tmpfs_inode_t *inode)
 {
-    if (!tmpfs || !inode)
-        return;
-    
-    /* Regular-file contents and metadata are shared by hardlinks. */
+    tmpfs_del_child(inode);
+    while (inode->children)
+        tmpfs_free_inode(tmpfs, inode->children);
     if (inode->file)
         tmpfs_file_unlink(inode->file);
-    
-    tmpfs_del_child(inode);
-    
-    /* Free children recursively */
-    tmpfs_inode_t *child = inode->children;
-    while (child)
-    {
-        tmpfs_inode_t *next = child->sibling;
-        tmpfs_free_inode(tmpfs, child);
-        child = next;
-    }
-    
-    tmpfs_drop_inode(tmpfs, inode);
+    if (inode->file || !inode_orphan(tmpfs->vsb, inode->ino))
+        tmpfs_drop_inode(tmpfs, inode);
 }
 
-/*
- * Append @inode to @parent's list. Inode numbers only grow, so the list
- * stays in inode order and readdir can hand out the inode number as a
- * stable position cookie (vfs_dirent.off).
- */
 void tmpfs_file_stat(const tmpfs_file_t *file, stat_t *buf)
 {
     memset(buf, 0, sizeof(stat_t));
@@ -176,10 +157,7 @@ void tmpfs_node_stat(const tmpfs_inode_t *inode, stat_t *buf)
     buf->st_mode = inode->mode;
     buf->st_size = 0;
     /* "." and the name in the parent, plus the ".." of each subdirectory. */
-    buf->st_nlink = 2;
-    for (const tmpfs_inode_t *c = inode->children; c; c = c->sibling)
-        if (c->is_dir)
-            buf->st_nlink++;
+    buf->st_nlink = 2 + inode->nr_subdirs;
     buf->st_uid = inode->uid;
     buf->st_gid = inode->gid;
     tmpfs_times_to_stat(&inode->times, buf);
@@ -187,36 +165,46 @@ void tmpfs_node_stat(const tmpfs_inode_t *inode, stat_t *buf)
 
 int tmpfs_istat(struct inode *inode, stat_t *buf)
 {
-    tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
-    tmpfs_inode_t *dir;
-
-    if (!buf)
+    if (!inode->i_private)
         return -ENOENT;
-    if (file)
-    {
-        tmpfs_file_stat(file, buf);
-        return 0;
-    }
-    dir = tmpfs_dir_by_ino(inode->i_sb->s_fs_info, inode->i_ino);
-    if (!dir)
-        return -ENOENT;
-    tmpfs_node_stat(dir, buf);
+    if (S_ISDIR(inode->i_mode))
+        tmpfs_node_stat(inode->i_private, buf);
+    else
+        tmpfs_file_stat(inode->i_private, buf);
     return 0;
 }
 
-/* i_private: the file, which stays until tmpfs_ievict(); NULL: a directory. */
+/* i_private: the file or directory, which stays until tmpfs_ievict(). */
 int tmpfs_open_inode(struct inode *inode, struct inode *dir, const char *name)
 {
-    (void)dir;
-    (void)name;
-    inode->i_private = tmpfs_file_by_ino(inode->i_ino);
+    tmpfs_data_t *tmpfs = inode->i_sb->s_fs_info;
+    tmpfs_inode_t *node;
+
+    if (dir && !name[0])
+    {
+        inode->i_private = tmpfs_file_take_nameless(tmpfs, inode->i_ino);
+        return inode->i_private ? 0 : -ENOENT;
+    }
+    node = dir ? tmpfs_child_named(dir->i_private, name) : tmpfs->root;
+    if (!node)
+        return -ENOENT;
+    inode->i_private = node->is_dir ? (void *)node : (void *)node->file;
     return 0;
 }
 
 void tmpfs_ievict(struct inode *inode)
 {
-    tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
+    tmpfs_data_t *tmpfs = inode->i_sb->s_fs_info;
+    tmpfs_file_t *file;
 
+    if (S_ISDIR(inode->i_mode))
+    {
+        tmpfs_drop_inode(tmpfs, inode->i_private);
+        return;
+    }
+    file = inode->i_private;
+    if (!file)
+        file = tmpfs_file_take_nameless(tmpfs, inode->i_ino);
     if (file && file->nlink == 0)
         tmpfs_file_free(file);
 }
@@ -224,21 +212,19 @@ void tmpfs_ievict(struct inode *inode)
 /* What @ia names, and the change time (Linux shmem_setattr()). */
 int tmpfs_isetattr(struct inode *inode, const struct iattr *ia)
 {
-    tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
-    tmpfs_inode_t *dir;
+    tmpfs_data_t *tmpfs = inode->i_sb->s_fs_info;
+    tmpfs_file_t *file = tmpfs_file_of(inode);
+    tmpfs_inode_t *dir = tmpfs_dir_of(inode);
 
-    if (file)
-    {
-        tmpfs_apply_attr(&file->mode, &file->uid, &file->gid, &file->times, ia);
-        if (ia->ia_valid & ATTR_MODE)
-            tmpfs_acl_chmod_list(&file->xattrs, ia->ia_mode);
-        return 0;
-    }
-    dir = tmpfs_dir_by_ino(inode->i_sb->s_fs_info, inode->i_ino);
-    if (!dir)
+    if (!file && !dir)
         return -ENOENT;
-    tmpfs_apply_attr(&dir->mode, &dir->uid, &dir->gid, &dir->times, ia);
+    mutex_lock(&tmpfs->lock);
+    if (file)
+        tmpfs_apply_attr(&file->mode, &file->uid, &file->gid, &file->times, ia);
+    else
+        tmpfs_apply_attr(&dir->mode, &dir->uid, &dir->gid, &dir->times, ia);
     if (ia->ia_valid & ATTR_MODE)
-        tmpfs_acl_chmod_list(&dir->xattrs, ia->ia_mode);
+        tmpfs_acl_chmod_list(file ? &file->xattrs : &dir->xattrs, ia->ia_mode);
+    mutex_unlock(&tmpfs->lock);
     return 0;
 }
