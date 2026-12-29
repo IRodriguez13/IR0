@@ -123,6 +123,7 @@ fs_file_component_enotdir 12
 fs_flock_is_per_file 15
 fs_flock_waits 189
 fs_fsync 17
+fs_syncfs 17
 fs_ftruncate 8
 fs_ftruncate_resizes 21
 fs_getcwd_counts_nul 11

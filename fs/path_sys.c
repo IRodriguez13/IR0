@@ -347,10 +347,8 @@ int64_t sys_sync(void)
 /*
  * fsync(2)/fdatasync(2).
  *
- * IR0 tracks no per-file dirty state, so the flush is the global vfs_sync():
- * flushing more than the requested file still satisfies the guarantee that
- * this file's data reached the backing store. Descriptors with no backing
- * store (pseudo-fs, devfs, memfd) have nothing to write back and return 0;
+ * vfs_fsync(): the file, and all that waits for its disk. Descriptors with no
+ * backing store (pseudo-fs, devfs, memfd) have nothing to write back: 0;
  * pipes and sockets return -EINVAL, as Linux does for special files that do
  * not support synchronization (fsync(2) ERRORS).
  */
@@ -358,9 +356,19 @@ int64_t sys_fsync(int fd)
 {
   struct file *f __free(fput) = fget(fd);
 
-  if (!f)
+  if (!f || (f->flags & IR0_O_PATH))
     return -EBADF;
   return f->op->fsync ? f->op->fsync(f) : -EINVAL;
+}
+
+/* syncfs(2): the file system @fd is in. One without a disk has nothing to write. */
+int64_t sys_syncfs(int fd)
+{
+  struct file *f __free(fput) = fget(fd);
+
+  if (!f || (f->flags & IR0_O_PATH))
+    return -EBADF;
+  return f->op->type == FILE_VFS ? vfs_syncfs(f->private_data) : 0;
 }
 
 int64_t sys_fdatasync(int fd)

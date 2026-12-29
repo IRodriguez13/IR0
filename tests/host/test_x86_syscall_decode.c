@@ -74,6 +74,7 @@ void test_x86_syscall_decode_contract(void)
 	/* pivot_root(2) is 155 on x86_64. systemd switch-root uses it. */
 	ASSERT(x86_test_syscall_decode_number(__NR_pivot_root) ==
 	       IR0_SYSCALL_PIVOT_ROOT);
+	ASSERT(x86_test_syscall_decode_number(306) == IR0_SYSCALL_SYNCFS);
 	for (number = 0; number < 1024; number++)
 	{
 		enum ir0_syscall_id id = x86_test_syscall_decode_number(number);
@@ -88,6 +89,6 @@ void test_x86_syscall_decode_contract(void)
 	/* Keep the native ABI catalog and its regression test in lockstep.
 	 * 252 plus the twelve x86_64 xattr syscalls exported for POSIX ACLs
 	 * and modify_ldt, which no other ISA has. */
-	ASSERT(decoded == 276);
+	ASSERT(decoded == 277);
 	TEST_END();
 }

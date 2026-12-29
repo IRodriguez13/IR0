@@ -38,6 +38,7 @@
 static uint8_t ktfat_data[KTFAT_SECTORS * KTFAT_SECTOR] __attribute__((aligned(8)));
 static struct ir0_block_device ktfat_dev;
 static int ktfat_registered;
+static int ktfat_error; /* what a write to the disk answers */
 
 static int ktfat_read(void *ctx, uint64_t lba, uint32_t count, void *buf)
 {
@@ -53,6 +54,8 @@ static int ktfat_write(void *ctx, uint64_t lba, uint32_t count, const void *buf)
 	(void)ctx;
 	if (!buf || count == 0 || lba + count > KTFAT_SECTORS)
 		return -EINVAL;
+	if (ktfat_error)
+		return ktfat_error;
 	memcpy(ktfat_data + lba * KTFAT_SECTOR, buf, (size_t)count * KTFAT_SECTOR);
 	return 0;
 }
@@ -193,6 +196,45 @@ void ktest_fat16_mount_any_block_device(void)
 	KASSERT(strcmp(buf, msg) == 0);
 	KASSERT_EQ(sys_umount("/mnt/ktfat", 0), 0);
 
+	KTEST_END();
+}
+
+/*
+ * fsync(2) says that the disk could not take what was written, once to each
+ * open file (Linux errseq_t), and nothing to one opened afterwards.
+ */
+void ktest_fsync_tells_disk_error(void)
+{
+	const char *msg = "lost";
+	int64_t late;
+	int64_t fd[2];
+	int i;
+
+	KTEST_BEGIN("fsync_tells_disk_error");
+	(void)vfs_mkdir("/mnt", 0755);
+	(void)vfs_mkdir("/mnt/ktfat", 0755);
+	KASSERT_EQ(sys_mount(ktest_fat16_source(), "/mnt/ktfat", "fat16", 0, NULL), 0);
+	fd[0] = sys_open("/mnt/ktfat/ERR.TXT", KTEST_O_CREAT | KTEST_O_RDWR, 0644);
+	fd[1] = sys_open("/mnt/ktfat/HELLO.TXT", KTEST_O_RDWR, 0);
+	KASSERT_GE(fd[0], 0);
+	KASSERT_GE(fd[1], 0);
+	KASSERT_EQ(sys_fsync((int)fd[0]), 0);
+
+	KASSERT_EQ(sys_write((int)fd[0], msg, strlen(msg)), (int64_t)strlen(msg));
+	ktfat_error = -EIO;
+	KASSERT_EQ(sys_fsync((int)fd[0]), -EIO);
+	ktfat_error = 0;
+	late = sys_open("/mnt/ktfat/HELLO.TXT", KTEST_O_RDWR, 0);
+	KASSERT_GE(late, 0);
+	KASSERT_EQ(sys_fsync((int)late), 0);
+	for (i = 0; i < 2; i++)
+	{
+		KASSERT_EQ(sys_fsync((int)fd[i]), i ? -EIO : 0);
+		KASSERT_EQ(sys_fsync((int)fd[i]), 0);
+		sys_close((int)fd[i]);
+	}
+	sys_close((int)late);
+	KASSERT_EQ(sys_umount("/mnt/ktfat", 0), 0);
 	KTEST_END();
 }
 

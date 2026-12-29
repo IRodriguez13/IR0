@@ -40,6 +40,7 @@ struct bdev_file
 	uint64_t start;		/* sectors */
 	uint64_t sectors;
 	uint32_t flags;		/* IR0_BLOCK_FLAG_* */
+	errseq_t wb_err;	/* the failed writes this open knows of */
 };
 
 static uint64_t bdev_size(const struct bdev_file *b)
@@ -69,6 +70,7 @@ static int bdev_open(struct file *f)
 		return -ENOMEM;
 	b->dev = dev;
 	b->flags = info.flags;
+	b->wb_err = bdev_wb_err_sample(dev);
 	b->start = node->is_whole ? 0 : part.start_lba;
 	b->sectors = node->is_whole ? info.sector_count : part.total_sectors;
 	f->private_data = b;
@@ -188,9 +190,9 @@ static int64_t bdev_llseek(struct file *f, off_t offset, int whence)
 
 static int bdev_fsync(struct file *f)
 {
-	const struct bdev_file *b = f->private_data;
+	struct bdev_file *b = f->private_data;
 
-	return sync_blockdev(b->dev) == 0 ? 0 : -EIO;
+	return sync_blockdev_since(b->dev, &b->wb_err) == 0 ? 0 : -EIO;
 }
 
 static int64_t bdev_put(void *arg, const void *value, size_t size)

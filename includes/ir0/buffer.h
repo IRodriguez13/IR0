@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <ir0/errseq.h>
 #include <ir0/types.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -36,6 +37,12 @@ int bdev_write(dev_t dev, uint64_t pos, const void *buf, size_t len);
  * the error of this call, or of a write since the last one.
  */
 int sync_blockdev(dev_t dev);
+/*
+ * The same for one of several that watch @dev: a write that failed is told to
+ * each of them once, whoever wrote it. *@since is its bdev_wb_err_sample().
+ */
+int sync_blockdev_since(dev_t dev, errseq_t *since);
+errseq_t bdev_wb_err_sample(dev_t dev);
 void sync_bdevs(void);
 
 /* sync_blockdev() and forget: the disk is about to change behind the cache. */

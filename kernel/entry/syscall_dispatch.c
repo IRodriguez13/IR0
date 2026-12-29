@@ -339,6 +339,7 @@ WRAP1(sys_sched_get_priority_min, int)
 WRAP2(sys_sched_rr_get_interval, pid_t, struct timespec *)
 WRAP0(sys_sync)
 WRAP1(sys_fsync, int)
+WRAP1(sys_syncfs, int)
 WRAP1(sys_fdatasync, int)
 WRAP2(sys_gettimeofday, struct timeval *, void *)
 WRAP1(sys_time, int64_t *)
@@ -607,6 +608,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_SYMLINK] = wrap_sys_symlink;
   syscall_semantic_table[IR0_SYSCALL_SYMLINKAT] = wrap_sys_symlinkat;
   syscall_semantic_table[IR0_SYSCALL_SYNC] = wrap_sys_sync;
+  syscall_semantic_table[IR0_SYSCALL_SYNCFS] = wrap_sys_syncfs;
   syscall_semantic_table[IR0_SYSCALL_SWAPON] = wrap_sys_swapon;
   syscall_semantic_table[IR0_SYSCALL_SWAPOFF] = wrap_sys_swapoff;
   syscall_semantic_table[IR0_SYSCALL_SYSINFO] = wrap_sys_sysinfo;

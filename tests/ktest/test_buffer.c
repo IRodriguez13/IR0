@@ -86,6 +86,8 @@ static int reads_back(dev_t dev, uint32_t first, uint32_t count)
 void ktest_buffer_cache_contract(void)
 {
 	uint8_t buf[2 * SECTOR];
+	errseq_t second;
+	errseq_t first;
 	dev_t dev;
 	uint32_t i;
 
@@ -159,6 +161,28 @@ void ktest_buffer_cache_contract(void)
 	KASSERT_EQ(sync_blockdev(dev), -EIO);
 	KASSERT_EQ(bdev_read(dev, 240 * SECTOR, buf, SECTOR), -EIO);
 	disk_error = 0;
+	KASSERT_EQ(sync_blockdev(dev), 0);
+
+	/* And once to each that watches the disk, whoever writes it back. */
+	first = bdev_wb_err_sample(dev);
+	second = first;
+	KASSERT_EQ(bdev_write(dev, 8 * SECTOR, buf, SECTOR), 0);
+	disk_error = -EIO;
+	KASSERT_EQ(sync_blockdev_since(dev, &first), -EIO);
+	disk_error = 0;
+	KASSERT_EQ(sync_blockdev_since(dev, &first), 0);
+	KASSERT_EQ(sync_blockdev_since(dev, &second), -EIO);
+	KASSERT_EQ(sync_blockdev_since(dev, &second), 0);
+	/* One that comes now does not hear of it. */
+	first = bdev_wb_err_sample(dev);
+	KASSERT_EQ(sync_blockdev_since(dev, &first), 0);
+	/* The same error once more is another one. */
+	KASSERT_EQ(bdev_write(dev, 8 * SECTOR, buf, SECTOR), 0);
+	disk_error = -EIO;
+	KASSERT_EQ(sync_blockdev_since(dev, &second), -EIO);
+	disk_error = 0;
+	KASSERT_EQ(sync_blockdev_since(dev, &first), -EIO);
+	KASSERT_EQ(sync_blockdev(dev), -EIO);
 	KASSERT_EQ(sync_blockdev(dev), 0);
 
 	KASSERT_EQ(bdev_read(dev, DISK_SECTORS * SECTOR, buf, SECTOR), -EIO);

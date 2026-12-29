@@ -606,6 +606,7 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_recvmmsg] = TIME32(RECVMMSG),
 	[__NR_prlimit64] = NATIVE(PRLIMIT64),
 	[__NR_sendmmsg] = NATIVE(SENDMMSG),
+	[__NR_syncfs] = NATIVE(SYNCFS),
 	[__NR_setns] = NATIVE(SETNS),
 	[__NR_sched_setattr] = NATIVE(SCHED_SETATTR),
 	[__NR_sched_getattr] = NATIVE(SCHED_GETATTR),

@@ -11,6 +11,7 @@
 #pragma once
 
 #include <ir0/atomic.h>
+#include <ir0/errseq.h>
 #include <ir0/stat.h>
 #include <ir0/mutex.h>
 #include <ir0/rcupdate.h>
@@ -43,6 +44,7 @@ struct super_block
 	void *s_fs_info;
 	unsigned int s_flags;
 	dev_t s_dev;  /* st_dev of its files: the disk's, or 0:N without one */
+	dev_t s_bdev; /* that disk for <ir0/buffer.h>, or 0 */
 	int s_count;  /* mount entries using it */
 	int s_inodes; /* cached inodes: umount is EBUSY while any is held */
 	int s_orphans; /* of those, the ones without a name (I_ORPHAN) */
@@ -96,6 +98,7 @@ struct inode
 	atomic_t i_writecount; /* > 0: open for writing; < 0: running */
 	unsigned int i_state;
 	struct filemap *i_mapping; /* made and dropped under i_map_mutex */
+	errseq_t i_wb_err; /* write backs of its pages that failed */
 	void *i_private; /* backend per-file state (s_op->open_inode) */
 	struct pipe *i_pipe; /* FIFO: the pipe while it is open (pipe_lock) */
 	struct inode *i_next;

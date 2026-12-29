@@ -122,6 +122,7 @@ static const struct ktest_case ktest_cases[] = {
 	{ ktest_simplefs_source_is_a_label, "simplefs_source_is_a_label", 1 },
 	{ ktest_fat16_mount_any_block_device,
 	  "fat16_mount_any_block_device", 1 },
+	{ ktest_fsync_tells_disk_error, "fsync_tells_disk_error", 1 },
 	{ ktest_fat16_mount_needs_block_device,
 	  "fat16_mount_needs_block_device", 1 },
 	{ ktest_block_layer_contract, "block_layer_contract", 1 },

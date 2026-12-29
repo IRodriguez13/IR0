@@ -796,6 +796,7 @@ LIB_OBJS = \
     lib/iov_iter.o \
     lib/rbtree.o \
     lib/percpu_counter.o \
+    lib/errseq.o \
     lib/sort.o \
     lib/string.o
 

@@ -81,7 +81,8 @@ struct buffer_dev
 	dev_t dev;
 	struct page_tree pages[BUFFER_SHARDS]; /* each under its shard's lock */
 	struct page_tree dirty; /* dirty_lock */
-	int error; /* of a write back nobody has been told of */
+	errseq_t wb_err;  /* writes back that failed */
+	errseq_t wb_told; /* those that sync_blockdev() told */
 };
 
 static struct buffer_shard shards[BUFFER_SHARDS] = {
@@ -611,7 +612,7 @@ static int writeback_run(struct buffer_dev *bd, const struct ir0_block_info *inf
 	*index = start + n;
 out:
 	if (ret != 0)
-		bd->error = ret;
+		errseq_set(&bd->wb_err, ret);
 	return 1;
 }
 
@@ -752,24 +753,49 @@ int bdev_write(dev_t dev, uint64_t pos, const void *buf, size_t len)
 	return ret;
 }
 
-int sync_blockdev(dev_t dev)
+static struct buffer_dev *buffer_dev_of(dev_t dev, dev_t *disk)
 {
 	uint64_t start = 0;
-	dev_t disk = blk_partition_remap(dev, &start);
-	struct buffer_dev *bd = buffer_dev_get(disk);
+
+	*disk = blk_partition_remap(dev, &start);
+	return buffer_dev_get(*disk);
+}
+
+errseq_t bdev_wb_err_sample(dev_t dev)
+{
+	const struct buffer_dev *bd;
+	dev_t disk;
+
+	if (!dev)
+		return 0;
+	bd = buffer_dev_of(dev, &disk);
+	return bd ? errseq_sample(&bd->wb_err) : 0;
+}
+
+/* @since NULL: the one of sync_blockdev(). */
+int sync_blockdev_since(dev_t dev, errseq_t *since)
+{
+	dev_t disk;
+	struct buffer_dev *bd = buffer_dev_of(dev, &disk);
 	int error = 0;
 	int ret;
 
 	if (bd)
-	{
 		buffer_writeback(bd);
+	ret = ir0_block_flush(disk);
+	if (bd)
+	{
 		mutex_lock(&writeback_lock);
-		error = bd->error;
-		bd->error = 0;
+		error = errseq_check_and_advance(&bd->wb_err,
+						 since ? since : &bd->wb_told);
 		mutex_unlock(&writeback_lock);
 	}
-	ret = ir0_block_flush(disk);
 	return error ? error : ret;
+}
+
+int sync_blockdev(dev_t dev)
+{
+	return sync_blockdev_since(dev, NULL);
 }
 
 void sync_bdevs(void)

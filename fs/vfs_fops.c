@@ -138,8 +138,7 @@ static void vfs_fops_release(struct file *f)
 
 static int vfs_fops_fsync(struct file *f)
 {
-	(void)f;
-	return vfs_sync();
+	return vfs_fsync(f->private_data);
 }
 
 static unsigned int vfs_fops_poll(struct file *f, poll_table *pt)

@@ -25,6 +25,7 @@ int64_t sys_mount(const char *dev, const char *mountpoint, const char *fstype,
 int64_t sys_umount(const char *target, int flags);
 int64_t sys_sync(void);
 int64_t sys_fsync(int fd);
+int64_t sys_syncfs(int fd);
 int64_t sys_fdatasync(int fd);
 int64_t sys_mkdir(const char *pathname, mode_t mode);
 int64_t sys_mkdirat(int dirfd, const char *pathname, mode_t mode);

@@ -412,6 +412,7 @@ static int fm_write_back(struct filemap *fm, uintptr_t marks)
 		}
 	}
 	vfs_pagecache_unlock(fm->inode);
+	errseq_set(&fm->inode->i_wb_err, ret);
 	return ret;
 }
 

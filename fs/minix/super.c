@@ -217,6 +217,7 @@ static int minix_fill_super(struct super_block *sb, const struct fs_context *fc)
 		return ret;
 	}
 	minix_sb = sb;
+	sb->s_bdev = minix_root_dev_id();
 	sb->s_root_ino = MINIX_ROOT_INODE;
 	return 0;
 }

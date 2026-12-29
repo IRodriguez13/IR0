@@ -14,6 +14,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "vfs.h"
+#include <ir0/buffer.h>
 #include <ir0/kmem.h>
 #include <ir0/fcntl.h>
 #include <ir0/file_lock.h>
@@ -69,6 +70,15 @@ void vfs_allow_write(struct vfs_file *f)
 	f->write_access = 0;
 }
 
+/* @f is an open of @inode, referenced: failures from now on are news to it. */
+static void vfs_file_set_inode(struct vfs_file *f, struct inode *inode)
+{
+	f->inode = inode;
+	f->f_wb_err = errseq_sample(&inode->i_wb_err);
+	f->f_bdev_err = bdev_wb_err_sample(inode->i_sb->s_bdev);
+	f->f_sb_err = f->f_bdev_err;
+}
+
 /* @f is an open of @inode, which it holds if it is a regular file or a directory. */
 static int vfs_file_bind_inode(struct inode *inode, struct vfs_file *f)
 {
@@ -77,8 +87,8 @@ static int vfs_file_bind_inode(struct inode *inode, struct vfs_file *f)
 
     if (S_ISDIR(inode->i_mode))
     {
-        f->inode = inode;
         ihold(inode);
+        vfs_file_set_inode(f, inode);
         return 0;
     }
     if (!S_ISREG(inode->i_mode))
@@ -91,8 +101,8 @@ static int vfs_file_bind_inode(struct inode *inode, struct vfs_file *f)
     }
     if (ret != 0)
         return ret;
-    f->inode = inode;
     ihold(inode);
+    vfs_file_set_inode(f, inode);
     if ((f->flags & IR0_O_ACCMODE) != IR0_O_RDONLY)
         ret = vfs_file_claim(f, 1);
     return ret;
@@ -176,7 +186,7 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
         mnt_drop_write(mnt);
         return ret != 0 ? ret : -ENOMEM;
     }
-    f->inode = inode;
+    vfs_file_set_inode(f, inode);
     /* O_TMPFILE is always open to write. */
     f->f_mnt = mntget(mnt);
     f->mnt_writer = 1;
@@ -358,8 +368,8 @@ int vfs_open_exec(const char *path, struct vfs_file **out)
 	if (ret == 0)
 	{
 		f->f_mnt = mntget(nd.mnt);
-		f->inode = nd.dentry->d_inode;
-		ihold(f->inode);
+		ihold(nd.dentry->d_inode);
+		vfs_file_set_inode(f, nd.dentry->d_inode);
 		ret = vfs_file_claim(f, -1);
 	}
 	vfs_path_release(&nd);
@@ -368,6 +378,42 @@ int vfs_open_exec(const char *path, struct vfs_file **out)
 	else if (f)
 		(void)vfs_close(f);
 	return ret;
+}
+
+/* What the disk of @sb does not have yet; 0 for a file system without one. */
+static int vfs_sync_disk(const struct super_block *sb, errseq_t *since)
+{
+	return sb->s_bdev ? sync_blockdev_since(sb->s_bdev, since) : 0;
+}
+
+/*
+ * Linux vfs_fsync(): the pages of this file, then the blocks of its disk with
+ * the rest of it. The cache of the disk does not know whose a block is, so
+ * they are all that wait; an error there may be of another file.
+ */
+int vfs_fsync(struct vfs_file *f)
+{
+	struct inode *inode = f->inode;
+	int disk;
+	int ret;
+
+	if (!inode)
+		return 0;
+	/* Its error, like those of before, is in i_wb_err. */
+	(void)filemap_writeback(inode);
+	disk = vfs_sync_disk(inode->i_sb, &f->f_bdev_err);
+	mutex_lock(&inode->i_map_mutex);
+	ret = errseq_check_and_advance(&inode->i_wb_err, &f->f_wb_err);
+	mutex_unlock(&inode->i_map_mutex);
+	return ret ? ret : disk;
+}
+
+int vfs_syncfs(struct vfs_file *f)
+{
+	if (!f->inode)
+		return 0;
+	filemap_writeback_all();
+	return vfs_sync_disk(f->inode->i_sb, &f->f_sb_err);
 }
 
 /* What follows a read: the next poll waits for a change after it. */

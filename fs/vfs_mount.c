@@ -575,7 +575,8 @@ int vfs_path_allows_setid(const char *path)
  * The number the files of a new mount have for st_dev: that of its disk, or
  * one of its own (Linux get_anon_bdev()).
  */
-static dev_t vfs_new_sb_dev(const struct file_system_type *ft, const char *dev)
+static void vfs_set_sb_dev(struct super_block *sb,
+                           const struct file_system_type *ft, const char *dev)
 {
     static unsigned int next_anon; /* namespace_lock() */
     struct vfs_bdev bdev;
@@ -583,9 +584,13 @@ static dev_t vfs_new_sb_dev(const struct file_system_type *ft, const char *dev)
 
     if ((ft->fs_flags & FS_REQUIRES_DEV) && lookup_bdev(dev, &bdev) == 0 &&
         bdev.rdev != 0)
-        return bdev.rdev;
+    {
+        sb->s_dev = bdev.rdev;
+        sb->s_bdev = bdev.dev;
+        return;
+    }
     minor = 1 + next_anon++ % 255;
-    return IR0_MKDEV(0, minor);
+    sb->s_dev = IR0_MKDEV(0, minor);
 }
 
 static int vfs_new_mount_id(void)
@@ -1013,7 +1018,7 @@ static int vfs_mount_locked(const char *dev, const char *path,
     mutex_init(&m->sb->s_ops_lock);
     atomic_set(&m->sb->s_writers, 0);
     m->sb->s_user_ns = get_user_ns(mount_user_ns(ft));
-    m->sb->s_dev = vfs_new_sb_dev(ft, dev);
+    vfs_set_sb_dev(m->sb, ft, dev);
     m->mnt_id = vfs_new_mount_id();
     m->mnt_root = NULL;
     refcount_set(&m->mnt_count, 0);

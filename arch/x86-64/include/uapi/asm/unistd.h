@@ -266,6 +266,7 @@
 #define __NR_rt_tgsigqueueinfo 297
 #define __NR_recvmmsg        299
 #define __NR_prlimit64       302
+#define __NR_syncfs          306
 #define __NR_sendmmsg        307
 #define __NR_setns           308
 #define __NR_getcpu          309

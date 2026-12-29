@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <ir0/errseq.h>
 #include <ir0/types.h>
 #include <ir0/user_namespace.h>
 #include <stddef.h>
@@ -46,6 +47,13 @@ struct vfs_file
 	struct ns_cred f_cred; /* who opened it (Linux file->f_cred) */
 	struct vfs_mount *f_mnt; /* it was opened through, referenced */
 	int mnt_writer;		 /* and holds writable: mnt_want_write() */
+	/*
+	 * The failed writes it was told of, each once (Linux f_wb_err and
+	 * f_sb_err): of the pages of its file, of the disk, and by syncfs(2).
+	 */
+	errseq_t f_wb_err;
+	errseq_t f_bdev_err;
+	errseq_t f_sb_err;
 	int write_access; /* 1: it writes @inode, -1: it runs it, 0: neither */
 	/* mountinfo: the namespace event this open last reported (Linux seq_file.poll_event). */
 	unsigned long poll_event;
@@ -64,6 +72,9 @@ struct vfs_file
 };
 
 struct vfs_file *vfs_file_alloc(const char *path, int flags);
+/* fsync(2) and syncfs(2): 0 when all is on the disk, or -errno. */
+int vfs_fsync(struct vfs_file *f);
+int vfs_syncfs(struct vfs_file *f);
 /*
  * The struct file of an open(2), or ERR_PTR() (file_alloc()). It comes before
  * the open, which may make a name: private_data is for the vfs_file.

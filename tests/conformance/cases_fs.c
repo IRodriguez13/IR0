@@ -1082,6 +1082,23 @@ int fs_fsync(void)
 	return CONF_PASS;
 }
 
+/* syncfs(2): any descriptor of the file system will do, but one of O_PATH. */
+int fs_syncfs(void)
+{
+	long dir;
+	long fd;
+	long at;
+
+	OK(fd, conf_creat("f", hello));
+	EXPECT(S1(SYS_syncfs, fd), 0);
+	OK(dir, S4(SYS_openat, AT_FDCWD, ".", O_RDONLY | O_DIRECTORY, 0));
+	EXPECT(S1(SYS_syncfs, dir), 0);
+	OK(at, S4(SYS_openat, AT_FDCWD, "f", O_PATH, 0));
+	EXPECT_ERR(S1(SYS_syncfs, at), EBADF);
+	EXPECT_ERR(S1(SYS_syncfs, -1), EBADF);
+	return CONF_PASS;
+}
+
 int fd_close_ebadf(void)
 {
 	long fd;
