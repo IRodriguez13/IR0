@@ -511,6 +511,7 @@ int x86_ia32_seccomp(void)
 	EXPECT(ia32_supported(), 0);
 	EXPECT(PART_OF(ia32misc, "seccomp"), 0);
 	EXPECT(PART_OF(ia32misc, "strict"), 0);
+	EXPECT(PART_OF(ia32misc, "listener"), 0);
 	return CONF_PASS;
 }
 

@@ -32,6 +32,7 @@
 #include <asm/unistd_32.h>
 #include <asm-generic/ioctls.h>
 #include <fs/io_syscalls.h>
+#include <linux/seccomp.h>
 #include <net/socket_syscalls.h>
 #include "ia32_syscall.h"
 #include "segment.h"
@@ -254,6 +255,9 @@ static int adapt_ioctl(uint64_t args[6])
 		IR0_SIOCSIFMETRIC, IR0_SIOCGIFMTU, IR0_SIOCSIFMTU,
 		IR0_SIOCSIFHWADDR, IR0_SIOCGIFHWADDR, IR0_SIOCGIFINDEX,
 		IR0_SIOCGIFTXQLEN, IR0_SIOCSIFTXQLEN,
+		SECCOMP_IOCTL_NOTIF_RECV, SECCOMP_IOCTL_NOTIF_SEND,
+		SECCOMP_IOCTL_NOTIF_ID_VALID, SECCOMP_IOCTL_NOTIF_ADDFD,
+		SECCOMP_IOCTL_NOTIF_SET_FLAGS,
 	};
 	unsigned int i;
 

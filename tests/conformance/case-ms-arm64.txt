@@ -951,3 +951,7 @@ x86_int80_seccomp 5
 seccomp_trace 30
 ptrace_change_call 10
 seccomp_tsync 60
+seccomp_user_notif 60
+seccomp_listener_hangup 30
+seccomp_notif_killable 160
+seccomp_addfd_on_listener 30

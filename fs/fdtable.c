@@ -322,44 +322,46 @@ int64_t sys_dup(int oldfd)
 	return fd_dup_from(oldfd, 0, 0);
 }
 
-/*
- * Linux do_dup2(): @newfd stops naming its old file and names that of @oldfd
- * in one step. A descriptor another thread is still opening is EBUSY.
- */
-static int64_t do_dup2(int oldfd, int newfd, int flags)
+int replace_fd(int fd, struct file *f, int flags)
 {
 	process_t *p = process_get_current();
 	files_struct_t *files = current_files();
 	struct file *old;
-	struct file *f;
 	struct fdtable *fdt;
 	unsigned long irqf;
 	int rc;
 
 	if (!files)
 		return -ESRCH;
-	if (newfd < 0 || newfd >= process_nofile_limit(p))
+	if (fd < 0 || fd >= process_nofile_limit(p))
 		return -EBADF;
-	rc = expand_files(files, (unsigned int)newfd);
+	rc = expand_files(files, (unsigned int)fd);
 	if (rc < 0)
 		return rc == -EMFILE ? -EBADF : rc;
 
 	irqf = ir0_spin_lock_irqsave(&files->lock);
 	fdt = files->fdt;
-	f = files_lookup(files, (unsigned int)oldfd);
-	old = fdt->fd[newfd];
-	if (!f || (!old && test_bit((unsigned int)newfd, fdt->open_fds)))
+	old = fdt->fd[fd];
+	/* Another thread is still opening it (Linux do_dup2()). */
+	if (!old && test_bit((unsigned int)fd, fdt->open_fds))
 	{
 		ir0_spin_unlock_irqrestore(&files->lock, irqf);
-		return f ? -EBUSY : -EBADF;
+		return -EBUSY;
 	}
-	rcu_assign_pointer(fdt->fd[newfd], get_file(f));
-	fdtable_set_open(fdt, (unsigned int)newfd);
-	set_close_on_exec(fdt, (unsigned int)newfd, (flags & O_CLOEXEC) != 0);
+	rcu_assign_pointer(fdt->fd[fd], get_file(f));
+	fdtable_set_open(fdt, (unsigned int)fd);
+	set_close_on_exec(fdt, (unsigned int)fd, (flags & O_CLOEXEC) != 0);
 	ir0_spin_unlock_irqrestore(&files->lock, irqf);
 	if (old)
 		filp_close(old, files);
-	return newfd;
+	return fd;
+}
+
+static int64_t do_dup2(int oldfd, int newfd, int flags)
+{
+	struct file *f __free(fput) = fget(oldfd);
+
+	return f ? replace_fd(newfd, f, flags) : -EBADF;
 }
 
 int64_t sys_dup2(int oldfd, int newfd)

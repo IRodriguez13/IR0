@@ -13,13 +13,17 @@
  *              space, are checked and run by seccomp_bpf.rs.
  */
 
+#include "seccomp_internal.h"
 #include <ir0/seccomp.h>
 #include <ir0/compat.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
+#include <ir0/fcntl.h>
+#include <ir0/file.h>
 #include <ir0/kmem.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/pid_namespace.h>
+#include <ir0/poll.h>
 #include <ir0/process.h>
 #include <ir0/ptrace.h>
 #include <ir0/refcount.h>
@@ -31,16 +35,20 @@
 #include <linux/audit.h>
 #include <linux/capability.h>
 #include <linux/filter.h>
-#include <linux/seccomp.h>
 #include <string.h>
 
 /* Linux MAX_INSNS_PER_PATH: all that one system call may have to run. */
 #define MAX_INSNS_PER_PATH ((1U << 18) / sizeof(struct sock_filter))
 /* What each filter counts for besides its instructions. */
 #define FILTER_PENALTY 4U
+/* What only a filter with a listener can do. */
+#define SECCOMP_LISTENER_FLAGS                                            \
+	(SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV |                         \
+	 SECCOMP_FILTER_FLAG_RESTART_BEFORE_RECV)
 #define SECCOMP_FILTER_FLAGS                                              \
 	(SECCOMP_FILTER_FLAG_LOG | SECCOMP_FILTER_FLAG_SPEC_ALLOW |       \
-	 SECCOMP_FILTER_FLAG_TSYNC | SECCOMP_FILTER_FLAG_TSYNC_ESRCH)
+	 SECCOMP_FILTER_FLAG_TSYNC | SECCOMP_FILTER_FLAG_TSYNC_ESRCH |    \
+	 SECCOMP_FILTER_FLAG_NEW_LISTENER | SECCOMP_LISTENER_FLAGS)
 /* Of the kernel: the task is being killed for a system call. */
 #define SECCOMP_MODE_DEAD (SECCOMP_MODE_FILTER + 1)
 /* Linux MAX_ERRNO: the largest error of a system call. */
@@ -48,19 +56,6 @@
 /* A program can log at each call: this many lines in each period. */
 #define LOG_BURST 10U
 #define LOG_PERIOD_NS 5000000000ULL
-
-/*
- * A program and the filters that were there before it. Tasks share it: each
- * has a reference to its last one, and each filter to the one before.
- */
-struct seccomp_filter
-{
-	refcount_t refs;
-	bool log;
-	size_t len;
-	struct seccomp_prog *prog;
-	struct seccomp_filter *prev;
-};
 
 struct compat_sock_fprog
 {
@@ -78,8 +73,7 @@ static void seccomp_filter_free(struct seccomp_filter *filter)
 	kfree(filter);
 }
 
-/* One reference to @filter goes, and with the last one those before it. */
-static void put_seccomp_filter(struct seccomp_filter *filter)
+void put_seccomp_filter(struct seccomp_filter *filter)
 {
 	while (filter && refcount_dec_and_test(&filter->refs))
 	{
@@ -90,11 +84,31 @@ static void put_seccomp_filter(struct seccomp_filter *filter)
 	}
 }
 
+/* One more task has @filter as its last one. */
+static void get_filter_user(struct seccomp_filter *filter)
+{
+	refcount_inc(&filter->refs);
+	refcount_inc(&filter->users);
+}
+
+/* And one less: a listener that no call will come to any more hears of it. */
+static void put_filter_user(struct seccomp_filter *filter)
+{
+	struct seccomp_filter *f = filter;
+
+	while (f && refcount_dec_and_test(&f->users))
+	{
+		wake_up_poll(&f->wqh, POLLHUP);
+		f = f->prev;
+	}
+	put_seccomp_filter(filter);
+}
+
 void copy_seccomp(process_t *child, const process_t *parent)
 {
 	child->seccomp = parent->seccomp;
 	if (child->seccomp.filter)
-		refcount_inc(&child->seccomp.filter->refs);
+		get_filter_user(child->seccomp.filter);
 	/* A thread may have set both since the child took its credentials. */
 	if (parent->no_new_privs)
 		child->no_new_privs = 1;
@@ -109,7 +123,7 @@ void seccomp_filter_release(process_t *p)
 	p->seccomp.filter = NULL;
 	p->seccomp.released = true;
 	process_registry_unlock(flags);
-	put_seccomp_filter(filter);
+	put_filter_user(filter);
 }
 
 /*
@@ -191,12 +205,12 @@ static void seccomp_sync_threads(const process_t *self)
 	{
 		struct seccomp_filter *old = t->seccomp.filter;
 
-		refcount_inc(&self->seccomp.filter->refs);
+		get_filter_user(self->seccomp.filter);
 		if (self->no_new_privs)
 			t->no_new_privs = 1;
 		seccomp_assign(t, SECCOMP_MODE_FILTER, self->seccomp.filter,
 			       self->seccomp.filter_count);
-		put_seccomp_filter(old);
+		put_filter_user(old);
 	}
 }
 
@@ -259,6 +273,9 @@ static int seccomp_prepare_filter(const process_t *self, const void *uargs,
 		return ret;
 	}
 	refcount_set(&filter->refs, 1);
+	refcount_set(&filter->users, 1);
+	mutex_init(&filter->notify_lock);
+	init_waitqueue_head(&filter->wqh);
 	filter->len = fprog.len;
 	*out = filter;
 	return 0;
@@ -273,10 +290,17 @@ static int seccomp_attach_filter(process_t *self, unsigned int flags,
 {
 	const struct seccomp_filter *f;
 	size_t total = filter->len;
+	bool duplicate = false;
 	pid_t diverged;
 
 	for (f = self->seccomp.filter; f; f = f->prev)
+	{
 		total += f->len + FILTER_PENALTY;
+		/* A call has one listener: which would answer it? */
+		duplicate |= filter->notify && f->notify;
+	}
+	if (duplicate)
+		return -EBUSY;
 	if (total > MAX_INSNS_PER_PATH)
 		return -ENOMEM;
 	if (flags & SECCOMP_FILTER_FLAG_TSYNC)
@@ -287,6 +311,10 @@ static int seccomp_attach_filter(process_t *self, unsigned int flags,
 				       -ESRCH : diverged;
 	}
 	filter->log = (flags & SECCOMP_FILTER_FLAG_LOG) != 0;
+	filter->wait_killable_recv =
+		(flags & SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV) != 0;
+	filter->restart_before_recv =
+		(flags & SECCOMP_FILTER_FLAG_RESTART_BEFORE_RECV) != 0;
 	/* The reference of the task to its last one is the new one's now. */
 	filter->prev = self->seccomp.filter;
 	seccomp_assign(self, SECCOMP_MODE_FILTER, filter,
@@ -300,20 +328,54 @@ static int64_t seccomp_set_mode_filter(unsigned int flags, const void *uargs)
 {
 	process_t *self = process_get_current();
 	struct seccomp_filter *filter;
+	struct file *listener = NULL;
 	uint64_t irq;
+	int fd = -1;
 	int ret;
 
 	if (flags & ~SECCOMP_FILTER_FLAGS)
 		return -EINVAL;
+	/* The number of a thread could be taken for the descriptor. */
+	if ((flags & SECCOMP_FILTER_FLAG_NEW_LISTENER) &&
+	    (flags & SECCOMP_FILTER_FLAG_TSYNC) &&
+	    !(flags & SECCOMP_FILTER_FLAG_TSYNC_ESRCH))
+		return -EINVAL;
+	if ((flags & SECCOMP_LISTENER_FLAGS) &&
+	    !(flags & SECCOMP_FILTER_FLAG_NEW_LISTENER))
+		return -EINVAL;
 	ret = seccomp_prepare_filter(self, uargs, &filter);
 	if (ret != 0)
 		return ret;
+	if (flags & SECCOMP_FILTER_FLAG_NEW_LISTENER)
+	{
+		fd = get_unused_fd_flags(0, O_CLOEXEC);
+		listener = fd < 0 ? NULL : seccomp_init_listener(filter);
+		if (!listener)
+		{
+			if (fd >= 0)
+				put_unused_fd(fd);
+			seccomp_filter_free(filter);
+			return fd < 0 ? fd : -ENOMEM;
+		}
+	}
 	irq = process_registry_lock();
 	ret = seccomp_may_assign_mode(self, SECCOMP_MODE_FILTER) ?
 		      seccomp_attach_filter(self, flags, filter) : -EINVAL;
 	process_registry_unlock(irq);
+	if (ret == 0 && listener)
+	{
+		fd_install(fd, listener);
+		return fd;
+	}
 	if (ret != 0)
+	{
+		if (listener)
+		{
+			seccomp_drop_listener(listener);
+			put_unused_fd(fd);
+		}
 		seccomp_filter_free(filter);
+	}
 	return ret;
 }
 
@@ -329,6 +391,7 @@ static int64_t seccomp_get_action_avail(const void *uaction)
 	case SECCOMP_RET_KILL_THREAD:
 	case SECCOMP_RET_TRAP:
 	case SECCOMP_RET_ERRNO:
+	case SECCOMP_RET_USER_NOTIF:
 	case SECCOMP_RET_TRACE:
 	case SECCOMP_RET_LOG:
 	case SECCOMP_RET_ALLOW:
@@ -348,6 +411,8 @@ int64_t sys_seccomp(unsigned int op, unsigned int flags, void *uargs)
 		return seccomp_set_mode_filter(flags, uargs);
 	case SECCOMP_GET_ACTION_AVAIL:
 		return flags ? -EINVAL : seccomp_get_action_avail(uargs);
+	case SECCOMP_GET_NOTIF_SIZES:
+		return flags ? -EINVAL : seccomp_get_notif_sizes(uargs);
 	default:
 		return -EINVAL;
 	}
@@ -469,9 +534,9 @@ seccomp_kill(process_t *p, const struct seccomp_data *sd, uint32_t action)
  * as a signed number, and of equal ones the last installed (Linux
  * seccomp_run_filters()). *@match is whose it is, unless all allow the call.
  */
-static uint32_t seccomp_run_filters(const struct seccomp_filter *f,
+static uint32_t seccomp_run_filters(struct seccomp_filter *f,
 				    const struct seccomp_data *sd,
-				    const struct seccomp_filter **match)
+				    struct seccomp_filter **match)
 {
 	uint32_t ret = SECCOMP_RET_ALLOW;
 
@@ -498,7 +563,7 @@ static uint32_t seccomp_run_filters(const struct seccomp_filter *f,
  */
 static int seccomp_filter_syscall(process_t *p, bool traced)
 {
-	const struct seccomp_filter *match = NULL;
+	struct seccomp_filter *match = NULL;
 	struct seccomp_data sd;
 	uint32_t action;
 	uint32_t data;
@@ -536,10 +601,9 @@ static int seccomp_filter_syscall(process_t *p, bool traced)
 			syscall_frame_set_return(&p->syscall_frame,
 						 (uint64_t)-(int64_t)ENOSYS);
 		break;
-	/* As without a listener. */
 	case SECCOMP_RET_USER_NOTIF:
-		syscall_frame_set_return(&p->syscall_frame,
-					 (uint64_t)-(int64_t)ENOSYS);
+		if (seccomp_user_notification(p, match, &sd) == 0)
+			return 0;
 		break;
 	default:
 		seccomp_kill(p, &sd, action);

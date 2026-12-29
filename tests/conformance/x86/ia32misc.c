@@ -8,6 +8,7 @@
 #include <asm/ldt.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
+#include <linux/ioctl.h>
 #include <linux/seccomp.h>
 
 #define EFAULT_		14
@@ -204,6 +205,43 @@ static void run_seccomp(void)
 	CHECK(SC3(__NR_waitpid, pid, &status, 0) == pid && status == 9 << 8);
 }
 
+/* The listener of a filter: its structures are those of 64 bits. */
+static void run_listener(void)
+{
+	static struct sock_filter filter[] = {
+		LOAD(0), UNLESS(__NR_getppid, 1),
+		RETURN(SECCOMP_RET_USER_NOTIF),
+		RETURN(SECCOMP_RET_ALLOW),
+	};
+	struct sock_fprog prog = { 4, filter };
+	struct seccomp_notif_resp resp = { 0 };
+	struct seccomp_notif_addfd add = { 0 };
+	struct seccomp_notif n = { 0 };
+	int status = 0;
+	long pid;
+	long fd;
+
+	CHECK(SC(__NR_prctl, 38, 1, 0, 0, 0, 0) == 0);
+	fd = SC3(__NR_seccomp, 1, SECCOMP_FILTER_FLAG_NEW_LISTENER, &prog);
+	CHECK(fd >= 0);
+	pid = SC3(__NR_fork, 0, 0, 0);
+	if (pid == 0)
+		quit(SC3(__NR_getppid, 0xffffff00U, 0, 0) == -7 ? 9 : 1);
+	CHECK(SC3(__NR_ioctl, fd, SECCOMP_IOCTL_NOTIF_RECV, BAD) == -EFAULT_);
+	CHECK(SC3(__NR_ioctl, fd, SECCOMP_IOCTL_NOTIF_RECV, &n) == 0);
+	CHECK(n.pid == (uint32_t)pid && n.data.nr == __NR_getppid);
+	CHECK(n.data.arch == AUDIT_ARCH_I386);
+	CHECK(n.data.args[0] == 0xffffff00U);
+	CHECK(SC3(__NR_ioctl, fd, SECCOMP_IOCTL_NOTIF_ID_VALID, &n.id) == 0);
+	add.id = n.id;
+	add.srcfd = 1000;
+	CHECK(SC3(__NR_ioctl, fd, SECCOMP_IOCTL_NOTIF_ADDFD, &add) == -9);
+	resp.id = n.id;
+	resp.error = -7;
+	CHECK(SC3(__NR_ioctl, fd, SECCOMP_IOCTL_NOTIF_SEND, &resp) == 0);
+	CHECK(SC3(__NR_waitpid, pid, &status, 0) == pid && status == 9 << 8);
+}
+
 /* Strict mode has the four calls of i386, not the numbers of x86-64. */
 static void run_strict(void)
 {
@@ -240,6 +278,8 @@ static __attribute__((used, noreturn)) void start_c(uint32_t *sp)
 		run_ldt();
 	else if (same(what, "seccomp"))
 		run_seccomp();
+	else if (same(what, "listener"))
+		run_listener();
 	else if (same(what, "strict"))
 		run_strict();
 	else

@@ -53,6 +53,7 @@ enum file_type
 	FILE_PIDFD,	/* struct process, referenced */
 	FILE_MQUEUE,	/* struct mqueue, ipc/mqueue.c */
 	FILE_SYNC_FILE,	/* struct ir0_sync_file, fs/sync_file.c */
+	FILE_SECCOMP,	/* struct seccomp_filter, kernel/process/seccomp_notify.c */
 };
 
 /*
@@ -194,6 +195,11 @@ void put_unused_fd(int fd);
 void fd_install(int fd, struct file *f);
 /* Both in one step. Takes the reference of @f on success only. */
 int fd_install_file(struct file *f, int flags);
+/*
+ * Linux replace_fd(): @fd of the caller names @f from now on, with a
+ * reference of its own, and not its old file. @fd, or -errno.
+ */
+int replace_fd(int fd, struct file *f, int flags);
 /*
  * Linux anon_inode_getfd(): a descriptor for a new file of @private_data,
  * which stays the caller's on failure. O_CLOEXEC comes in @flags.

@@ -109,6 +109,19 @@ puede cargar.
 - Instalar uno requiere `no_new_privs`, o `CAP_SYS_ADMIN` en el espacio de
   nombres de usuario de la tarea. Si no, se podría engañar a un programa
   set-user-ID.
+- `SECCOMP_RET_TRACE` pregunta al trazador (`ptrace_report_seccomp()`); los
+  filtros se ejecutan otra vez sobre la llamada que deja.
+- `SECCOMP_FILTER_FLAG_TSYNC` escribe los filtros de los otros hilos con el
+  lock del registro tomado; `fork_link_child()` también los copia con él.
+- `SECCOMP_RET_USER_NOTIF` (`seccomp_notify.c`): la tarea de la llamada espera
+  en su propia pila la respuesta del oyente, un fichero. `notify_lock` cubre esa
+  lista, y quien completa una espera lo tiene. `users` de un filtro son las
+  tareas que aún pueden hacer una llamada; `refs`, también su oyente.
+
+No está: `PTRACE_SECCOMP_GET_FILTER` y `_METADATA`,
+`PTRACE_O_SUSPEND_SECCOMP`, `restart_syscall(2)` (una llamada que interrumpe una
+parada pasa otra vez por los filtros con su propio número), ni
+`/proc/sys/kernel/seccomp`.
 
 ## 6. Relación con otros subsistemas
 

@@ -107,6 +107,19 @@ checks and runs them is Rust: `lib/cbpf.rs`, which socket filters use too, and
   and `arch` tells the i386 calls of a 64-bit program.
 - To install one needs `no_new_privs`, or `CAP_SYS_ADMIN` in the user
   namespace of the task. Without, a set-user-ID program could be lied to.
+- `SECCOMP_RET_TRACE` asks the tracer (`ptrace_report_seccomp()`); the filters
+  run again on the call it leaves.
+- `SECCOMP_FILTER_FLAG_TSYNC` writes the filters of the other threads with the
+  registry lock held; `fork_link_child()` copies them with it too.
+- `SECCOMP_RET_USER_NOTIF` (`seccomp_notify.c`): the task of the call waits on
+  its own stack for the answer of the listener, a file. `notify_lock` covers
+  that list, and whoever completes a wait holds it. `users` of a filter is the
+  tasks that can still make a call, `refs` also its listener.
+
+Not there: `PTRACE_SECCOMP_GET_FILTER` and `_METADATA`,
+`PTRACE_O_SUSPEND_SECCOMP`, `restart_syscall(2)` (a call that a stop interrupts
+goes through the filters again with its own number), and
+`/proc/sys/kernel/seccomp`.
 
 ## 6. Relations to other subsystems
 

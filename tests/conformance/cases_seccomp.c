@@ -15,9 +15,11 @@
 #include <linux/filter.h>
 #include <linux/ptrace.h>
 #include <linux/seccomp.h>
+#include <poll.h>
 #include <sched.h>
 #include <signal.h>
 #include <stddef.h>
+#include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/ucontext.h>
 
@@ -31,6 +33,11 @@
 #define SI_CODE_SECCOMP 1
 /* Between those of KILL_THREAD and TRAP there is none. */
 #define UNKNOWN_ACTION 0x00010000U
+#define NOTIF_VALUE 0x1234567890L
+/* The headers of a cross compiler can be older. */
+#ifndef SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV
+#define SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV (1UL << 5)
+#endif
 
 #if defined(__x86_64__)
 #define NATIVE_ARCH AUDIT_ARCH_X86_64
@@ -695,5 +702,293 @@ int seccomp_tsync(void)
 	EXPECT(child_status(sync_all), 0);
 	EXPECT(child_status(sync_diverged), 0);
 	EXPECT(child_status(sync_storm), 0);
+	return CONF_PASS;
+}
+
+/* The listener of getppid(2), for this task and those it makes from now on. */
+static long listen_getppid(unsigned int flags)
+{
+	struct sock_filter f[] = {
+		LOAD(nr), ONLY_IF(SYS_getppid),
+		RETURN(SECCOMP_RET_USER_NOTIF),
+		RETURN(SECCOMP_RET_ALLOW),
+	};
+
+	return filter_of(SECCOMP_FILTER_FLAG_NEW_LISTENER | flags, f,
+			 COUNT_OF(f));
+}
+
+static volatile int usr1_count;
+
+static void count_usr1(int sig)
+{
+	usr1_count += sig == SIGUSR1;
+}
+
+static void notified_calls(long parent)
+{
+	char c = 'z';
+	long fd;
+
+	if (S1(SYS_getppid, 0x77) != NOTIF_VALUE)
+		rt_exit(1);
+	if (S0(SYS_getppid) != -7)
+		rt_exit(2);
+	if (S0(SYS_getppid) != parent)
+		rt_exit(3);
+	/* The answer is a descriptor of the listener's, a copy here. */
+	fd = S0(SYS_getppid);
+	if (fd < 0 || S3(SYS_fcntl, fd, F_GETFD, 0) != FD_CLOEXEC ||
+	    S3(SYS_write, fd, &c, 1) != 1)
+		rt_exit(4);
+	/* A handler runs in the middle, and the call starts again. */
+	if (rt_sigaction(SIGUSR1, count_usr1, SA_RESTART, 0) != 0 ||
+	    S0(SYS_getppid) != 5 || usr1_count != 1)
+		rt_exit(5);
+	/* The listener is closed: nobody answers. */
+	if (S0(SYS_getppid) != -ENOSYS || S0(SYS_getppid) != -ENOSYS)
+		rt_exit(6);
+	rt_exit(0);
+}
+
+static long notif_recv(long fd, struct seccomp_notif *n)
+{
+	rt_fill(n, 0, sizeof(*n));
+	return S3(SYS_ioctl, fd, SECCOMP_IOCTL_NOTIF_RECV, n);
+}
+
+static long notif_send(long fd, uint64_t id, long val, int error,
+		       unsigned int flags)
+{
+	struct seccomp_notif_resp r = { id, val, error, flags };
+
+	return S3(SYS_ioctl, fd, SECCOMP_IOCTL_NOTIF_SEND, &r);
+}
+
+static int listener_events(long fd, int timeout_ms)
+{
+	struct pollfd p = { (int)fd, POLLIN | POLLOUT, 0 };
+	struct timespec ts = { timeout_ms / 1000, timeout_ms % 1000 * 1000000L };
+
+	return S5(SYS_ppoll, &p, 1, &ts, 0, 8) < 0 ? -1 : p.revents;
+}
+
+/* SECCOMP_RET_USER_NOTIF: another process answers the call. */
+int seccomp_user_notif(void)
+{
+	struct seccomp_notif_sizes sizes = { 0 };
+	struct seccomp_notif_addfd add = { 0 };
+	struct seccomp_notif n;
+	uint64_t first;
+	int status = 0;
+	int fds[2];
+	long self = S0(SYS_getpid);
+	long pid;
+	long fd;
+	char c = 0;
+
+	EXPECT(seccomp(SECCOMP_GET_NOTIF_SIZES, 0, &sizes), 0);
+	EXPECT(sizes.seccomp_notif, sizeof(struct seccomp_notif));
+	EXPECT(sizes.seccomp_notif_resp, sizeof(struct seccomp_notif_resp));
+	EXPECT(sizes.seccomp_data, sizeof(struct seccomp_data));
+	EXPECT(no_new_privs(), 0);
+	EXPECT(S2(SYS_pipe2, fds, 0), 0);
+	EXPECT_ERR(listen_getppid(SECCOMP_FILTER_FLAG_TSYNC), EINVAL);
+	EXPECT_ERR(filter_of(SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV,
+			     (struct sock_filter *)8, 1), EINVAL);
+	OK(fd, listen_getppid(0));
+	EXPECT(S3(SYS_fcntl, fd, F_GETFD, 0), FD_CLOEXEC);
+	/* One listener for a call, not two. */
+	EXPECT_ERR(listen_getppid(0), EBUSY);
+	EXPECT(listener_events(fd, 0), 0);
+	EXPECT_ERR(notif_send(fd, 1, 0, 0, 0), ENOENT);
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		S1(SYS_close, fd);
+		notified_calls(self);
+	}
+	/* Not to bad memory, which leaves the call to be received. */
+	EXPECT(listener_events(fd, WAIT_MS), POLLIN);
+	n.id = 1;
+	EXPECT_ERR(S3(SYS_ioctl, fd, SECCOMP_IOCTL_NOTIF_RECV, &n), EINVAL);
+	EXPECT_ERR(S3(SYS_ioctl, fd, SECCOMP_IOCTL_NOTIF_RECV, 8), EFAULT);
+	EXPECT(notif_recv(fd, &n), 0);
+	EXPECT(n.pid, pid);
+	EXPECT(n.flags, 0);
+	EXPECT(n.data.nr, SYS_getppid);
+	EXPECT(n.data.arch, NATIVE_ARCH);
+	EXPECT(n.data.args[0], 0x77);
+	EXPECT(listener_events(fd, 0), POLLOUT);
+	EXPECT(S3(SYS_ioctl, fd, SECCOMP_IOCTL_NOTIF_ID_VALID, &n.id), 0);
+	EXPECT_ERR(notif_send(fd, n.id + 1, 0, 0, 0), ENOENT);
+	EXPECT_ERR(notif_send(fd, n.id, 0, 0, 2), EINVAL);
+	EXPECT_ERR(notif_send(fd, n.id, 1, 0,
+			      SECCOMP_USER_NOTIF_FLAG_CONTINUE), EINVAL);
+	EXPECT(notif_send(fd, n.id, NOTIF_VALUE, 0, 0), 0);
+
+	EXPECT(notif_recv(fd, &n), 0);
+	EXPECT(notif_send(fd, n.id, 9, -7, 0), 0);
+	EXPECT(notif_recv(fd, &n), 0);
+	EXPECT(notif_send(fd, n.id, 0, 0, SECCOMP_USER_NOTIF_FLAG_CONTINUE), 0);
+
+	EXPECT(notif_recv(fd, &n), 0);
+	add.id = n.id;
+	add.srcfd = 1000;
+	EXPECT_ERR(S3(SYS_ioctl, fd, SECCOMP_IOCTL_NOTIF_ADDFD, &add), EBADF);
+	add.srcfd = (unsigned int)fds[1];
+	add.newfd = 3;
+	EXPECT_ERR(S3(SYS_ioctl, fd, SECCOMP_IOCTL_NOTIF_ADDFD, &add), EINVAL);
+	add.newfd_flags = O_APPEND;
+	EXPECT_ERR(S3(SYS_ioctl, fd, SECCOMP_IOCTL_NOTIF_ADDFD, &add), EINVAL);
+	/* At a place of the listener's choice, and then as the answer. */
+	add.newfd_flags = O_CLOEXEC;
+	add.newfd = 77;
+	add.flags = SECCOMP_ADDFD_FLAG_SETFD;
+	EXPECT(S3(SYS_ioctl, fd, SECCOMP_IOCTL_NOTIF_ADDFD, &add), 77);
+	add.newfd = 0;
+	add.flags = SECCOMP_ADDFD_FLAG_SEND;
+	CHECK(S3(SYS_ioctl, fd, SECCOMP_IOCTL_NOTIF_ADDFD, &add) > 0);
+	EXPECT(S3(SYS_read, fds[0], &c, 1), 1);
+	EXPECT(c, 'z');
+
+	/* A signal ends that wait: the number of the call is no more valid. */
+	EXPECT(notif_recv(fd, &n), 0);
+	first = n.id;
+	EXPECT(S2(SYS_kill, pid, SIGUSR1), 0);
+	EXPECT(notif_recv(fd, &n), 0);
+	CHECK(n.id != first);
+	EXPECT_ERR(S3(SYS_ioctl, fd, SECCOMP_IOCTL_NOTIF_ID_VALID, &first),
+		   ENOENT);
+	EXPECT(notif_send(fd, n.id, 5, 0, 0), 0);
+
+	EXPECT(notif_recv(fd, &n), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
+/* The listener hears that nobody has the filter any more. */
+int seccomp_listener_hangup(void)
+{
+	struct seccomp_notif n;
+	int status = 0;
+	int fds[2];
+	int theirs = -1;
+	long pidfd;
+	long pid;
+	long fd;
+
+	EXPECT(S2(SYS_pipe2, fds, 0), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		no_new_privs();
+		theirs = (int)listen_getppid(0);
+		(void)S3(SYS_write, fds[1], &theirs, sizeof(theirs));
+		S0(SYS_getppid);
+		rt_exit(1);
+	}
+	EXPECT(S3(SYS_read, fds[0], &theirs, sizeof(theirs)), sizeof(theirs));
+	CHECK(theirs >= 0);
+	OK(pidfd, S2(SYS_pidfd_open, pid, 0));
+	OK(fd, S3(SYS_pidfd_getfd, pidfd, theirs, 0));
+	EXPECT(listener_events(fd, WAIT_MS), POLLIN);
+	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, SIGKILL);
+	EXPECT(listener_events(fd, WAIT_MS), POLLHUP);
+	EXPECT_ERR(notif_recv(fd, &n), ENOENT);
+	EXPECT_ERR(notif_recv(fd, &n), ENOENT);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV: a received call is not cut short. */
+int seccomp_notif_killable(void)
+{
+	struct seccomp_notif n;
+	int status = 0;
+	long pid;
+	long fd;
+
+	EXPECT(no_new_privs(), 0);
+	OK(fd, listen_getppid(SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV));
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		/* Without SA_RESTART: EINTR if the signal ended the wait. */
+		if (rt_sigaction(SIGUSR1, count_usr1, 0, 0) != 0)
+			rt_exit(1);
+		rt_exit(S0(SYS_getppid) == 5 && usr1_count == 1 ? 0 : 2);
+	}
+	EXPECT(notif_recv(fd, &n), 0);
+	EXPECT(S2(SYS_kill, pid, SIGUSR1), 0);
+	/* No second call comes, and the first one still waits. */
+	EXPECT(listener_events(fd, 100), POLLOUT);
+	EXPECT(S3(SYS_ioctl, fd, SECCOMP_IOCTL_NOTIF_ID_VALID, &n.id), 0);
+	EXPECT(notif_send(fd, n.id, 5, 0, 0), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+
+	/* SIGKILL ends it all the same. */
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit((int)S0(SYS_getppid));
+	EXPECT(notif_recv(fd, &n), 0);
+	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, SIGKILL);
+	EXPECT_ERR(notif_send(fd, n.id, 5, 0, 0), ENOENT);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/*
+ * SECCOMP_ADDFD_FLAG_SETFD over the descriptor that the task of the call has
+ * of the listener itself: that one is closed, and the listener goes on.
+ */
+int seccomp_addfd_on_listener(void)
+{
+	struct seccomp_notif_addfd add = { 0 };
+	struct seccomp_notif n;
+	int status = 0;
+	int fds[2];
+	char c = 'q';
+	long pid;
+	long fd;
+
+	EXPECT(no_new_privs(), 0);
+	EXPECT(S2(SYS_pipe2, fds, 0), 0);
+	OK(fd, listen_getppid(0));
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (S0(SYS_getppid) != 1 || S3(SYS_write, fd, &c, 1) != 1)
+			rt_exit(1);
+		rt_exit(S0(SYS_getppid) == 2 ? 0 : 2);
+	}
+	EXPECT(notif_recv(fd, &n), 0);
+	add.id = n.id;
+	add.srcfd = (unsigned int)fds[1];
+	add.newfd = (unsigned int)fd;
+	add.flags = SECCOMP_ADDFD_FLAG_SETFD;
+	EXPECT(S3(SYS_ioctl, fd, SECCOMP_IOCTL_NOTIF_ADDFD, &add), fd);
+	EXPECT(notif_send(fd, n.id, 1, 0, 0), 0);
+	c = 0;
+	EXPECT(S3(SYS_read, fds[0], &c, 1), 1);
+	EXPECT(c, 'q');
+	EXPECT(notif_recv(fd, &n), 0);
+	/* The same with the listener as the file that is given. */
+	add.id = n.id;
+	add.srcfd = (unsigned int)fd;
+	EXPECT(S3(SYS_ioctl, fd, SECCOMP_IOCTL_NOTIF_ADDFD, &add), fd);
+	EXPECT(notif_send(fd, n.id, 2, 0, 0), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	EXPECT(listener_events(fd, 0), 0);
+	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }

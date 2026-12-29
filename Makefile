@@ -500,6 +500,7 @@ KERNEL_OBJS = \
     kernel/process/ptrace.o \
     kernel/process/regset.o \
     kernel/process/seccomp.o \
+    kernel/process/seccomp_notify.o \
     kernel/process/usage.o \
     kernel/process/wait_audit.o \
     kernel/process/wait_state.o \

@@ -90,9 +90,10 @@ static int completion_idle_wait(struct completion *x, uint64_t deadline)
 
 /*
  * @deadline 0: no limit. Returns 1 when completed, 0 at the deadline,
- * -ERESTARTSYS when @killable and SIGKILL came.
+ * -ERESTARTSYS when @ended says that a signal ends the sleep.
  */
-static int completion_wait(struct completion *x, uint64_t deadline, int killable)
+static int completion_wait(struct completion *x, uint64_t deadline,
+			   int (*ended)(process_t *self))
 {
 	process_t *self = process_get_current();
 	struct wait_queue_entry entry;
@@ -110,7 +111,7 @@ static int completion_wait(struct completion *x, uint64_t deadline, int killable
 		done = completion_take(x);
 		if (done || (deadline && ktime_get_ns() >= deadline))
 			break;
-		if (killable && fatal_signal_pending(self))
+		if (ended && ended(self))
 		{
 			done = -ERESTARTSYS;
 			break;
@@ -129,17 +130,22 @@ static int completion_wait(struct completion *x, uint64_t deadline, int killable
 
 void wait_for_completion(struct completion *x)
 {
-	(void)completion_wait(x, 0, 0);
+	(void)completion_wait(x, 0, NULL);
 }
 
 int wait_for_completion_killable(struct completion *x)
 {
-	return completion_wait(x, 0, 1) < 0 ? -ERESTARTSYS : 0;
+	return completion_wait(x, 0, fatal_signal_pending) < 0 ? -ERESTARTSYS : 0;
+}
+
+int wait_for_completion_interruptible(struct completion *x)
+{
+	return completion_wait(x, 0, signal_pending) < 0 ? -ERESTARTSYS : 0;
 }
 
 int wait_for_completion_timeout(struct completion *x, uint64_t timeout_ns)
 {
 	if (timeout_ns == 0)
 		return completion_take(x);
-	return completion_wait(x, ktime_get_ns() + timeout_ns, 0);
+	return completion_wait(x, ktime_get_ns() + timeout_ns, NULL);
 }
