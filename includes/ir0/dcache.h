@@ -11,6 +11,8 @@
 #pragma once
 
 #include <stddef.h>
+#include <ir0/rcupdate.h>
+#include <ir0/refcount.h>
 #include <ir0/types.h>
 
 struct inode;
@@ -33,20 +35,24 @@ struct super_block;
  * all that is below.
  *
  * dcache_lock (fs/dcache.c) guards everything but d_sb and d_inode, which are
- * fixed for the dentry's life.
+ * fixed for the dentry's life, and the counts. d_lookup() reads the chains and
+ * the names without it: under RCU, checked against dcache_seq, which a rename
+ * moves.
  */
 struct dentry
 {
 	struct dentry *d_parent;
 	struct super_block *d_sb;
 	struct inode *d_inode;
-	int d_count;
-	unsigned int d_children; /* the dentries whose d_parent this is */
+	refcount_t d_count;
+	atomic_t d_children; /* the dentries whose d_parent this is */
 	unsigned int d_flags;
 	unsigned int d_hash;
+	unsigned int d_referenced; /* looked up since the LRU last saw it */
 	struct dentry *d_hnext;
 	struct dentry *d_lru_prev;
-	struct dentry *d_lru_next;
+	struct dentry *d_lru_next; /* out of the LRU: the next one to free */
+	struct rcu_head d_rcu;
 	size_t d_namelen;
 	char *d_name; /* d_iname, or its own memory for a long one */
 	char d_iname[DNAME_INLINE_LEN];

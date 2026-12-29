@@ -65,6 +65,15 @@ static inline bool refcount_inc_not_zero(refcount_t *r)
 	return false;
 }
 
+/*
+ * Drop the only reference (Linux refcount_dec_if_one()): false when there are
+ * more. Nobody can take one after.
+ */
+static inline bool refcount_dec_if_one(refcount_t *r)
+{
+	return atomic_cmpxchg(&r->refs, 1, 0) == 1;
+}
+
 /* Fully ordered; true when this call dropped the last reference. */
 static inline bool refcount_dec_and_test(refcount_t *r)
 {

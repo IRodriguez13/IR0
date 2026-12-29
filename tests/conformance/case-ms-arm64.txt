@@ -653,6 +653,7 @@ smp_munmap_seen_by_other_cpu 64
 smp_name_storm 495
 smp_open_against_mknod 830
 smp_log_lines_whole 400
+smp_lookup_storm 1100
 smp_out_of_memory 1533
 smp_pipe_between_cpus 686
 smp_proc_maps_against_mmap 868

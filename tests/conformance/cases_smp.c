@@ -3455,3 +3455,98 @@ int smp_log_lines_whole(void)
 	EXPECT(status, 0);
 	return CONF_PASS;
 }
+
+/*
+ * Names are looked up while another CPU renames their neighbours, with a
+ * short name and one that does not fit the dentry, and a third fills the
+ * cache until it gives names up. A file nobody touches is always there, and
+ * no name leads to the file of another.
+ */
+#define LOOK_MS 700
+#define LOOK_WORKERS 4
+#define LOOK_COLD 12000
+#define LOOK_LONG "-a-name-that-does-not-fit-in-the-dentry-of-the-kernel"
+
+static const char *const look_names[] = {
+	"stay", "stay" LOOK_LONG, "flip", "flip" LOOK_LONG,
+};
+
+static int look_worker(int who, const unsigned long *ino)
+{
+	const long end = rt_now_ms() + LOOK_MS;
+	char cold[] = "cold00000";
+	struct stat st;
+	long ret;
+	int n;
+	int i;
+
+	for (n = 0; n % 64 || rt_now_ms() < end; n++)
+	{
+		if (who == 0)
+		{
+			i = 2 + (n & 1);
+			if (S4(SYS_renameat, AT_FDCWD, look_names[i], AT_FDCWD,
+			       look_names[i ^ 1]) != 0)
+				return 1;
+			continue;
+		}
+		if (who == 1)
+		{
+			for (i = 8, ret = n % LOOK_COLD; i > 3; i--, ret /= 10)
+				cold[i] = (char)('0' + ret % 10);
+			if (S4(SYS_newfstatat, AT_FDCWD, cold, &st, 0) != -ENOENT)
+				return 2;
+			continue;
+		}
+		i = n & 3;
+		ret = S4(SYS_newfstatat, AT_FDCWD, look_names[i], &st, 0);
+		if (ret != 0 && (i < 2 || ret != -ENOENT))
+			return 3;
+		if (ret == 0 && st.st_ino != ino[i < 2 ? i : 2])
+			return 4;
+	}
+	/* "flip" has its first name again. */
+	return who == 0 && (n & 1) &&
+	       S4(SYS_renameat, AT_FDCWD, look_names[3], AT_FDCWD, look_names[2]) != 0;
+}
+
+int smp_lookup_storm(void)
+{
+	unsigned long ino[3];
+	long pid[LOOK_WORKERS];
+	struct stat st;
+	int status = 0;
+	long fd;
+	int a;
+	int b;
+	int i;
+
+	if (!conf_guest || !two_cpus(&a, &b))
+		return CONF_TCONF;
+	/* The root may be of a filesystem with short names. */
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "look", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "look", "tmpfs", 0, 0), 0);
+	EXPECT(S1(SYS_chdir, "look"), 0);
+	for (i = 0; i < 3; i++)
+	{
+		OK(fd, S4(SYS_openat, AT_FDCWD, look_names[i], O_CREAT | O_RDWR, 0600));
+		EXPECT(S2(SYS_fstat, fd, &st), 0);
+		EXPECT(S1(SYS_close, fd), 0);
+		ino[i] = st.st_ino;
+	}
+	for (i = 0; i < LOOK_WORKERS; i++)
+	{
+		OK(pid[i], rt_fork());
+		if (pid[i] == 0)
+			rt_exit(look_worker(i, ino));
+	}
+	for (i = 0; i < LOOK_WORKERS; i++)
+	{
+		EXPECT(conf_child_status(pid[i], &status, LOOK_MS + WAIT_MS), pid[i]);
+		rt_diag("worker", i);
+		EXPECT(status, 0);
+	}
+	EXPECT(S1(SYS_chdir, ".."), 0);
+	EXPECT(S2(SYS_umount2, "look", 0), 0);
+	return CONF_PASS;
+}

@@ -17,6 +17,8 @@
 #include <ir0/errno.h>
 #include <ir0/inode.h>
 #include <ir0/kmem.h>
+#include <ir0/rcupdate.h>
+#include <ir0/seqlock.h>
 #include <ir0/spinlock.h>
 #include <stdint.h>
 #include <string.h>
@@ -28,14 +30,17 @@
 #define DCACHE_SCAN 32
 
 /*
- * The hash chains, the LRU of hashed dentries (head: most recently used)
- * and their count. dcache_lock guards them and every d_count and d_flags;
- * it is never held across backend calls, iput() or kmalloc().
+ * The hash chains, the LRU of hashed dentries (head: added or seen used last)
+ * and their count. dcache_lock guards them and every d_flags; it is never held
+ * across backend calls, iput() or kmalloc(). A reader of the chains has only
+ * RCU: a dentry out of them still leads to the rest of its chain.
  */
 static struct dentry *dcache[DCACHE_BUCKETS];
 static struct dentry *dcache_lru_head;
 static struct dentry *dcache_lru_tail;
 static unsigned int dcache_nr;
+/* Odd while a rename changes names and chains, with dcache_lock held. */
+static seqcount_t dcache_seq = SEQCNT_ZERO;
 static ir0_spinlock_t dcache_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 static unsigned int d_hash_of(const struct dentry *parent, const char *name,
@@ -79,31 +84,36 @@ static void d_lru_add(struct dentry *d)
 	dcache_lru_head = d;
 }
 
-/*
- * dcache_lock held. Take @d out of the hash and the LRU and drop the
- * hash's reference. Returns nonzero when that was the last one: the caller
- * frees @d with d_kill() once the lock is released.
- */
-static int d_unhash(struct dentry *d)
+/* dcache_lock held. Take hashed @d out of the hash and the LRU. */
+static void __d_unhash(struct dentry *d)
 {
 	struct dentry **link;
 
-	if (!(d->d_flags & DCACHE_HASHED))
-		return 0;
 	for (link = &dcache[d->d_hash % DCACHE_BUCKETS]; *link;
 	     link = &(*link)->d_hnext)
 	{
 		if (*link == d)
 		{
-			*link = d->d_hnext;
+			rcu_assign_pointer(*link, d->d_hnext);
 			break;
 		}
 	}
-	d->d_hnext = NULL;
 	d_lru_del(d);
-	d->d_flags &= ~DCACHE_HASHED;
+	WRITE_ONCE(d->d_flags, d->d_flags & ~DCACHE_HASHED);
 	dcache_nr--;
-	return --d->d_count == 0;
+}
+
+/*
+ * dcache_lock held. The same if @d is there, and drop the hash's reference.
+ * Nonzero when that was the last one: the caller frees @d with d_kill() once
+ * the lock is released.
+ */
+static int d_unhash(struct dentry *d)
+{
+	if (!(d->d_flags & DCACHE_HASHED))
+		return 0;
+	__d_unhash(d);
+	return refcount_dec_and_test(&d->d_count);
 }
 
 static void d_free(struct dentry *d)
@@ -111,6 +121,11 @@ static void d_free(struct dentry *d)
 	if (d->d_name != d->d_iname)
 		kfree(d->d_name);
 	kfree(d);
+}
+
+static void d_free_rcu(struct rcu_head *head)
+{
+	d_free((struct dentry *)((char *)head - offsetof(struct dentry, d_rcu)));
 }
 
 /* A dentry of no directory yet, or NULL. */
@@ -131,7 +146,7 @@ static struct dentry *d_alloc(struct super_block *sb, const char *name,
 	d->d_name[len] = '\0';
 	d->d_namelen = len;
 	d->d_sb = sb;
-	d->d_count = 1;
+	refcount_set(&d->d_count, 1);
 	return d;
 }
 
@@ -141,25 +156,22 @@ static void d_kill(struct dentry *d)
 	while (d)
 	{
 		struct dentry *parent = d->d_parent;
-		unsigned long flags;
 
 		iput(d->d_inode);
-		d_free(d);
+		call_rcu(&d->d_rcu, d_free_rcu);
 		if (!parent)
 			return;
-		flags = ir0_spin_lock_irqsave(&dcache_lock);
-		parent->d_children--;
-		d = --parent->d_count == 0 ? parent : NULL;
-		ir0_spin_unlock_irqrestore(&dcache_lock, flags);
+		atomic_sub(1, &parent->d_children);
+		d = refcount_dec_and_test(&parent->d_count) ? parent : NULL;
 	}
 }
 
-/* Free a list of unhashed dentries linked by d_hnext. No lock held. */
+/* Free a list of unhashed dentries linked by d_lru_next. No lock held. */
 static void d_kill_list(struct dentry *list)
 {
 	while (list)
 	{
-		struct dentry *next = list->d_hnext;
+		struct dentry *next = list->d_lru_next;
 
 		d_kill(list);
 		list = next;
@@ -180,27 +192,14 @@ struct dentry *d_alloc_root(struct inode *inode)
 
 struct dentry *dget(struct dentry *dentry)
 {
-	unsigned long flags;
-
-	if (!dentry)
-		return NULL;
-	flags = ir0_spin_lock_irqsave(&dcache_lock);
-	dentry->d_count++;
-	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
+	if (dentry)
+		refcount_inc(&dentry->d_count);
 	return dentry;
 }
 
 void dput(struct dentry *dentry)
 {
-	unsigned long flags;
-	int last;
-
-	if (!dentry)
-		return;
-	flags = ir0_spin_lock_irqsave(&dcache_lock);
-	last = --dentry->d_count == 0;
-	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
-	if (last)
+	if (dentry && refcount_dec_and_test(&dentry->d_count))
 		d_kill(dentry);
 }
 
@@ -219,42 +218,86 @@ static struct dentry *d_find(struct dentry *parent, const char *name,
 	return NULL;
 }
 
+/*
+ * d_find() in an RCU reader. A rename may change what it looks at; it follows
+ * a name only with its own length, and the caller asks @seq for the rest.
+ */
+static struct dentry *d_find_rcu(struct dentry *parent, const char *name,
+				 size_t len, unsigned int hash,
+				 unsigned int seq)
+{
+	struct dentry *d;
+
+	for (d = rcu_dereference(dcache[hash % DCACHE_BUCKETS]); d;
+	     d = rcu_dereference(d->d_hnext))
+	{
+		const char *d_name;
+
+		if (READ_ONCE(d->d_hash) != hash ||
+		    READ_ONCE(d->d_parent) != parent ||
+		    READ_ONCE(d->d_namelen) != len)
+			continue;
+		d_name = READ_ONCE(d->d_name);
+		if (read_seqcount_retry(&dcache_seq, seq))
+			return NULL;
+		if (memcmp(d_name, name, len) == 0)
+			return d;
+	}
+	return NULL;
+}
+
 struct dentry *d_lookup(struct dentry *parent, const char *name, size_t len)
 {
 	unsigned int hash = d_hash_of(parent, name, len);
-	unsigned long flags;
+	unsigned int seq;
 	struct dentry *d;
 
 	if (!parent)
 		return NULL;
-	flags = ir0_spin_lock_irqsave(&dcache_lock);
-	d = d_find(parent, name, len, hash);
-	if (d)
+	rcu_read_lock();
+	do
 	{
-		d->d_count++;
-		d_lru_del(d);
-		d_lru_add(d);
-	}
-	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
+		seq = read_seqcount_begin(&dcache_seq);
+		d = d_find_rcu(parent, name, len, hash, seq);
+	} while (read_seqcount_retry(&dcache_seq, seq));
+	/* One that nothing holds is on its way out: not cached. */
+	if (d && !refcount_inc_not_zero(&d->d_count))
+		d = NULL;
+	if (d && !READ_ONCE(d->d_referenced))
+		WRITE_ONCE(d->d_referenced, 1);
+	rcu_read_unlock();
 	return d;
 }
 
 /*
- * dcache_lock held. The least recently used dentry that nothing but the
- * hash holds, unhashed, or NULL; at most DCACHE_SCAN are looked at.
+ * dcache_lock held. Unhash @d if nothing but the hash holds it: nonzero, and
+ * the caller frees it. d_lookup() cannot take it any more.
+ */
+static int d_evict(struct dentry *d)
+{
+	if (!refcount_dec_if_one(&d->d_count))
+		return 0;
+	__d_unhash(d);
+	return 1;
+}
+
+/*
+ * dcache_lock held. A dentry of the end of the LRU that was not looked up
+ * since it came by there and that only the hash holds, unhashed, or NULL; at
+ * most DCACHE_SCAN are looked at. The others go to the head.
  */
 static struct dentry *d_evict_one(void)
 {
-	struct dentry *d = dcache_lru_tail;
+	struct dentry *d;
 	int n;
 
-	for (n = 0; d && n < DCACHE_SCAN; n++, d = d->d_lru_prev)
+	for (n = 0; n < DCACHE_SCAN && (d = dcache_lru_tail) != NULL; n++)
 	{
-		if (d->d_count == 1)
-		{
-			(void)d_unhash(d);
+		if (!READ_ONCE(d->d_referenced) && d_evict(d))
 			return d;
-		}
+		WRITE_ONCE(d->d_referenced, 0);
+		d_lru_del(d);
+		d_lru_add(d);
 	}
 	return NULL;
 }
@@ -284,10 +327,10 @@ static void d_rehash(struct dentry *d)
 	if ((d->d_sb->s_flags & SB_NOCACHE) ||
 	    (!(d->d_parent->d_flags & DCACHE_HASHED) && d->d_parent->d_parent))
 		return;
+	WRITE_ONCE(d->d_flags, d->d_flags | DCACHE_HASHED);
+	refcount_inc(&d->d_count);
 	d->d_hnext = dcache[b];
-	dcache[b] = d;
-	d->d_flags |= DCACHE_HASHED;
-	d->d_count++;
+	rcu_assign_pointer(dcache[b], d);
 	d_lru_add(d);
 	dcache_nr++;
 }
@@ -320,14 +363,14 @@ struct dentry *d_add(struct dentry *parent, const char *name, size_t len,
 	if (found)
 	{
 		/* Another lookup cached the name first: use that one. */
-		found->d_count++;
+		refcount_inc(&found->d_count);
 		ir0_spin_unlock_irqrestore(&dcache_lock, flags);
 		iput(inode);
 		d_free(d);
 		return found;
 	}
-	parent->d_count++;
-	parent->d_children++;
+	refcount_inc(&parent->d_count);
+	atomic_add(1, &parent->d_children);
 	d_rehash(d);
 	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
 	return d;
@@ -352,14 +395,14 @@ static struct dentry *d_unhash_tree(struct dentry *top)
 	struct dentry *d;
 
 	/* Most names have nothing below them. */
-	if (top->d_children == 0)
+	if (atomic_read(&top->d_children) == 0)
 		return d_unhash(top) ? top : NULL;
 	for (d = dcache_lru_head; d; d = next)
 	{
 		next = d->d_lru_next;
 		if (d_below(d, top) && d_unhash(d))
 		{
-			d->d_hnext = kill;
+			d->d_lru_next = kill;
 			kill = d;
 		}
 	}
@@ -392,11 +435,16 @@ int d_depth(const struct dentry *d)
 
 int d_is_dead(const struct dentry *d)
 {
-	unsigned long flags = ir0_spin_lock_irqsave(&dcache_lock);
-	int dead = d->d_parent && !(d->d_flags & DCACHE_HASHED) &&
-		   !(d->d_sb->s_flags & SB_NOCACHE);
+	unsigned int seq;
+	int dead;
 
-	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
+	do
+	{
+		seq = read_seqcount_begin(&dcache_seq);
+		dead = READ_ONCE(d->d_parent) &&
+		       !(READ_ONCE(d->d_flags) & DCACHE_HASHED) &&
+		       !(d->d_sb->s_flags & SB_NOCACHE);
+	} while (read_seqcount_retry(&dcache_seq, seq));
 	return dead;
 }
 
@@ -437,6 +485,7 @@ void d_move(struct dentry *dentry, struct dentry *target)
 	unsigned long flags;
 
 	flags = ir0_spin_lock_irqsave(&dcache_lock);
+	write_seqcount_begin(&dcache_seq);
 	kill = d_unhash_tree(target);
 	/* The caller holds both: neither goes here. */
 	(void)d_unhash(dentry);
@@ -447,6 +496,7 @@ void d_move(struct dentry *dentry, struct dentry *target)
 	dentry->d_hash = d_hash_of(dentry->d_parent, dentry->d_name,
 				   dentry->d_namelen);
 	d_rehash(dentry);
+	write_seqcount_end(&dcache_seq);
 	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
 	d_kill_list(kill);
 }
@@ -492,10 +542,9 @@ void d_prune_sb(struct super_block *sb)
 		for (d = dcache_lru_head; d; d = next)
 		{
 			next = d->d_lru_next;
-			if (d->d_sb == sb && d->d_count == 1)
+			if (d->d_sb == sb && d_evict(d))
 			{
-				(void)d_unhash(d);
-				d->d_hnext = kill;
+				d->d_lru_next = kill;
 				kill = d;
 			}
 		}
