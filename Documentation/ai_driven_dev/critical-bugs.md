@@ -317,3 +317,18 @@ search. Keep entries short; the commit holds the details.
   the dump: the hang itself was not reproduced on demand.
 - **Prevention:** state that an interrupt handler changes is touched only
   under its irqsave lock, at boot too.
+
+### TCP gave wrong bytes, and hung, when frames were lost (2026-12-29)
+
+- **Symptom:** a checked transfer over a link that loses frames gave wrong
+  bytes in 12 of 20 runs, with no error, and stood still for ever in about
+  1 of 35. On lo, which loses nothing, neither was seen.
+- **Root causes:** a read that emptied the receive ring moved its head, and
+  what waited out of order past it was read at another place (ccb13242). A
+  fast retransmit sent bytes past `max_sent`; the peer acknowledged them,
+  and that ACK was refused for ever (c44d6b73). A third, found by reading: a
+  zero window was probed only once (ce7b033f).
+- **Proof:** a host test for each. A dump of both ends in two hangs gave the
+  second: the receiver was one byte ahead of what the sender had sent.
+- **Prevention:** `netns_tcp_lossy_link` loses and delays frames between two
+  namespaces. A protocol is tested over a link that fails, not only on lo.
