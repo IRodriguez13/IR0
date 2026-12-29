@@ -83,6 +83,8 @@ the format under `make kernel-tests`.
 - **`/proc/<pid>/environ`** — NUL-separated environment blob copied at exec into
   `process_t.saved_environ` (`process_saved_environ_set` in `elf_loader.c`);
   inherited on fork. Empty for kernel threads with no exec-time env.
+- **`/proc/<pid>/auxv`** — the auxiliary vector of exec (`mm->saved_auxv`), in
+  the words of the program: 4 bytes for a 32-bit one. Needs ptrace access.
 
 Runnable proof: `procfs_pid_fd` and `procfs_pid_environ` ktests in
 `tests/ktest/test_procfs.c`.

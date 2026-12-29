@@ -12,6 +12,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/compat.h>
 #include <ir0/file.h>
 #include <ir0/process.h>
 #include <asm/pgtable.h>
@@ -149,4 +150,30 @@ int process_mm_owns_tables(const process_t *p)
 int process_mm_ok(const process_t *p)
 {
 	return (p && p->mm) ? 1 : 0;
+}
+
+int mm_is_compat(const mm_struct_t *mm)
+{
+	return mm->task_size == COMPAT_TASK_SIZE;
+}
+
+size_t mm_auxv(const mm_struct_t *mm, void *to)
+{
+	const size_t word = mm_is_compat(mm) ? sizeof(uint32_t) :
+					       sizeof(uint64_t);
+	uint8_t *out = to;
+	size_t n = 0;
+	size_t i;
+
+	if (mm->saved_auxv[0] == 0)
+		return 0;
+	/* Little endian: the low half of a value is its first bytes. */
+	do
+	{
+		for (i = 0; i < 2; i++)
+			memcpy(out + (n + i) * word, &mm->saved_auxv[n + i],
+			       word);
+		n += 2;
+	} while (mm->saved_auxv[n - 2] != 0 && n < 2 * MM_SAVED_AUXV_PAIRS);
+	return n * word;
 }

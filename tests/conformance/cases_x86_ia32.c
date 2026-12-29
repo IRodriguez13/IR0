@@ -9,8 +9,11 @@
 
 #ifdef __x86_64__
 
+#include <elf.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/uio.h>
 #include <ucontext.h>
 
 #define WAIT_MS 10000L
@@ -30,6 +33,9 @@
 #define PT_SYSCALL_		24
 #define PT_GETREGS_		12
 #define PT_SETREGS_		13
+#define PT_CONT_		7
+#define PT_GETREGSET_		0x4204
+#define PT_SETREGSET_		0x4205
 #define PT_SETOPTIONS_		0x4200
 #define PT_GET_SYSCALL_INFO_	0x420e
 #define PT_O_SYSGOOD		1
@@ -38,7 +44,10 @@
 /* struct user_regs_struct, in words. */
 #define PTREG_COUNT		27
 #define PTREG_RBX		5
+#define PTREG_RSI		13
 #define PTREG_ORIG_RAX		15
+#define PTREG_CS		17
+#define PTREG_EFLAGS		18
 
 /* What no 32-bit call may let through. */
 #define HIGH_JUNK		0xdeadbeef00000000UL
@@ -61,6 +70,7 @@ EMBED(ia32time);
 EMBED(ia32net);
 EMBED(ia32ipc);
 EMBED(ia32misc);
+EMBED(ia32dbg);
 EMBED(ia32dyn);
 EMBED(ia32interp);
 
@@ -839,6 +849,254 @@ int x86_ia32_ptrace(void)
 	return CONF_PASS;
 }
 
+/* A debugger that is an i386 program, and /proc/self/auxv: x86/ia32dbg.c. */
+int x86_ia32_tracer(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32dbg, "tracer"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_auxv(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32dbg, "auxv"), 0);
+	return CONF_PASS;
+}
+
+/* struct user_regs_struct of i386, in words, and what ia32dbg.c puts there. */
+enum
+{
+	R32_EBX, R32_ECX, R32_EDX, R32_ESI, R32_EDI, R32_EBP, R32_EAX, R32_DS,
+	R32_ES, R32_FS, R32_GS, R32_ORIG_EAX, R32_EIP, R32_CS, R32_EFLAGS,
+	R32_ESP, R32_SS, R32_COUNT,
+};
+
+static int known_regs32(const unsigned int *r)
+{
+	CHECK(r[R32_EBX] == 0x11223344 && r[R32_ECX] == 0x81020304 &&
+	      r[R32_EDX] == 0x55667788 && r[R32_ESI] == 0x99aabbcc);
+	CHECK(r[R32_EDI] == 0xddeeff00 && r[R32_EBP] == 0xf1f2f3f4 &&
+	      r[R32_EAX] == 0x7f7e7d7c);
+	CHECK(r[R32_CS] == 0x23 && r[R32_SS] == 0x2b && r[R32_DS] == 0x2b &&
+	      r[R32_ES] == 0x2b);
+	return 0;
+}
+
+static long regset(long request, long pid, void *regs, unsigned long len)
+{
+	struct iovec iov = { regs, len };
+	long ret = pt_call(request, pid, NT_PRSTATUS, &iov);
+
+	return ret < 0 ? ret : (long)iov.iov_len;
+}
+
+/*
+ * A 64-bit debugger gets the regset of the code that runs, of 68 bytes, and
+ * with PTRACE_GETREGS its own (Linux task_user_regset_view()). What it writes
+ * leaves the program in ring 3 and without I/O privileges.
+ */
+int x86_ia32_regset(void)
+{
+	char *argv[] = { "ia32dbg", "trap", 0 };
+	unsigned long native[PTREG_COUNT];
+	unsigned int regs[R32_COUNT + 1];
+	unsigned int bad[R32_COUNT];
+	int status = 0;
+	int i;
+	long pid;
+
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PROGRAM(ia32dbg), 0);
+	pid = rt_fork();
+	CHECK(pid >= 0);
+	if (pid == 0)
+	{
+		S3(SYS_execve, "ia32dbg", argv, 0);
+		rt_exit(126);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, SIGTRAP << 8 | 0x7f);
+
+	regs[R32_COUNT] = 0x5a5a5a5a;
+	EXPECT(regset(PT_GETREGSET_, pid, regs, sizeof(regs)), 68);
+	EXPECT(known_regs32(regs), 0);
+	EXPECT(regs[R32_COUNT], 0x5a5a5a5a);
+	EXPECT(regset(PT_GETREGSET_, pid, regs, 8), 8);
+	EXPECT(pt_call(PT_GETREGS_, pid, 0, native), 0);
+	EXPECT(native[PTREG_RBX], 0x11223344);
+	EXPECT(native[PTREG_CS], 0x23);
+
+	/* Selectors of the kernel, and no code segment. */
+	for (i = 0; i < R32_COUNT; i++)
+		bad[i] = regs[i];
+	bad[R32_CS] = 0x8;
+	EXPECT(regset(PT_SETREGSET_, pid, bad, sizeof(bad)), -EIO);
+	bad[R32_CS] = 0;
+	EXPECT(regset(PT_SETREGSET_, pid, bad, sizeof(bad)), -EIO);
+	bad[R32_CS] = regs[R32_CS];
+	bad[R32_GS] = 0x10;
+	EXPECT(regset(PT_SETREGSET_, pid, bad, sizeof(bad)), -EIO);
+
+	/* IOPL does not go through, IF stays, and no high half is left. */
+	regs[R32_EFLAGS] = 0x00003000;
+	regs[R32_EBX] = 42;
+	regs[R32_ESI] = 0xffffffff;
+	EXPECT(regset(PT_SETREGSET_, pid, regs, 68), 68);
+	EXPECT(pt_call(PT_GETREGS_, pid, 0, native), 0);
+	EXPECT(native[PTREG_EFLAGS] & 0x3200, 0x200);
+	EXPECT(native[PTREG_RSI], 0xffffffffUL);
+	EXPECT(native[PTREG_RBX], 42);
+
+	EXPECT(pt_call(PT_CONT_, pid, 0, 0), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 42 << 8);
+	S1(SYS_unlink, "ia32dbg");
+	return CONF_PASS;
+}
+
+/* The notes of a core of 32 bits that a debugger needs. */
+struct notes32
+{
+	const unsigned int *prstatus;
+	const unsigned int *prpsinfo;
+	const unsigned int *auxv;
+	const unsigned int *file;
+	const unsigned int *fpregs;
+	unsigned long auxv_len;
+};
+
+static int core32_notes(struct notes32 *n, const unsigned char *at,
+			const unsigned char *end)
+{
+	while (at + sizeof(Elf32_Nhdr) <= end)
+	{
+		const Elf32_Nhdr *nh = (const Elf32_Nhdr *)at;
+		const unsigned int *desc = (const unsigned int *)
+			(at + sizeof(*nh) + ((nh->n_namesz + 3) & ~3U));
+
+		at = (const unsigned char *)desc + ((nh->n_descsz + 3) & ~3U);
+		CHECK(at <= end);
+		switch (nh->n_type)
+		{
+		case NT_PRSTATUS:
+			EXPECT(nh->n_descsz, 144);
+			n->prstatus = desc;
+			break;
+		case NT_PRPSINFO:
+			EXPECT(nh->n_descsz, 124);
+			n->prpsinfo = desc;
+			break;
+		case NT_FPREGSET:
+			EXPECT(nh->n_descsz, 108);
+			n->fpregs = desc;
+			break;
+		case NT_AUXV:
+			n->auxv = desc;
+			n->auxv_len = nh->n_descsz;
+			break;
+		case NT_FILE:
+			n->file = desc;
+			break;
+		default:
+			break;
+		}
+	}
+	CHECK(n->prstatus && n->prpsinfo && n->auxv && n->file && n->fpregs);
+	return 0;
+}
+
+/* The core of an i386 program is an ELF of 32 bits with notes of i386. */
+int x86_ia32_core_dump(void)
+{
+	static unsigned char head[8192] __attribute__((aligned(8)));
+	const Elf32_Ehdr *eh = (const Elf32_Ehdr *)head;
+	const Elf32_Phdr *ph = (const Elf32_Phdr *)(head + 52);
+	char *argv[] = { "ia32dbg", "crash", 0 };
+	struct rlimit rl = { RLIM_INFINITY, RLIM_INFINITY };
+	struct notes32 n = { 0 };
+	const unsigned int *regs;
+	unsigned char ud2[2] = { 0, 0 };
+	int status;
+	long len;
+	long pid;
+	long fd;
+	int i;
+
+	EXPECT(ia32_supported(), 0);
+	if (!conf_guest)
+		return CONF_TCONF;	/* its core(5) may be a pipe */
+	EXPECT(PROGRAM(ia32dbg), 0);
+	S1(SYS_unlink, "core");
+	pid = rt_fork();
+	CHECK(pid >= 0);
+	if (pid == 0)
+	{
+		if (S4(SYS_prlimit64, 0, RLIMIT_CORE, &rl, 0) != 0)
+			rt_exit(100);
+		S3(SYS_execve, "ia32dbg", argv, 0);
+		rt_exit(126);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, SIGILL | 0x80);
+	OK(fd, S3(SYS_open, "core", O_RDONLY, 0));
+	OK(len, S3(SYS_read, fd, head, sizeof(head)));
+
+	EXPECT(eh->e_ident[EI_CLASS], ELFCLASS32);
+	EXPECT(eh->e_type, ET_CORE);
+	EXPECT(eh->e_machine, EM_386);
+	EXPECT(eh->e_phoff, 52);
+	EXPECT(eh->e_ehsize, 52);
+	EXPECT(eh->e_phentsize, 32);
+	CHECK(eh->e_phnum >= 3 && 52 + 32 * eh->e_phnum < (int)sizeof(head));
+	EXPECT(ph[0].p_type, PT_NOTE);
+	CHECK((long)ph[0].p_offset + (long)ph[0].p_filesz <= len);
+	EXPECT(core32_notes(&n, head + ph[0].p_offset,
+			    head + ph[0].p_offset + ph[0].p_filesz), 0);
+
+	EXPECT(n.prstatus[0], SIGILL);
+	EXPECT(n.prstatus[6], pid);
+	regs = n.prstatus + 18;
+	EXPECT(known_regs32(regs), 0);
+	EXPECT(n.prstatus[35], 1);
+	EXPECT(n.prpsinfo[3], pid);
+	CHECK(rt_memeq(&n.prpsinfo[7], "ia32dbg", 8));
+	CHECK(rt_memeq(&n.prpsinfo[11], "ia32dbg crash", 14));
+	/* One mapping of the file or more, and pages of 4 KiB. */
+	CHECK(n.file[0] >= 1 && n.file[0] < 16);
+	EXPECT(n.file[1], 4096);
+	CHECK(n.file[2] >= 0x10000 && n.file[3] > n.file[2]);
+	for (i = 0; n.auxv[i] && n.auxv[i] != AT_PAGESZ; i += 2)
+		;
+	EXPECT(n.auxv[i + 1], 4096);
+	EXPECT(n.auxv[n.auxv_len / 4 - 2], AT_NULL);
+	/* FLD1: the top is 7, and 1.0 there. */
+	EXPECT(n.fpregs[1] & 0x3800, 0x3800);
+	EXPECT(n.fpregs[2] & 0xffff, 0x3fff);
+	EXPECT(n.fpregs[8], 0x80000000U);
+
+	/* The segment of EIP has the instruction. */
+	for (i = 1; i < eh->e_phnum; i++)
+	{
+		EXPECT(ph[i].p_type, PT_LOAD);
+		if (regs[R32_EIP] < ph[i].p_vaddr ||
+		    regs[R32_EIP] - ph[i].p_vaddr >= ph[i].p_memsz)
+			continue;
+		CHECK(ph[i].p_flags & PF_X);
+		if (regs[R32_EIP] - ph[i].p_vaddr >= ph[i].p_filesz)
+			break;	/* text is not dumped past its first page */
+		EXPECT(S4(SYS_pread64, fd, ud2, 2,
+			  ph[i].p_offset + regs[R32_EIP] - ph[i].p_vaddr), 2);
+		CHECK(ud2[0] == 0x0f && ud2[1] == 0x0b);
+		break;
+	}
+	CHECK(i < eh->e_phnum);
+	S1(SYS_close, fd);
+	S1(SYS_unlink, "core");
+	S1(SYS_unlink, "ia32dbg");
+	return CONF_PASS;
+}
+
 /*
  * ORIG_RAX is the call at its entry stop: a tracer that writes another number
  * there has that call run, and none for -1.
@@ -1053,6 +1311,10 @@ X86_ONLY(x86_ia32_siginfo)
 X86_ONLY(x86_ia32_sigaltstack)
 X86_ONLY(x86_ia32_signal_hostile)
 X86_ONLY(x86_ia32_handler_of_64bit)
+X86_ONLY(x86_ia32_tracer)
+X86_ONLY(x86_ia32_auxv)
+X86_ONLY(x86_ia32_regset)
+X86_ONLY(x86_ia32_core_dump)
 X86_ONLY(x86_ia32_misc_task)
 X86_ONLY(x86_ia32_misc_files)
 X86_ONLY(x86_ia32_misc_ldt)

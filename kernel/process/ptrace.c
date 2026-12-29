@@ -11,6 +11,7 @@
 
 #include <ir0/ptrace.h>
 #include <ir0/capability.h>
+#include <ir0/compat.h>
 #include <ir0/copy_user.h>
 #include <ir0/elf_core.h>
 #include <ir0/errno.h>
@@ -20,6 +21,7 @@
 #include <ir0/signal_irq.h>
 #include <ir0/signals.h>
 #include <ir0/task_access.h>
+#include <ir0/uio.h>
 #include <ir0/user_namespace.h>
 #include <linux/ptrace.h>
 #include <linux/sched.h>
@@ -729,8 +731,8 @@ static int64_t ptrace_resume(process_t *t, long request, uint64_t data)
 	return 0;
 }
 
-/* elf_gregset_t of stopped @t into @out; its size in bytes. */
-static size_t ptrace_get_gregs(const process_t *t, void *out)
+/* The native elf_gregset_t of stopped @t into @out; its size in bytes. */
+static size_t get_native_gregs(const process_t *t, void *out)
 {
 	struct sigcontext ctx;
 	size_t n;
@@ -742,7 +744,7 @@ static size_t ptrace_get_gregs(const process_t *t, void *out)
 	return n;
 }
 
-static int ptrace_set_gregs(process_t *t, const void *in)
+static int set_native_gregs(process_t *t, const void *in)
 {
 	struct sigcontext ctx;
 	uint64_t tls = process_tls_get(t);
@@ -761,10 +763,33 @@ static int ptrace_set_gregs(process_t *t, const void *in)
 	return 0;
 }
 
+/* The same in the ABI of @compat, native if 0 (Linux user_regset_view). */
+static size_t ptrace_get_gregs(const process_t *t, void *out, int compat)
+{
+	uint8_t native[ELF_CORE_REGS_MAX];
+
+	if (!compat)
+		return get_native_gregs(t, out);
+	(void)get_native_gregs(t, native);
+	return compat_core_gregs(out, native);
+}
+
+static int ptrace_set_gregs(process_t *t, const void *in, int compat)
+{
+	uint8_t native[ELF_CORE_REGS_MAX];
+
+	if (!compat)
+		return set_native_gregs(t, in);
+	(void)get_native_gregs(t, native);
+	compat_core_set_gregs(native, in);
+	return set_native_gregs(t, native);
+}
+
+/* PTRACE_GETREGS and SETREGS have the registers of the tracer's ABI. */
 int64_t ptrace_getregs(process_t *t, void *ubuf)
 {
 	uint8_t regs[ELF_CORE_REGS_MAX];
-	size_t n = ptrace_get_gregs(t, regs);
+	size_t n = ptrace_get_gregs(t, regs, in_compat_syscall());
 
 	return copy_to_user(ubuf, regs, n) ? -EFAULT : 0;
 }
@@ -772,56 +797,81 @@ int64_t ptrace_getregs(process_t *t, void *ubuf)
 int64_t ptrace_setregs(process_t *t, const void *ubuf)
 {
 	uint8_t regs[ELF_CORE_REGS_MAX];
-	size_t n = ptrace_get_gregs(t, regs);
+	size_t n = ptrace_get_gregs(t, regs, in_compat_syscall());
 
 	if (copy_from_user(regs, ubuf, n))
 		return -EFAULT;
-	return ptrace_set_gregs(t, regs);
+	return ptrace_set_gregs(t, regs, in_compat_syscall());
 }
 
-/* PTRACE_GETREGSET / SETREGSET of NT_PRSTATUS through a struct iovec. */
+/* The struct iovec at @uiov, in the tracer's ABI. */
+static int get_regset_iov(struct iovec *iov, const void *uiov)
+{
+	struct compat_iovec compat;
+
+	if (!in_compat_syscall())
+		return copy_from_user(iov, uiov, sizeof(*iov)) ? -EFAULT : 0;
+	if (copy_from_user(&compat, uiov, sizeof(compat)))
+		return -EFAULT;
+	iov->iov_base = compat_ptr(compat.iov_base);
+	iov->iov_len = compat.iov_len;
+	return 0;
+}
+
+/* Linux: only the length changes. */
+static int put_regset_len(void *uiov, size_t len)
+{
+	const size_t at = long_user_bytes();
+
+	return copy_to_user((uint8_t *)uiov + at, &len, at) ? -EFAULT : 0;
+}
+
+/*
+ * PTRACE_GETREGSET / SETREGSET of NT_PRSTATUS through a struct iovec. The
+ * registers are those of the code @t runs, whatever the tracer is: by the
+ * length it gets a tracer knows which ones (Linux task_user_regset_view()).
+ */
 static int64_t ptrace_regset(process_t *t, int set, uint64_t type,
 			     uint64_t uiov)
 {
+	const int compat = compat_user_mode(&t->syscall_frame);
 	uint8_t regs[ELF_CORE_REGS_MAX];
-	struct
-	{
-		uint64_t base;
-		uint64_t len;
-	} iov;
+	struct iovec iov;
 	size_t n;
+	int ret;
 
 	if (type != PTRACE_NT_PRSTATUS)
 		return -EINVAL;
-	if (copy_from_user(&iov, (const void *)uiov, sizeof(iov)))
-		return -EFAULT;
-	n = ptrace_get_gregs(t, regs);
-	if (iov.len < n)
-		n = iov.len;
+	ret = get_regset_iov(&iov, (const void *)uiov);
+	if (ret)
+		return ret;
+	n = ptrace_get_gregs(t, regs, compat);
+	if (iov.iov_len < n)
+		n = iov.iov_len;
 	if (set)
 	{
-		if (copy_from_user(regs, (const void *)iov.base, n))
+		if (copy_from_user(regs, iov.iov_base, n))
 			return -EFAULT;
-		return ptrace_set_gregs(t, regs);
+		ret = ptrace_set_gregs(t, regs, compat);
 	}
-	if (copy_to_user((void *)iov.base, regs, n))
-		return -EFAULT;
-	iov.len = n;
-	return copy_to_user((void *)uiov, &iov, sizeof(iov)) ? -EFAULT : 0;
+	else if (copy_to_user(iov.iov_base, regs, n))
+		ret = -EFAULT;
+	return ret ? ret : put_regset_len((void *)uiov, n);
 }
 
 /* PTRACE_PEEKUSER: a word of the general registers, 0 past them. */
 static int64_t ptrace_peekuser(process_t *t, uint64_t addr, uint64_t data)
 {
 	uint8_t regs[ELF_CORE_REGS_MAX];
-	size_t n = ptrace_get_gregs(t, regs);
+	size_t n = ptrace_get_gregs(t, regs, in_compat_syscall());
+	const size_t size = long_user_bytes();
 	uint64_t word = 0;
 
-	if (addr & 7)
+	if (addr & (size - 1))
 		return -EIO;
-	if (addr + sizeof(word) <= n)
-		memcpy(&word, regs + addr, sizeof(word));
-	return copy_to_user((void *)data, &word, sizeof(word)) ? -EFAULT : 0;
+	if (addr < n)
+		memcpy(&word, regs + addr, size);
+	return copy_to_user((void *)data, &word, size) ? -EFAULT : 0;
 }
 
 /* PTRACE_GET_SYSCALL_INFO for the stop @t is in. */
@@ -867,19 +917,20 @@ static int64_t ptrace_syscall_info(process_t *t, uint64_t size, uint64_t udst)
 
 static int64_t ptrace_peek(process_t *t, uint64_t addr, uint64_t data)
 {
+	const int size = (int)long_user_bytes();
 	uint64_t word;
 
-	if (access_process_vm(t, addr, &word, sizeof(word), FOLL_FORCE) !=
-	    sizeof(word))
+	if (access_process_vm(t, addr, &word, size, FOLL_FORCE) != size)
 		return -EIO;
-	return copy_to_user((void *)data, &word, sizeof(word)) ? -EFAULT : 0;
+	return copy_to_user((void *)data, &word, size) ? -EFAULT : 0;
 }
 
 static int64_t ptrace_poke(process_t *t, uint64_t addr, uint64_t data)
 {
-	return access_process_vm(t, addr, &data, sizeof(data),
-				 FOLL_WRITE | FOLL_FORCE) == sizeof(data) ?
-		       0 : -EIO;
+	const int size = (int)long_user_bytes();
+
+	return access_process_vm(t, addr, &data, size,
+				 FOLL_WRITE | FOLL_FORCE) == size ? 0 : -EIO;
 }
 
 /*
@@ -956,12 +1007,11 @@ static int64_t ptrace_request(process_t *t, long request, uint64_t addr,
 		return 0;
 	case PTRACE_GETEVENTMSG:
 		return copy_to_user((void *)data, &ps->message,
-				    sizeof(ps->message)) ? -EFAULT : 0;
+				    long_user_bytes()) ? -EFAULT : 0;
 	case PTRACE_GETSIGINFO:
 		if (!ps->has_siginfo)
 			return -EINVAL;
-		return copy_to_user((void *)data, &ps->siginfo,
-				    sizeof(ps->siginfo)) ? -EFAULT : 0;
+		return copy_siginfo_to_user((void *)data, &ps->siginfo);
 	case PTRACE_GETREGSET:
 	case PTRACE_SETREGSET:
 		return ptrace_regset(t, request == PTRACE_SETREGSET, addr, data);

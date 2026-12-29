@@ -12,6 +12,7 @@
 #define COMPAT_TASK_SIZE 0UL
 #define COMPAT_ELF_ET_DYN_BASE 0UL
 #define COMPAT_ELF_PLATFORM ""
+#define COMPAT_ELF_MACHINE 0
 
 struct arch_syscall_frame;
 struct k_sigaction;
@@ -49,6 +50,33 @@ static inline int cp_stat64(void *ubuf, const stat_t *stat)
 	(void)ubuf;
 	(void)stat;
 	return -EFAULT;
+}
+
+/* 1 when @regs, of a task, are those of 32-bit code. */
+static inline int compat_user_mode(const struct arch_syscall_frame *regs)
+{
+	(void)regs;
+	return 0;
+}
+
+static inline size_t compat_core_gregs(void *to, const void *native)
+{
+	(void)to;
+	(void)native;
+	return 0;
+}
+
+static inline void compat_core_set_gregs(void *native, const void *from)
+{
+	(void)native;
+	(void)from;
+}
+
+static inline size_t compat_core_fpregs(const struct sigcontext *ctx, void *to)
+{
+	(void)ctx;
+	(void)to;
+	return 0;
 }
 
 /* No action has SA_COMPAT_ABI. */

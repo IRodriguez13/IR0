@@ -382,6 +382,7 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_getpid] = NATIVE(GETPID),
 	[__NR_mount] = NATIVE(MOUNT),
 	[__NR_umount] = ADAPT(UMOUNT2, adapt_no_flags),
+	[__NR_ptrace] = NATIVE(PTRACE),
 	[__NR_alarm] = NATIVE(ALARM),
 	[__NR_pause] = NATIVE(PAUSE),
 	[__NR_access] = NATIVE(ACCESS),

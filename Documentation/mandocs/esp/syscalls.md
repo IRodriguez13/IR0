@@ -43,6 +43,11 @@ Un ELF de 32 bits pasa por el cargador de `fs/binfmt_elf.c`, con las cabeceras
 ensanchadas por `fs/elf32.rs`. `mm->task_size` limita todo mapeo de su programa,
 sea cual sea la ABI de sus llamadas.
 
+Su core dump es un ELF de 32 bits con las notas de i386, y `/proc/<pid>/auxv`
+tiene sus palabras. `PTRACE_GETREGSET` da a un tracer de cualquier ABI los
+registros del código que corre, 68 bytes en i386; `PTRACE_GETREGS`, los de la
+ABI del tracer (`compat_core_gregs()`).
+
 ### 2.2 Piezas
 
 | Pieza | Rol |

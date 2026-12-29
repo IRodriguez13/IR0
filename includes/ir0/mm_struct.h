@@ -89,9 +89,18 @@ typedef struct mm_struct
 	/* It is being killed and lost its private pages: they read as zeros. */
 	int oom_reaped;
 	struct mm_context context;	/* the ISA's own (asm/mmu.h) */
-	/* Its auxv, for core dumps. */
+	/* Its auxv, for core dumps and /proc/<pid>/auxv. */
 	uint64_t saved_auxv[2 * MM_SAVED_AUXV_PAIRS];
 } mm_struct_t;
+
+/* 1 when its program is of the 32-bit ABI. */
+int mm_is_compat(const mm_struct_t *mm);
+
+/*
+ * The auxv of the program, in its words and with the AT_NULL at its end, to
+ * @to, which has sizeof(mm->saved_auxv) bytes. Its size; 0 without one.
+ */
+size_t mm_auxv(const mm_struct_t *mm, void *to);
 
 /* Allocate empty mm (refcount=1). Returns NULL on OOM. */
 mm_struct_t *mm_create(void);

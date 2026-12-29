@@ -31,6 +31,7 @@ ARCH_OBJS_X86_64 = \
 	arch/x86-64/sources/task_stack.o \
 	arch/x86-64/sources/elf_policy.o \
 	arch/x86-64/sources/elf_core.o \
+	arch/x86-64/sources/elf_core_ia32.o \
 	arch/x86-64/sources/ptrace.o \
 	arch/x86-64/sources/syscall_frame.o \
 	arch/x86-64/sources/signal.o \

@@ -154,3 +154,7 @@ x86_ia32_limits TCONF  # hosted runs programs of the native ABI only
 x86_ia32_misc_task TCONF  # hosted runs programs of the native ABI only
 x86_ia32_misc_files TCONF  # hosted runs programs of the native ABI only
 x86_ia32_misc_ldt TCONF  # hosted runs programs of the native ABI only
+x86_ia32_tracer TCONF  # hosted runs programs of the native ABI only
+x86_ia32_auxv TCONF  # hosted runs programs of the native ABI only
+x86_ia32_regset TCONF  # hosted runs programs of the native ABI only
+x86_ia32_core_dump TCONF  # hosted runs programs of the native ABI only

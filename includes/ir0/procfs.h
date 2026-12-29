@@ -47,6 +47,7 @@ int proc_pid_get_owner(pid_t pid, uid_t *uid, gid_t *gid);
 int proc_readdir(const char *path, struct vfs_dirent *entries, int max_entries);
 
 /* Path resolution and the readers the in-kernel procfs tests call. */
+int proc_pid_auxv_read(char *buf, size_t count, pid_t pid);
 int proc_pid_environ_read(char *buf, size_t count, pid_t pid);
 int proc_readlink(const char *path, char *buf, size_t buflen);
 /* A link /proc/@name to @dest (Linux proc_symlink()), added at boot. */

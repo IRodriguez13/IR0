@@ -883,4 +883,8 @@ x86_ia32_limits 5
 x86_ia32_misc_task 5
 x86_ia32_misc_files 10
 x86_ia32_misc_ldt 5
+x86_ia32_tracer 5
+x86_ia32_auxv 5
+x86_ia32_regset 5
+x86_ia32_core_dump 30
 ptrace_fault_stops 21

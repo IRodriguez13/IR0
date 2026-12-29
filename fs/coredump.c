@@ -12,11 +12,14 @@
  *              writes its own core: an ELF header, one PT_NOTE (NT_PRSTATUS,
  *              NT_PRPSINFO, NT_AUXV, NT_FILE, NT_PRFPREG) and one PT_LOAD per
  *              mapping, its contents chosen by the default coredump_filter.
+ *              That of a 32-bit program is an ELF of 32 bits with the notes
+ *              of its ABI (Linux fs/compat_binfmt_elf.c).
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/coredump.h>
+#include <ir0/compat.h>
 #include <ir0/process.h>
 #include <ir0/signals.h>
 #include <ir0/signal_irq.h>
@@ -56,12 +59,20 @@
 #define NT_PRPSINFO 3
 #define NT_AUXV 6
 #define NT_FILE 0x46494c45
+/* The FXSAVE image of a 32-bit program, whose NT_PRFPREG is the FSAVE one. */
+#define NT_PRXFPREG 0x46e62b7f
 
 #define ELF64_EHDR_SIZE 64
 #define ELF64_PHDR_SIZE 56
-/* struct elf_prstatus_common and struct elf_prpsinfo on LP64. */
-#define PRSTATUS_COMMON_SIZE 112
-#define PRPSINFO_SIZE 136
+#define ELF32_EHDR_SIZE 52
+#define ELF32_PHDR_SIZE 32
+/* struct elf_prstatus: what goes before the registers, on LP64. */
+#define PRSTATUS_COMMON_MAX 112
+#define PRSTATUS_LONGS 16
+/* struct elf_prpsinfo. */
+#define PRPSINFO_MAX 136
+#define PRPSINFO_FNAME 16
+#define PRPSINFO_ARGS 80
 
 /* Linux MMF_DUMP_FILTER_DEFAULT: anon private/shared, ELF headers, hugetlb. */
 #define MMF_DUMP_ANON_PRIVATE 0x01U
@@ -93,6 +104,8 @@ struct core_dump
 	uint64_t written;
 	uint64_t limit;
 	int truncated;
+	/* The program is of the 32-bit ABI, and so is its core. */
+	int compat;
 };
 
 int sig_kernel_coredump(int sig)
@@ -236,117 +249,151 @@ static void put32(uint8_t *p, uint32_t v)
 	memcpy(p, &v, sizeof(v));
 }
 
-static void put64(uint8_t *p, uint64_t v)
+/* A long of the program at @p; what comes after it. */
+static uint8_t *put_long(uint8_t *p, uint64_t v, int compat)
 {
-	memcpy(p, &v, sizeof(v));
+	const size_t n = compat ? sizeof(uint32_t) : sizeof(uint64_t);
+
+	memcpy(p, &v, n);
+	return p + n;
 }
 
-/* Append one "CORE" note to @buf at *@off. */
-static void core_note(uint8_t *buf, size_t *off, uint32_t type,
-		      const void *desc, size_t len)
+/* Append one note of @owner, 4 to 7 letters, to @buf at *@off. */
+static void core_note_of(uint8_t *buf, size_t *off, const char *owner,
+			 uint32_t type, const void *desc, size_t len)
 {
 	uint8_t *n = buf + *off;
 
 	if (*off + 20 + ((len + 3) & ~(size_t)3) > CORE_NOTES_MAX)
 		return;
-	put32(n, 5);
+	put32(n, (uint32_t)strlen(owner) + 1);
 	put32(n + 4, (uint32_t)len);
 	put32(n + 8, type);
-	memcpy(n + 12, "CORE\0\0\0", 8);
+	memset(n + 12, 0, 8);
+	memcpy(n + 12, owner, strlen(owner));
 	memcpy(n + 20, desc, len);
 	memset(n + 20 + len, 0, ((len + 3) & ~(size_t)3) - len);
 	*off += 20 + ((len + 3) & ~(size_t)3);
 }
 
-static void core_timeval(uint8_t *p, uint64_t ticks)
+static void core_note(uint8_t *buf, size_t *off, uint32_t type,
+		      const void *desc, size_t len)
+{
+	core_note_of(buf, off, "CORE", type, desc, len);
+}
+
+static uint8_t *core_timeval(uint8_t *p, uint64_t ticks, int compat)
 {
 	uint64_t us = jiffies_to_usecs(ticks);
 
-	put64(p, us / 1000000ULL);
-	put64(p + 8, us % 1000000ULL);
+	p = put_long(p, us / 1000000ULL, compat);
+	return put_long(p, us % 1000000ULL, compat);
+}
+
+/* The general registers at @to, in the layout of the program's ABI. */
+static size_t core_gregs(uint8_t *to, const process_t *p,
+			 const struct sigcontext *ctx, int compat)
+{
+	uint8_t native[ELF_CORE_REGS_MAX];
+	size_t n = elf_core_gregs(ctx, process_tls_get(p), native);
+
+	elf_core_thread_gregs(&p->task, native);
+	if (compat)
+		return compat_core_gregs(to, native);
+	memcpy(to, native, n);
+	return n;
 }
 
 /* NT_PRSTATUS: struct elf_prstatus of the dying thread. */
 static size_t core_prstatus(uint8_t *pr, const process_t *p, int sig,
-			    const struct sigcontext *ctx)
+			    const struct sigcontext *ctx, int compat)
 {
-	size_t n;
+	uint8_t *at = pr + PRSTATUS_LONGS;
 
-	memset(pr, 0, PRSTATUS_COMMON_SIZE + ELF_CORE_REGS_MAX + 8);
+	memset(pr, 0, PRSTATUS_COMMON_MAX + ELF_CORE_REGS_MAX + 8);
 	put32(pr, (uint32_t)sig);
 	put16(pr + 12, (uint16_t)sig);
-	put64(pr + 16, p->signal_pending);
-	put64(pr + 24, p->signal_mask);
-	put32(pr + 32, (uint32_t)p->task.pid);
-	put32(pr + 36, (uint32_t)p->ppid);
-	put32(pr + 40, (uint32_t)p->pgid);
-	put32(pr + 44, (uint32_t)p->sid);
-	core_timeval(pr + 48, p->used.utime);
-	core_timeval(pr + 64, p->used.stime);
-	core_timeval(pr + 80, p->children_usage.utime);
-	core_timeval(pr + 96, p->children_usage.stime);
-	n = elf_core_gregs(ctx, process_tls_get(p), pr + PRSTATUS_COMMON_SIZE);
-	elf_core_thread_gregs(&p->task, pr + PRSTATUS_COMMON_SIZE);
-	put32(pr + PRSTATUS_COMMON_SIZE + n, 1); /* pr_fpvalid */
-	return PRSTATUS_COMMON_SIZE + n + 8;
+	at = put_long(at, p->signal_pending, compat);
+	at = put_long(at, p->signal_mask, compat);
+	put32(at, (uint32_t)p->task.pid);
+	put32(at + 4, (uint32_t)p->ppid);
+	put32(at + 8, (uint32_t)p->pgid);
+	put32(at + 12, (uint32_t)p->sid);
+	at = core_timeval(at + 16, p->used.utime, compat);
+	at = core_timeval(at, p->used.stime, compat);
+	at = core_timeval(at, p->children_usage.utime, compat);
+	at = core_timeval(at, p->children_usage.stime, compat);
+	at += core_gregs(at, p, ctx, compat);
+	/* pr_fpvalid, an int that ends the structure. */
+	return (size_t)(put_long(at, 1, compat) - pr);
 }
 
-/* NT_PRPSINFO: struct elf_prpsinfo. */
-static void core_prpsinfo(uint8_t *ps, const process_t *p)
+/*
+ * NT_PRPSINFO: struct elf_prpsinfo. The one of 32 bits has user IDs of 16,
+ * and those that do not fit are the overflow ID (Linux SET_UID()).
+ */
+static size_t core_prpsinfo(uint8_t *ps, const process_t *p, int compat)
 {
+	const uint32_t uid = from_kuid_munged(p->user_ns, p->uid);
+	const uint32_t gid = from_kgid_munged(p->user_ns, p->gid);
+	uint8_t *at;
 	size_t i;
 
-	memset(ps, 0, PRPSINFO_SIZE);
+	memset(ps, 0, PRPSINFO_MAX);
 	ps[1] = 'R';
 	ps[3] = (uint8_t)p->sched_nice;
-	put32(ps + 16, from_kuid_munged(p->user_ns, p->uid));
-	put32(ps + 20, from_kgid_munged(p->user_ns, p->gid));
-	put32(ps + 24, (uint32_t)p->tgid);
-	put32(ps + 28, (uint32_t)p->ppid);
-	put32(ps + 32, (uint32_t)p->pgid);
-	put32(ps + 36, (uint32_t)p->sid);
-	memcpy(ps + 40, p->comm, 15);
-	for (i = 0; p->saved_cmdline && i < p->saved_cmdline_len && i < 79; i++)
-		ps[56 + i] = p->saved_cmdline[i] ? (uint8_t)p->saved_cmdline[i] : ' ';
-	while (i > 0 && ps[56 + i - 1] == ' ')
-		ps[56 + --i] = 0;
-}
-
-static size_t core_auxv_len(const mm_struct_t *mm)
-{
-	size_t i;
-
-	for (i = 0; i < MM_SAVED_AUXV_PAIRS; i++)
+	/* After pr_flag, a long. */
+	if (compat)
 	{
-		if (mm->saved_auxv[2 * i] == 0)
-			return (i + 1) * 16;
+		put16(ps + 8, (uint16_t)(uid > UINT16_MAX ? OVERFLOW_ID : uid));
+		put16(ps + 10, (uint16_t)(gid > UINT16_MAX ? OVERFLOW_ID : gid));
+		at = ps + 12;
 	}
-	return sizeof(mm->saved_auxv);
+	else
+	{
+		put32(ps + 16, uid);
+		put32(ps + 20, gid);
+		at = ps + 24;
+	}
+	put32(at, (uint32_t)p->tgid);
+	put32(at + 4, (uint32_t)p->ppid);
+	put32(at + 8, (uint32_t)p->pgid);
+	put32(at + 12, (uint32_t)p->sid);
+	at += 16;
+	memcpy(at, p->comm, PRPSINFO_FNAME - 1);
+	at += PRPSINFO_FNAME;
+	for (i = 0; p->saved_cmdline && i < p->saved_cmdline_len &&
+		    i < PRPSINFO_ARGS - 1; i++)
+		at[i] = p->saved_cmdline[i] ? (uint8_t)p->saved_cmdline[i] : ' ';
+	while (i > 0 && at[i - 1] == ' ')
+		at[--i] = 0;
+	return (size_t)(at + PRPSINFO_ARGS - ps);
 }
 
 /* NT_FILE: the file-backed mappings and their paths (Linux fill_files_note()). */
 static size_t core_files(uint8_t *out, size_t cap, const struct core_vma *v,
-			 int nr)
+			 int nr, int compat)
 {
+	const size_t word = compat ? sizeof(uint32_t) : sizeof(uint64_t);
 	uint64_t count = 0;
+	uint8_t *at;
 	size_t off;
 	int i;
 
 	for (i = 0; i < nr; i++)
 		count += v[i].file != NULL;
-	if (16 + count * 24 > cap)
+	off = (2 + count * 3) * word;
+	if (off > cap)
 		return 0;
-	put64(out, count);
-	put64(out + 8, CORE_PAGE);
-	off = 16;
+	at = put_long(out, count, compat);
+	at = put_long(at, CORE_PAGE, compat);
 	for (i = 0; i < nr; i++)
 	{
 		if (!v[i].file)
 			continue;
-		put64(out + off, v[i].start);
-		put64(out + off + 8, v[i].end);
-		put64(out + off + 16, v[i].pgoff);
-		off += 24;
+		at = put_long(at, v[i].start, compat);
+		at = put_long(at, v[i].end, compat);
+		at = put_long(at, v[i].pgoff, compat);
 	}
 	for (i = 0; i < nr; i++)
 	{
@@ -428,7 +475,7 @@ static int core_collect(struct core_vma *v, const process_t *p)
 }
 
 static size_t core_build_notes(uint8_t *notes, const process_t *p, int sig,
-			       const struct core_vma *v, int nr)
+			       const struct core_vma *v, int nr, int compat)
 {
 	struct sigcontext *ctx;
 	uint8_t *desc;
@@ -450,53 +497,75 @@ static size_t core_build_notes(uint8_t *notes, const process_t *p, int sig,
 	 */
 	signal_fill_sigcontext_from_syscall_frame(ctx, &p->syscall_frame,
 						  syscall_frame_return(&p->syscall_frame));
-	n = core_prstatus(desc, p, sig, ctx);
+	n = core_prstatus(desc, p, sig, ctx, compat);
 	core_note(notes, &off, NT_PRSTATUS, desc, n);
-	core_prpsinfo(desc, p);
-	core_note(notes, &off, NT_PRPSINFO, desc, PRPSINFO_SIZE);
-	core_note(notes, &off, NT_AUXV, p->mm->saved_auxv,
-		  core_auxv_len(p->mm));
-	n = core_files(desc, CORE_NOTES_MAX / 2, v, nr);
+	n = core_prpsinfo(desc, p, compat);
+	core_note(notes, &off, NT_PRPSINFO, desc, n);
+	n = mm_auxv(p->mm, desc);
+	core_note(notes, &off, NT_AUXV, desc, n);
+	n = core_files(desc, CORE_NOTES_MAX / 2, v, nr, compat);
 	if (n)
 		core_note(notes, &off, NT_FILE, desc, n);
-	n = elf_core_fpregs(ctx, desc);
+	n = compat ? compat_core_fpregs(ctx, desc) : elf_core_fpregs(ctx, desc);
 	core_note(notes, &off, NT_PRFPREG, desc, n);
+	if (compat)
+		core_note_of(notes, &off, "LINUX", NT_PRXFPREG, desc,
+			     elf_core_fpregs(ctx, desc));
 	kfree(ctx);
 	kfree(desc);
 	return off;
 }
 
-static void core_ehdr(uint8_t *eh, uint16_t phnum)
+/* Both headers have the same first 24 bytes. The size of this one. */
+static size_t core_ehdr(uint8_t *eh, uint16_t phnum, int compat)
 {
+	const uint16_t size = compat ? ELF32_EHDR_SIZE : ELF64_EHDR_SIZE;
+	/* e_ehsize, e_phentsize and e_phnum, before three of sections. */
+	uint8_t *at = eh + size - 12;
+
 	memset(eh, 0, ELF64_EHDR_SIZE);
 	eh[0] = 0x7f;
 	eh[1] = 'E';
 	eh[2] = 'L';
 	eh[3] = 'F';
-	eh[4] = 2; /* ELFCLASS64 */
+	eh[4] = compat ? 1 : 2; /* ELFCLASS32, ELFCLASS64 */
 	eh[5] = 1; /* ELFDATA2LSB */
 	eh[6] = ELF_EV_CURRENT;
 	put16(eh + 16, ET_CORE);
-	put16(eh + 18, elf_core_machine());
+	put16(eh + 18, compat ? COMPAT_ELF_MACHINE : elf_core_machine());
 	put32(eh + 20, ELF_EV_CURRENT);
-	put64(eh + 32, ELF64_EHDR_SIZE);
-	put16(eh + 52, ELF64_EHDR_SIZE);
-	put16(eh + 54, ELF64_PHDR_SIZE);
-	put16(eh + 56, phnum);
+	/* e_phoff, after e_entry. */
+	(void)put_long(eh + (compat ? 28 : 32), size, compat);
+	put16(at, size);
+	put16(at + 2, compat ? ELF32_PHDR_SIZE : ELF64_PHDR_SIZE);
+	put16(at + 4, phnum);
+	return size;
 }
 
-static void core_phdr(uint8_t *ph, uint32_t type, uint32_t flags, uint64_t off,
-		      uint64_t vaddr, uint64_t filesz, uint64_t memsz,
-		      uint64_t align)
+static size_t core_phdr(uint8_t *ph, uint32_t type, uint32_t flags,
+			uint64_t off, uint64_t vaddr, uint64_t filesz,
+			uint64_t memsz, uint64_t align, int compat)
 {
+	uint8_t *at = ph + 4;
+
 	memset(ph, 0, ELF64_PHDR_SIZE);
 	put32(ph, type);
-	put32(ph + 4, flags);
-	put64(ph + 8, off);
-	put64(ph + 16, vaddr);
-	put64(ph + 32, filesz);
-	put64(ph + 40, memsz);
-	put64(ph + 48, align);
+	if (!compat)
+	{
+		put32(at, flags);
+		at += 4;
+	}
+	at = put_long(at, off, compat);
+	at = put_long(at, vaddr, compat);
+	at = put_long(at, 0, compat); /* p_paddr */
+	at = put_long(at, filesz, compat);
+	at = put_long(at, memsz, compat);
+	if (compat)
+	{
+		put32(at, flags);
+		at += 4;
+	}
+	return (size_t)(put_long(at, align, compat) - ph);
 }
 
 /*
@@ -523,21 +592,25 @@ static void core_write(struct core_dump *cd, const process_t *p,
 		       const uint8_t *notes, size_t notes_len, uint8_t *page)
 {
 	address_space_root_t root = process_pgd(p);
-	uint64_t phoff = ELF64_EHDR_SIZE;
-	uint64_t note_off = phoff + (uint64_t)(nr + 1) * ELF64_PHDR_SIZE;
+	const int compat = cd->compat;
+	uint64_t note_off = compat ?
+		ELF32_EHDR_SIZE + (uint64_t)(nr + 1) * ELF32_PHDR_SIZE :
+		ELF64_EHDR_SIZE + (uint64_t)(nr + 1) * ELF64_PHDR_SIZE;
 	uint64_t data = (note_off + notes_len + CORE_PAGE - 1) & ~(CORE_PAGE - 1);
 	uint8_t hdr[ELF64_EHDR_SIZE];
+	size_t n;
 	int i;
 
-	core_ehdr(hdr, (uint16_t)(nr + 1));
-	(void)core_emit(cd, hdr, sizeof(hdr));
-	core_phdr(hdr, PT_NOTE, 0, note_off, 0, notes_len, 0, 4);
-	(void)core_emit(cd, hdr, ELF64_PHDR_SIZE);
+	n = core_ehdr(hdr, (uint16_t)(nr + 1), compat);
+	(void)core_emit(cd, hdr, n);
+	n = core_phdr(hdr, PT_NOTE, 0, note_off, 0, notes_len, 0, 4, compat);
+	(void)core_emit(cd, hdr, n);
 	for (i = 0; i < nr; i++)
 	{
-		core_phdr(hdr, PT_LOAD, v[i].flags, data, v[i].start, v[i].dump,
-			  v[i].end - v[i].start, CORE_PAGE);
-		(void)core_emit(cd, hdr, ELF64_PHDR_SIZE);
+		n = core_phdr(hdr, PT_LOAD, v[i].flags, data, v[i].start,
+			      v[i].dump, v[i].end - v[i].start, CORE_PAGE,
+			      compat);
+		(void)core_emit(cd, hdr, n);
 		data += v[i].dump;
 	}
 	(void)core_emit(cd, notes, notes_len);
@@ -601,6 +674,7 @@ int do_coredump(int sig)
 	    !sig_kernel_coredump(sig))
 		return 0;
 	memset(&cd, 0, sizeof(cd));
+	cd.compat = mm_is_compat(p->mm);
 	cd.limit = p->rlimits[IR0_RLIMIT_CORE].rlim_cur;
 	/* Linux elf_format.min_coredump: less than a page dumps nothing. */
 	if (cd.limit < CORE_PAGE)
@@ -613,7 +687,7 @@ int do_coredump(int sig)
 	if (cd.file)
 	{
 		nr = core_collect(v, p);
-		notes_len = core_build_notes(notes, p, sig, v, nr);
+		notes_len = core_build_notes(notes, p, sig, v, nr, cd.compat);
 		core_write(&cd, p, v, nr, notes, notes_len, page);
 		vfs_close(cd.file);
 	}

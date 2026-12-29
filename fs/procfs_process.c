@@ -385,6 +385,9 @@ static const struct proc_pid_entry proc_pid_entries[] = {
 	{ .name = "environ", .kind = "environ", .in = PROC_IN_BOTH,
 	  .type = DT_REG, .mode = 0400,
 	  .ptrace_read = 1, .read = proc_pid_environ_read },
+	{ .name = "auxv", .kind = "auxv", .in = PROC_IN_BOTH,
+	  .type = DT_REG, .mode = 0400,
+	  .ptrace_read = 1, .read = proc_pid_auxv_read },
 	{ .name = "fd", .kind = "fd_dir", .in = PROC_IN_BOTH,
 	  .type = DT_DIR, .mode = 0555,
 	  .ptrace_read = 1 },
@@ -1759,6 +1762,24 @@ int proc_pid_environ_read(char *buf, size_t count, pid_t pid)
 		len = count;
 	memcpy(buf, blob, len);
 	kfree(blob);
+	return (int)len;
+}
+
+/* Linux auxv_read(): in the words of the program, whoever reads. */
+int proc_pid_auxv_read(char *buf, size_t count, pid_t pid)
+{
+	process_t *proc __free(put_task) = proc_get_task(pid);
+	mm_struct_t *mm = proc ? get_task_mm(proc) : NULL;
+	uint64_t image[2 * MM_SAVED_AUXV_PAIRS];
+	size_t len;
+
+	if (!mm)
+		return 0;
+	len = mm_auxv(mm, image);
+	mm_put(mm);
+	if (len > count)
+		len = count;
+	memcpy(buf, image, len);
 	return (int)len;
 }
 
