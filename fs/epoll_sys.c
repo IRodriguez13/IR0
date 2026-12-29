@@ -8,7 +8,7 @@
  *
  * File: epoll_sys.c
  * Description: epoll_create1/ctl/wait with a ready list (Linux
- *              fs/eventpoll.c), and pselect6.
+ *              fs/eventpoll.c).
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -993,87 +993,6 @@ int64_t sys_epoll_pwait(int epfd, struct epoll_event *events, int maxevents,
 	if (rc < 0)
 		return rc;
 	ret = sys_epoll_wait(epfd, events, maxevents, timeout);
-	io_temp_sigmask_end(applied, saved_mask, ret);
-	return ret;
-}
-
-/* The last argument of pselect6(2): a signal mask and its size. */
-struct sigset_argpack
-{
-	const void *ss;
-	size_t ss_len;
-};
-
-static int get_sigset_argpack(struct sigset_argpack *to, const void *from)
-{
-	struct compat_sigset_argpack compat;
-
-	if (!in_compat_syscall())
-		return copy_from_user(to, from, sizeof(*to)) != 0 ? -EFAULT : 0;
-	if (copy_from_user(&compat, from, sizeof(compat)) != 0)
-		return -EFAULT;
-	to->ss = compat_ptr(compat.ss);
-	to->ss_len = compat.ss_len;
-	return 0;
-}
-
-int64_t sys_pselect6(int nfds, fd_set *readfds, fd_set *writefds,
-		     fd_set *exceptfds, const struct timespec *timeout,
-		     const void *sigmask)
-{
-	struct sigset_argpack pack;
-	struct timespec ts;
-	uint64_t saved_mask = 0;
-	int timeout_ms = -1;
-	int has_timeout = 0;
-	int applied = 0;
-	uint64_t start_ms = 0;
-	int64_t ret;
-	int rc;
-
-	if (sigmask)
-	{
-		if (get_sigset_argpack(&pack, sigmask) != 0)
-			return -EFAULT;
-		rc = io_temp_sigmask_begin(pack.ss, pack.ss_len, &applied,
-					   &saved_mask);
-		if (rc < 0)
-			return rc;
-	}
-
-	if (timeout)
-	{
-		if (get_timespec64(&ts, timeout) != 0)
-		{
-			io_temp_sigmask_end(applied, saved_mask, -EFAULT);
-			return -EFAULT;
-		}
-		if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000L)
-		{
-			io_temp_sigmask_end(applied, saved_mask, -EINVAL);
-			return -EINVAL;
-		}
-		timeout_ms = io_timeout_ms(&ts);
-		has_timeout = 1;
-		start_ms = clock_get_uptime_milliseconds();
-	}
-
-	ret = io_select_timeout_ms(nfds, readfds, writefds, exceptfds,
-				   timeout_ms, has_timeout);
-	if (has_timeout && timeout)
-	{
-		uint64_t now = clock_get_uptime_milliseconds();
-		uint64_t elapsed = (now > start_ms) ? now - start_ms : 0;
-		uint64_t remain = 0;
-
-		if (timeout_ms > 0 && elapsed < (uint64_t)timeout_ms)
-			remain = (uint64_t)timeout_ms - elapsed;
-		ts.tv_sec = (time_t)(remain / 1000);
-		ts.tv_nsec = (long)((remain % 1000) * 1000000L);
-		if (put_timespec64(&ts, (void *)timeout) != 0 &&
-		    ret >= 0)
-			ret = -EFAULT;
-	}
 	io_temp_sigmask_end(applied, saved_mask, ret);
 	return ret;
 }

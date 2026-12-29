@@ -16,6 +16,7 @@
 
 #include <stddef.h>
 
+/* Of the type of the C library. A program may give larger sets. */
 #define IR0_FD_SETSIZE 1024
 
 typedef unsigned long ir0_fd_mask;
@@ -26,29 +27,3 @@ typedef struct
 {
 	ir0_fd_mask fds_bits[IR0_FD_SETSIZE / IR0_NFDBITS];
 } fd_set;
-
-#define IR0_FD_ZERO(set) \
-	do { \
-		unsigned int __i; \
-		for (__i = 0; __i < (IR0_FD_SETSIZE / IR0_NFDBITS); __i++) \
-			(set)->fds_bits[__i] = 0; \
-	} while (0)
-
-#define IR0_FD_SET(fd, set) \
-	do { \
-		if ((fd) >= 0 && (fd) < IR0_FD_SETSIZE) \
-			(set)->fds_bits[(fd) / IR0_NFDBITS] |= \
-				(1UL << ((unsigned)(fd) % IR0_NFDBITS)); \
-	} while (0)
-
-#define IR0_FD_CLR(fd, set) \
-	do { \
-		if ((fd) >= 0 && (fd) < IR0_FD_SETSIZE) \
-			(set)->fds_bits[(fd) / IR0_NFDBITS] &= \
-				~(1UL << ((unsigned)(fd) % IR0_NFDBITS)); \
-	} while (0)
-
-#define IR0_FD_ISSET(fd, set) \
-	(((fd) >= 0) && ((fd) < IR0_FD_SETSIZE) && \
-	 (((set)->fds_bits[(fd) / IR0_NFDBITS] & \
-	   (1UL << ((unsigned)(fd) % IR0_NFDBITS))) != 0))

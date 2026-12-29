@@ -14,6 +14,8 @@
 
 #include "io_syscalls.h"
 #include "syscalls_glue.h"
+#include <ir0/bitops.h>
+#include <ir0/compat.h>
 #include <ir0/kmem.h>
 #include <ir0/vmalloc.h>
 #include <ir0/poll.h>
@@ -37,6 +39,7 @@
 #include <ir0/timekeeping.h>
 #include <ir0/time_user.h>
 #include <limits.h>
+#include <linux/personality.h>
 
 /* Linux SEEK_MAX: whence values lseek(2) knows (SEEK_SET .. SEEK_HOLE). */
 #define LSEEK_WHENCE_MAX 4
@@ -48,6 +51,30 @@
 /* Queues a poller sleeps on without allocating, then a page at a time. */
 #define POLL_INLINE_ENTRIES	8
 #define POLL_PAGE_ENTRIES	48
+/* The sets of select(2): to read, to write, exceptional. */
+#define SELECT_SETS		3
+
+/*
+ * What each set waits for and what makes a descriptor ready there (Linux
+ * POLLIN_SET, POLLOUT_SET, POLLEX_SET): a hang-up and an error count, as a
+ * read or a write would return at once.
+ */
+static const struct
+{
+  short wait;
+  short ready;
+} select_events[SELECT_SETS] = {
+  { POLLIN, POLLIN | POLLHUP | POLLERR },
+  { POLLOUT, POLLOUT | POLLERR },
+  { POLLPRI, POLLPRI },
+};
+
+/* The last argument of pselect6(2): a signal mask and its size. */
+struct sigset_argpack
+{
+	const void *ss;
+	size_t ss_len;
+};
 
 
 /* poll(2): wait for events on fds; blocks until one is ready or the timeout. */
@@ -149,32 +176,6 @@ static void poll_freewait(struct poll_wqueues *p)
     p->pages = page->next;
     kfree(page);
   }
-}
-
-/*
- * syscall_sleep_ms_locked - Block the current task for @ms between polls of
- * a blocking syscall's condition. A signal ends the sleep with -ERESTARTSYS
- * (Linux wait_event_interruptible()): the syscall exit restarts the call
- * under SA_RESTART or fails it with EINTR. Callers whose Linux counterpart
- * never restarts (poll, select, epoll_wait) report -EINTR themselves.
- */
-int64_t syscall_sleep_ms_locked(uint64_t ms)
-{
-	uint64_t now;
-	int ret;
-
-	if (!process_get_current())
-		return -ESRCH;
-	if (ms == 0)
-		return 0;
-
-	now = ktime_get_ns();
-	ret = ir0_clock_wait_block_until(now + ms * NSEC_PER_MSEC);
-	if (ret == -EINTR)
-		return -ERESTARTSYS;
-	if (ret < 0)
-		return ret;
-	return 0;
 }
 
 unsigned int fd_poll_mask(int fd, poll_table *pt)
@@ -321,9 +322,21 @@ int64_t file_wait_event(struct file *f, unsigned int events, uint64_t expire)
 }
 
 /*
- * Linux do_sys_poll(): wait until @expire, 0 to only look and UINT64_MAX for
- * ever. -EINTR for a signal.
+ * Until one of @fds is ready or @expire: 0 to only look, UINT64_MAX for ever.
+ * The ready count, or -ERESTARTNOHAND for a signal.
  */
+static int poll_fds_until(struct pollfd *fds, unsigned int nfds, uint64_t expire)
+{
+  int ready = poll_check_ready(fds, nfds, 0, NULL);
+
+  if (ready == 0 && expire != 0)
+    ready = poll_wait_fds(fds, nfds, expire, 0);
+  else if (ready == 0 && signal_pending(process_get_current()))
+    ready = -EINTR;
+  return ready == -EINTR ? -ERESTARTNOHAND : ready;
+}
+
+/* Linux do_sys_poll(): poll_fds_until() on the program's @user_fds. */
 static int64_t do_poll(struct pollfd *user_fds, unsigned int nfds, uint64_t expire)
 {
   const size_t size = (size_t)nfds * sizeof(struct pollfd);
@@ -332,7 +345,7 @@ static int64_t do_poll(struct pollfd *user_fds, unsigned int nfds, uint64_t expi
 
   if (!process_get_current())
     return -ESRCH;
-  /* Linux do_sys_poll(): more entries than RLIMIT_NOFILE is EINVAL. */
+  /* More entries than RLIMIT_NOFILE is EINVAL. */
   if (nfds > (unsigned int)process_nofile_limit(process_get_current()))
     return -EINVAL;
   if (nfds)
@@ -346,21 +359,11 @@ static int64_t do_poll(struct pollfd *user_fds, unsigned int nfds, uint64_t expi
       return -EFAULT;
     }
   }
-  ready = poll_check_ready(kfds, nfds, 0, NULL);
-  if (ready == 0 && expire != 0)
-    ready = poll_wait_fds(kfds, nfds, expire, 0);
+  ready = poll_fds_until(kfds, nfds, expire);
   if (ready >= 0 && nfds && copy_to_user(user_fds, kfds, size) != 0)
     ready = -EFAULT;
   kvfree(kfds);
   return ready;
-}
-
-/* The end of a wait of @timeout_ms that begins now, for do_poll(). */
-static uint64_t poll_expire(int timeout_ms)
-{
-  if (timeout_ms <= 0)
-    return timeout_ms < 0 ? (uint64_t)-1 : 0;
-  return ktime_get_ns() + (uint64_t)timeout_ms * NSEC_PER_MSEC;
 }
 
 /* do_poll() that goes on from here after a signal without a handler. */
@@ -368,14 +371,16 @@ static int64_t poll_until(const struct restart_block *wait)
 {
   int64_t ret = do_poll(wait->poll.fds, wait->poll.nfds, wait->deadline);
 
-  return ret == -EINTR ? set_restart_block(wait) : ret;
+  return ret == -ERESTARTNOHAND ? set_restart_block(wait) : ret;
 }
 
 int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
 {
   const struct restart_block wait = {
       .fn = poll_until,
-      .deadline = poll_expire(timeout_ms),
+      .deadline = timeout_ms < 0 ? (uint64_t)-1 :
+                  timeout_ms > 0 ? ktime_get_ns() +
+                                   (uint64_t)timeout_ms * NSEC_PER_MSEC : 0,
       .poll = { .fds = user_fds, .nfds = nfds },
   };
 
@@ -440,20 +445,56 @@ void io_temp_sigmask_end(int applied, uint64_t saved_mask, int64_t ret)
   set_current_blocked(saved_mask);
 }
 
-int io_timeout_ms(const struct timespec *ts)
+/*
+ * The end of a wait of @ts that begins now, for poll_fds_until(): 0 for one of
+ * no time. -EINVAL for a @ts that is not valid.
+ */
+static int poll_select_set_timeout(const struct timespec *ts, uint64_t *expire)
 {
-  if (ts->tv_sec >= INT_MAX / 1000)
-    return INT_MAX;
-  return (int)(ts->tv_sec * 1000 + (ts->tv_nsec + 999999L) / 1000000L);
+  int ret = ir0_clock_deadline_ns(ts, 0, 0, expire);
+
+  if (ret == 0 && ts->tv_sec == 0 && ts->tv_nsec == 0)
+    *expire = 0;
+  return ret;
+}
+
+/*
+ * The time left until @expire goes to @utime, a struct timeval if @timeval and
+ * else a struct timespec. Without it there the call cannot be made again: the
+ * result @ret is EINTR then. Memory that is only for reading is no error.
+ */
+static int64_t poll_select_finish(void *utime, int timeval, uint64_t expire,
+				  int64_t ret)
+{
+  const process_t *self = process_get_current();
+  uint64_t left;
+  struct timespec ts;
+  struct timeval tv;
+  int err;
+
+  if (!utime)
+    return ret;
+  if (self->personality & STICKY_TIMEOUTS)
+    return ret == -ERESTARTNOHAND ? -EINTR : ret;
+  if (expire == 0)
+    return ret;
+  left = ktime_get_ns();
+  left = expire > left ? expire - left : 0;
+  ts.tv_sec = (time_t)(left / NSEC_PER_SEC);
+  ts.tv_nsec = (long)(left % NSEC_PER_SEC);
+  tv.tv_sec = ts.tv_sec;
+  tv.tv_usec = (suseconds_t)(ts.tv_nsec / 1000);
+  err = timeval ? put_timeval(&tv, utime) : put_timespec64(&ts, utime);
+  return err != 0 && ret == -ERESTARTNOHAND ? -EINTR : ret;
 }
 
 int64_t sys_ppoll(struct pollfd *user_fds, unsigned int nfds,
 		  const struct timespec *timeout, const sigset_t *sigmask,
 		  size_t sigsetsize)
 {
+  uint64_t expire = (uint64_t)-1;
   struct timespec ts;
   uint64_t saved_mask = 0;
-  int timeout_ms = -1;
   int mask_applied = 0;
   int64_t ret;
   int rc;
@@ -464,235 +505,200 @@ int64_t sys_ppoll(struct pollfd *user_fds, unsigned int nfds,
   {
     if (get_timespec64(&ts, timeout) != 0)
       return -EFAULT;
-    if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000L)
+    if (poll_select_set_timeout(&ts, &expire) != 0)
       return -EINVAL;
-    timeout_ms = io_timeout_ms(&ts);
   }
 
   rc = io_temp_sigmask_begin(sigmask, sigsetsize, &mask_applied, &saved_mask);
   if (rc < 0)
     return rc;
 
-  ret = do_poll(user_fds, nfds, poll_expire(timeout_ms));
+  ret = do_poll(user_fds, nfds, expire);
   io_temp_sigmask_end(mask_applied, saved_mask, ret);
-  return ret;
+  return poll_select_finish((void *)timeout, 0, expire, ret);
 }
-
 
 /*
  * The bytes of a set of @nfds descriptors, whole longs (Linux FDS_BYTES()):
  * the program may have no more than that.
  */
-static size_t fd_set_bytes(int nfds)
+static size_t fd_set_bytes(unsigned int nfds)
 {
   size_t size = in_compat_syscall() ? sizeof(int32_t) : sizeof(ir0_fd_mask);
 
   return ((size_t)nfds + size * 8 - 1) / (size * 8) * size;
 }
 
-/**
- * io_select_timeout_ms - select(2) core with kernel timeout_ms.
- * @has_timeout: 0 = infinite wait; 1 = use @timeout_ms (may be 0).
+/*
+ * The descriptors below @nfds in the sets @in, one entry each in @pfds. How
+ * many, or -EBADF when one is closed (Linux max_select_fd()).
  */
-int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
-			     fd_set *user_e, int timeout_ms, int has_timeout)
+static int select_get_fds(ir0_fd_mask *const in[SELECT_SETS], unsigned int nfds,
+                          struct pollfd *pfds)
 {
-  fd_set kr;
-  fd_set kw;
-  fd_set ke;
-  struct pollfd *pfds __free(kfree) = NULL;
-  unsigned int npoll = 0;
-  size_t bytes;
-  uint64_t expire;
-  int ready;
+  int count = 0;
+  unsigned int fd;
   unsigned int i;
-  int fd;
-
-  if (!process_get_current())
-    return -ESRCH;
-  if (signal_pending(process_get_current()))
-    return -EINTR;
-  /*
-   * nfds is max_fd+1 (Linux/X11 often MaxClients=256), not the count of
-   * interesting fds. Cap to IR0_FD_SETSIZE; compact interest into pfds[].
-   */
-  if (nfds < 0 || nfds > IR0_FD_SETSIZE)
-    return -EINVAL;
-  if (!has_timeout)
-    timeout_ms = -1;
-  bytes = fd_set_bytes(nfds);
-
-  IR0_FD_ZERO(&kr);
-  IR0_FD_ZERO(&kw);
-  IR0_FD_ZERO(&ke);
-  if ((user_r && copy_from_user(&kr, user_r, bytes) != 0) ||
-      (user_w && copy_from_user(&kw, user_w, bytes) != 0) ||
-      (user_e && copy_from_user(&ke, user_e, bytes) != 0))
-    return -EFAULT;
 
   for (fd = 0; fd < nfds; fd++)
   {
-    short ev = 0;
+    short events = 0;
 
-    if (user_r && IR0_FD_ISSET(fd, &kr))
-      ev |= POLLIN;
-    if (user_w && IR0_FD_ISSET(fd, &kw))
-      ev |= POLLOUT;
-    if (user_e && IR0_FD_ISSET(fd, &ke))
-      ev |= POLLPRI;
-    if (!ev)
+    for (i = 0; i < SELECT_SETS; i++)
+      if (test_bit(fd, in[i]))
+        events |= select_events[i].wait;
+    if (!events)
       continue;
-    /* Linux max_select_fd(): a closed descriptor in any set is EBADF. */
-    if (fd_poll_mask(fd, NULL) == POLLNVAL)
+    if (fd_poll_mask((int)fd, NULL) == POLLNVAL)
       return -EBADF;
-    if (!pfds)
-    {
-      /* At most one entry per descriptor below nfds. */
-      pfds = kcalloc((size_t)nfds, sizeof(*pfds));
-      if (!pfds)
-        return -ENOMEM;
-    }
-    pfds[npoll].fd = fd;
-    pfds[npoll].events = ev;
-    pfds[npoll].revents = 0;
-    npoll++;
+    pfds[count++] = (struct pollfd){ .fd = (int)fd, .events = events };
   }
-
-  if (npoll == 0)
-  {
-    if (timeout_ms == 0)
-      return 0;
-    if (timeout_ms < 0)
-    {
-      for (;;)
-      {
-        int64_t ret = syscall_sleep_ms_locked(1000);
-
-        if (ret < 0)
-          return ret == -ERESTARTSYS ? -EINTR : ret;
-        if (signal_pending(process_get_current()))
-          return -EINTR;
-      }
-    }
-    {
-      int64_t slept = syscall_sleep_ms_locked((uint64_t)timeout_ms);
-
-      if (slept < 0)
-        return slept == -ERESTARTSYS ? -EINTR : slept;
-      if (signal_pending(process_get_current()))
-        return -EINTR;
-      return 0;
-    }
-  }
-
-  expire = (timeout_ms < 0) ? (uint64_t)-1
-                            : ktime_get_ns() + (uint64_t)timeout_ms * NSEC_PER_MSEC;
-  ready = 0;
-  for (;;)
-  {
-    ready = poll_check_ready(pfds, npoll, 0, NULL);
-    if (ready > 0 || timeout_ms == 0)
-      break;
-    if (timeout_ms >= 0 && expire != (uint64_t)-1 &&
-        ktime_get_ns() >= expire)
-      break;
-    if (signal_pending(process_get_current()))
-      return -EINTR;
-
-	ready = poll_wait_fds(pfds, npoll, expire, 0);
-	if (ready < 0)
-		return ready;
-	if (ready > 0)
-		break;
-  }
-
-  /*
-   * Linux do_select(): readable is POLLIN_SET (hang-up and error count, so
-   * a read returns at once), writable POLLOUT_SET, exceptional POLLEX_SET
-   * (POLLPRI). The result counts set bits, so one fd ready for reading and
-   * writing counts twice.
-   */
-  IR0_FD_ZERO(&kr);
-  IR0_FD_ZERO(&kw);
-  IR0_FD_ZERO(&ke);
-  ready = 0;
-  for (i = 0; i < npoll; i++)
-  {
-    fd = pfds[i].fd;
-    if ((pfds[i].events & POLLIN) &&
-        (pfds[i].revents & (POLLIN | POLLHUP | POLLERR)))
-    {
-      IR0_FD_SET(fd, &kr);
-      ready++;
-    }
-    if ((pfds[i].events & POLLOUT) &&
-        (pfds[i].revents & (POLLOUT | POLLERR)))
-    {
-      IR0_FD_SET(fd, &kw);
-      ready++;
-    }
-    if ((pfds[i].events & POLLPRI) && (pfds[i].revents & POLLPRI))
-    {
-      IR0_FD_SET(fd, &ke);
-      ready++;
-    }
-  }
-
-  if (user_r && copy_to_user(user_r, &kr, bytes) != 0)
-    return -EFAULT;
-  if (user_w && copy_to_user(user_w, &kw, bytes) != 0)
-    return -EFAULT;
-  if (user_e && copy_to_user(user_e, &ke, bytes) != 0)
-    return -EFAULT;
-
-  return (int64_t)ready;
+  return count;
 }
 
-/**
- * sys_select - POSIX select(2) via poll readiness checks (tier-1 / libc compat).
+/*
+ * What is ready of @pfds to the sets @out. How many bits: a descriptor that is
+ * ready to read and to write counts twice (Linux do_select()).
  */
+static int select_put_fds(const struct pollfd *pfds, int count,
+                          ir0_fd_mask *const out[SELECT_SETS])
+{
+  int ready = 0;
+  unsigned int i;
+
+  for (; count > 0; count--, pfds++)
+    for (i = 0; i < SELECT_SETS; i++)
+    {
+      if (!(pfds->events & select_events[i].wait) ||
+          !(pfds->revents & select_events[i].ready))
+        continue;
+      __set_bit((unsigned long)pfds->fd, out[i]);
+      ready++;
+    }
+  return ready;
+}
+
+/*
+ * select(2) until @expire, as poll_fds_until(). Descriptors that the table of
+ * the program has no place for are not looked at (Linux core_sys_select()).
+ */
+static int64_t core_sys_select(int n, fd_set *const user[SELECT_SETS],
+                               uint64_t expire)
+{
+  ir0_fd_mask *sets[SELECT_SETS];
+  ir0_fd_mask *bits;
+  struct pollfd *pfds;
+  unsigned int nfds;
+  unsigned int i;
+  size_t words;
+  size_t bytes;
+  int64_t ret;
+  int count;
+
+  if (!process_get_current())
+    return -ESRCH;
+  if (n < 0)
+    return -EINVAL;
+  nfds = files_max_fds(process_get_current()->files);
+  if ((unsigned int)n < nfds)
+    nfds = (unsigned int)n;
+  bytes = fd_set_bytes(nfds);
+  words = ((size_t)nfds + IR0_NFDBITS - 1) / IR0_NFDBITS;
+  if (nfds == 0)
+    return poll_fds_until(NULL, 0, expire);
+  bits = kvzalloc(SELECT_SETS * words * sizeof(*bits));
+  pfds = kvzalloc((size_t)nfds * sizeof(*pfds));
+  ret = bits && pfds ? 0 : -ENOMEM;
+  for (i = 0; i < SELECT_SETS && ret == 0; i++)
+  {
+    sets[i] = bits + i * words;
+    if (user[i] && copy_from_user(sets[i], user[i], bytes) != 0)
+      ret = -EFAULT;
+  }
+  if (ret == 0)
+    ret = select_get_fds(sets, nfds, pfds);
+  if (ret < 0)
+    goto out;
+  count = (int)ret;
+  ret = poll_fds_until(pfds, (unsigned int)count, expire);
+  if (ret < 0)
+    goto out;
+  memset(bits, 0, SELECT_SETS * words * sizeof(*bits));
+  ret = select_put_fds(pfds, count, sets);
+  for (i = 0; i < SELECT_SETS; i++)
+    if (user[i] && copy_to_user(user[i], sets[i], bytes) != 0)
+      ret = -EFAULT;
+out:
+  kvfree(pfds);
+  kvfree(bits);
+  return ret;
+}
+
 int64_t sys_select(int nfds, fd_set *user_r, fd_set *user_w, fd_set *user_e,
                    struct timeval *user_tv)
 {
+  fd_set *const user[SELECT_SETS] = { user_r, user_w, user_e };
+  uint64_t expire = (uint64_t)-1;
   struct timeval tv;
   struct timespec ts;
-  int timeout_ms = -1;
-  int has_timeout = 0;
-  uint64_t start_ms = 0;
-  int64_t ret;
 
   if (user_tv)
   {
     if (get_timeval(&tv, user_tv) != 0)
       return -EFAULT;
     /* Linux kern_select(): the microseconds may be more than a second. */
-    if (tv.tv_sec < 0 || tv.tv_usec < 0)
+    if (tv.tv_sec < 0 || tv.tv_usec < 0 ||
+        __builtin_add_overflow(tv.tv_sec, tv.tv_usec / 1000000, &ts.tv_sec))
       return -EINVAL;
-    ts.tv_sec = tv.tv_sec + tv.tv_usec / 1000000;
     ts.tv_nsec = tv.tv_usec % 1000000 * 1000;
-    if (ts.tv_sec < 0)
+    if (poll_select_set_timeout(&ts, &expire) != 0)
       return -EINVAL;
-    timeout_ms = io_timeout_ms(&ts);
-    has_timeout = 1;
-    start_ms = clock_get_uptime_milliseconds();
   }
+  return poll_select_finish(user_tv, 1, expire,
+                            core_sys_select(nfds, user, expire));
+}
 
-  ret = io_select_timeout_ms(nfds, user_r, user_w, user_e, timeout_ms,
-			     has_timeout);
-  if (has_timeout && user_tv)
-  {
-    uint64_t now = clock_get_uptime_milliseconds();
-    uint64_t elapsed = (now > start_ms) ? now - start_ms : 0;
-    uint64_t remain = 0;
+static int get_sigset_argpack(struct sigset_argpack *to, const void *from)
+{
+	struct compat_sigset_argpack compat;
 
-    if (timeout_ms > 0 && elapsed < (uint64_t)timeout_ms)
-      remain = (uint64_t)timeout_ms - elapsed;
-    tv.tv_sec = (time_t)(remain / 1000);
-    tv.tv_usec = (suseconds_t)((remain % 1000) * 1000);
-    if (put_timeval(&tv, user_tv) != 0 && ret >= 0)
-      return -EFAULT;
-  }
-  return ret;
+	if (!in_compat_syscall())
+		return copy_from_user(to, from, sizeof(*to)) != 0 ? -EFAULT : 0;
+	if (copy_from_user(&compat, from, sizeof(compat)) != 0)
+		return -EFAULT;
+	to->ss = compat_ptr(compat.ss);
+	to->ss_len = compat.ss_len;
+	return 0;
+}
+
+int64_t sys_pselect6(int nfds, fd_set *readfds, fd_set *writefds,
+		     fd_set *exceptfds, const struct timespec *timeout,
+		     const void *sigmask)
+{
+	fd_set *const user[SELECT_SETS] = { readfds, writefds, exceptfds };
+	struct sigset_argpack pack = { NULL, 0 };
+	uint64_t expire = (uint64_t)-1;
+	uint64_t saved_mask = 0;
+	struct timespec ts;
+	int applied = 0;
+	int64_t ret;
+	int rc;
+
+	if (sigmask && get_sigset_argpack(&pack, sigmask) != 0)
+		return -EFAULT;
+	if (timeout)
+	{
+		if (get_timespec64(&ts, timeout) != 0)
+			return -EFAULT;
+		if (poll_select_set_timeout(&ts, &expire) != 0)
+			return -EINVAL;
+	}
+	rc = io_temp_sigmask_begin(pack.ss, pack.ss_len, &applied, &saved_mask);
+	if (rc < 0)
+		return rc;
+	ret = core_sys_select(nfds, user, expire);
+	io_temp_sigmask_end(applied, saved_mask, ret);
+	return poll_select_finish((void *)timeout, 0, expire, ret);
 }
 
 void poll_wake_check(void)

@@ -97,9 +97,10 @@ it sets `PROCESS_BLOCKED`, re-tests its condition and `signal_pending()`,
 and calls `schedule()`. A wake source sets `PROCESS_READY`; so does
 `send_signal()` for a blocked target. A sleep ended by a signal returns
 `-ERESTARTSYS` (read/write on pipes and ttys, wait4, futex),
-`-ERESTARTNOHAND` (pause, rt_sigsuspend), `-ERESTART_RESTARTBLOCK` (nanosleep,
+`-ERESTARTNOHAND` (pause, rt_sigsuspend, and select, pselect6 and ppoll, which
+write back the time that is left), `-ERESTART_RESTARTBLOCK` (nanosleep,
 poll and futex with a timeout: without a handler `restart_syscall(2)` waits on
-until the same deadline) or `-EINTR` (select, epoll_wait).
+until the same deadline) or `-EINTR` (epoll_wait).
 
 An interrupt that came from userspace runs the same exit work
 (`irqentry_exit_to_user_mode()` in [`kernel/irq/entry.c`](../kernel/irq/entry.c),

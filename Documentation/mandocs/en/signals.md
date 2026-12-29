@@ -120,8 +120,9 @@ ASCII:
    `pause` / `rt_sigsuspend` return `-ERESTARTNOHAND` (EINTR when a handler
    runs); so do `nanosleep`, `poll` and a timed futex wait, whose
    `-ERESTART_RESTARTBLOCK` makes the program call `restart_syscall(2)`: it
-   waits on until the same deadline (`task->restart_block`). `select` and
-   `epoll_wait` return `EINTR`.
+   waits on until the same deadline (`task->restart_block`). `select`,
+   `pselect6` and `ppoll` are `-ERESTARTNOHAND`, and go on with the time left
+   that they wrote back; `epoll_wait` returns `EINTR`.
 5. `act->sa_mask` overwrites entire process mask on sigaction.
 6. Linux/musl `sigset_t` places signal N in bit (N-1). The syscall ABI
    converts with `linux_sigword_to_ir0` / `ir0_sigword_to_linux` so

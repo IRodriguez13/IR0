@@ -280,6 +280,49 @@ int select_set_bytes(void)
 	return CONF_PASS;
 }
 
+/*
+ * Sets are as large as the program says, not as FD_SETSIZE; bits past the
+ * descriptors that the program has place for are not looked at.
+ */
+int select_high_fds(void)
+{
+	static unsigned long rd[8192 / 64], wr[8192 / 64];
+	struct timespec ts = { 0, 0 };
+	struct rlimit lim;
+	int fd[2];
+
+	EXPECT(S2(SYS_getrlimit, RLIMIT_NOFILE, &lim), 0);
+	if (lim.rlim_cur < 4096)
+	{
+		lim.rlim_cur = 4096;
+		if (lim.rlim_max < 4096 ||
+		    S2(SYS_setrlimit, RLIMIT_NOFILE, &lim) != 0)
+			return CONF_TCONF;
+	}
+	EXPECT(S2(SYS_pipe2, fd, 0), 0);
+	EXPECT(S3(SYS_dup3, fd[0], 3000, 0), 3000);
+	EXPECT(S3(SYS_dup3, fd[1], 3001, 0), 3001);
+	rd[3000 / 64] = 1UL << 3000 % 64;
+	wr[3001 / 64] = 1UL << 3001 % 64;
+	EXPECT(S6(SYS_pselect6, 3002, rd, wr, 0, &ts, 0), 1);
+	EXPECT(rd[3000 / 64], 0);
+	EXPECT(wr[3001 / 64], 1UL << 3001 % 64);
+	EXPECT(S3(SYS_write, 3001, "x", 1), 1);
+	rd[3000 / 64] = 1UL << 3000 % 64;
+	EXPECT(S6(SYS_pselect6, 3002, rd, wr, 0, &ts, 0), 2);
+	EXPECT(rd[3000 / 64], 1UL << 3000 % 64);
+	/* One below the end that is closed, and none at all. */
+	rd[2000 / 64] = 1UL << 2000 % 64;
+	EXPECT_ERR(S6(SYS_pselect6, 3002, rd, 0, 0, &ts, 0), EBADF);
+	EXPECT(S6(SYS_pselect6, 0x7fffffff, 0, 0, 0, &ts, 0), 0);
+	EXPECT_ERR(S6(SYS_pselect6, -1, 0, 0, 0, &ts, 0), EINVAL);
+	S1(SYS_close, 3000);
+	S1(SYS_close, 3001);
+	S1(SYS_close, fd[0]);
+	S1(SYS_close, fd[1]);
+	return CONF_PASS;
+}
+
 /* The size of epoll_create(2) is no flags; only some ISAs have the call. */
 int epoll_create_size(void)
 {

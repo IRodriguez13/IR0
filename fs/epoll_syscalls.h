@@ -7,7 +7,7 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: epoll_syscalls.h
- * Description: Minimal epoll + pselect6 declarations.
+ * Description: Minimal epoll declarations.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -15,8 +15,7 @@
 #pragma once
 
 #include <ir0/types.h>
-#include <ir0/select.h>
-#include <ir0/time.h>
+#include <stddef.h>
 #include <stdint.h>
 
 struct epoll_event;
@@ -28,6 +27,3 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 		       int timeout);
 int64_t sys_epoll_pwait(int epfd, struct epoll_event *events, int maxevents,
 			int timeout, const void *sigmask, size_t sigsetsize);
-int64_t sys_pselect6(int nfds, fd_set *readfds, fd_set *writefds,
-		     fd_set *exceptfds, const struct timespec *timeout,
-		     const void *sigmask);

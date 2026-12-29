@@ -999,3 +999,5 @@ restart_syscall_by_hand 218
 seccomp_get_filter 36
 seccomp_suspend 38
 seccomp_suspend_refused 25
+restart_select_after_stop 1839
+select_high_fds 10

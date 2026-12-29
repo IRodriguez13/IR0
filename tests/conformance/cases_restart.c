@@ -142,6 +142,52 @@ static void write_pipe(void)
 }
 #endif
 
+/* These have the time left written over the one they were given. */
+static int wait_ppoll(void)
+{
+	struct pollfd pfd = { .fd = g_shared->pipe[0], .events = POLLIN };
+	struct timespec ts = { 0, SLEEP_MS * NS_MS };
+	const long start = rt_now_ms();
+	const long r = S5(SYS_ppoll, &pfd, 1, &ts, 0, 8);
+
+	return ts.tv_sec != 0 || ts.tv_nsec != 0 ? 2 :
+						   ends_in_time(r, 0, start);
+}
+
+static int wait_pselect(void)
+{
+	struct timespec ts = { 0, SLEEP_MS * NS_MS };
+	const long start = rt_now_ms();
+	const long r = S6(SYS_pselect6, 0, 0, 0, 0, &ts, 0);
+
+	return ts.tv_sec != 0 || ts.tv_nsec != 0 ? 2 :
+						   ends_in_time(r, 0, start);
+}
+
+/* Where the time left cannot be written the call cannot be made again. */
+static int wait_pselect_read_only(void)
+{
+	struct timespec *ts = (struct timespec *)g_shared;
+
+	ts->tv_sec = 5;
+	ts->tv_nsec = 0;
+	if (S3(SYS_mprotect, g_shared, PG, PROT_READ) != 0)
+		return 1;
+	return S6(SYS_pselect6, 0, 0, 0, 0, ts, 0) == -EINTR ? 0 : 2;
+}
+
+#ifdef SYS_select
+static int wait_select(void)
+{
+	struct timeval tv = { 0, SLEEP_MS * 1000 };
+	const long start = rt_now_ms();
+	const long r = S5(SYS_select, 0, 0, 0, 0, &tv);
+
+	return tv.tv_sec != 0 || tv.tv_usec != 0 ? 2 :
+						   ends_in_time(r, 0, start);
+}
+#endif
+
 static int make_shared(void)
 {
 	long page;
@@ -178,6 +224,17 @@ int restart_poll_after_stop(void)
 #else
 	return CONF_TCONF;
 #endif
+}
+
+int restart_select_after_stop(void)
+{
+	EXPECT(make_shared(), CONF_PASS);
+	EXPECT(run_stopped(wait_ppoll, 0), CONF_PASS);
+	EXPECT(run_stopped(wait_pselect, 0), CONF_PASS);
+#ifdef SYS_select
+	EXPECT(run_stopped(wait_select, 0), CONF_PASS);
+#endif
+	return CONF_PASS;
 }
 
 /* A signal for @parent in 100 ms, from a child. */
@@ -224,6 +281,15 @@ int restart_syscall_by_hand(void)
 	EXPECT_ERR(S0(SYS_restart_syscall), EINTR);
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 #endif
+	/* With what was left of the 5 s; and not at all without a place. */
+	OK(pid, signal_soon(self));
+	EXPECT_ERR(S5(SYS_ppoll, 0, 0, &req, 0, 8), EINTR);
+	CHECK(req.tv_sec == 4 && req.tv_nsec > 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(make_shared(), CONF_PASS);
+	OK(pid, signal_soon(self));
+	EXPECT(wait_pselect_read_only(), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	OK(pid, rt_fork());
 	if (pid == 0)
 		rt_exit(S0(SYS_restart_syscall) == -EINTR ? 0 : 1);

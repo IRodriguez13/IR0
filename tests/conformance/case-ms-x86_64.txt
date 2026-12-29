@@ -1000,3 +1000,5 @@ openat2_in_root_rename_race 1510
 seccomp_get_filter 23
 seccomp_suspend 30
 seccomp_suspend_refused 16
+restart_select_after_stop 2712
+select_high_fds 3
