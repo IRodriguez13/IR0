@@ -905,9 +905,9 @@ DISK_OBJS = \
 
 # The bindings hold the layout of C types: a header that changes rebuilds them.
 # Every C header bindgen may read, at any depth: a struct that grows in
-# includes/ir0/drm/ changes the layout Rust allocates (stale bindings
+# includes/ir0/drm/ or net/ changes the layout Rust allocates (stale bindings
 # corrupt memory silently).
-RUST_C_HEADERS = $(shell find includes arch/$(ARCH)/include arch/$(RUST_ARCH)/include -name '*.h' 2>/dev/null)
+RUST_C_HEADERS = $(shell find includes net drivers arch/$(ARCH)/include arch/$(RUST_ARCH)/include -name '*.h' 2>/dev/null)
 # Every Rust source of the tree, wherever a subsystem keeps it (the crate
 # pulls them in with #[path]): a hand list missed net/rtnetlink.rs.
 RUST_TREE_SRC = $(shell find . -path ./build -prune -o -path ./target -prune -o \

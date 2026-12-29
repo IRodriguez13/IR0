@@ -17,6 +17,7 @@ fn main() {
     let root = PathBuf::from(env::var("IR0_ROOT").expect("IR0_ROOT"));
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("bindings.rs");
     let helper = root.join("rust/bindings/bindings_helper.h");
+    let deps = out.with_extension("d");
 
     let arch = env::var("ARCH").expect("ARCH");
     // The second: whose headers complete the port's own.
@@ -43,6 +44,8 @@ fn main() {
         .arg("dev_t|pid_t|uid_t|device|rtnl_link_info|ir0_driver_.*|mutex|partition_info_t|completion|ir0_spinlock|ir0_block_.*|drm_device|drm_driver|drm_output|drm_framebuffer|drm_kms_funcs|drm_plane|drm_gem_object|net_device|net_driver|inet_ifa_conf|ip_route_info|socket|proto_ops|sock_msg|sock_kaddr|sockaddr_in|sock_inet_snap|net_proto_family|input_dev|inet6_ifaddr_info|ip6_route_info|ir0_task_cred|class|file|file_operations|devfs_node_t|wait_queue_head_t|poll_table|iov_iter|attribute|attribute_group|bin_attribute|bus_type|kobject_action|net|mmap_region|vm_operations|timer_list|pseudo_fs_ops_t|snd_pcm_(info|sw_params|status|channel_info)|snd_xferi|snd_ctl_(card_info|elem_id|elem_list)|snd_timer_(id|ginfo|gparams|gstatus|select|info|params|status|read|tread)")
         .arg("--allowlist-var")
         .arg("E[A-Z0-9]+|IR0_BLOCK_FLAG_.*|DRIVER_[A-Z_]+|AF_INET6?|AF_UNSPEC|SOCK_(STREAM|DGRAM|RAW|OPTVAL_MAX)|IPPROTO_(IP|IPV6|ICMP|TCP|UDP|RAW)|IPV6_(MULTICAST_(IF|HOPS|LOOP|ALL)|(JOIN|LEAVE)_GROUP|UNICAST_HOPS|MTU_DISCOVER|RECVERR|V6ONLY|TCLASS|RECVPKTINFO|PKTINFO|MTU|DONTFRAG|RECVHOPLIMIT|HOPLIMIT|RECVTCLASS)|IP_(TOS|TTL|HDRINCL|PKTINFO|MTU_DISCOVER|RECVERR|RECVTOS|RECVTTL|MULTICAST_(IF|TTL|LOOP|ALL)|(ADD|DROP)_MEMBERSHIP)|IP_PMTUDISC_[A-Z]+|SOL_SOCKET|SO_BINDTODEVICE|SO_(ATTACH|DETACH|LOCK)_FILTER|MSG_(PEEK|TRUNC|DONTWAIT)|POLL(ERR|HUP|RDHUP|_READABLE|_WRITABLE|_BUSY_LOOP)|CAP_NET_(RAW|BIND_SERVICE|ADMIN)|CAP_SYS_TIME|RTC_DEV_MAJOR|O_NONBLOCK|POLL(IN|OUT|RDNORM|WRNORM)|VIRTIO_PORTS_MAJOR|SYSFS_ATTR_SIZE|init_net|NR_CPUS|RTM_NEWLINK|VMA_NOMAYWRITE|PROT_(READ|WRITE)|MAP_SHARED|O_APPEND|IR0_UTS_RELEASE")
+        .arg("--depfile")
+        .arg(&deps)
         .arg("-o")
         .arg(&out)
         .arg("--")
@@ -62,8 +65,12 @@ fn main() {
     if !status.success() {
         panic!("bindgen failed");
     }
-    // The headers that the helper includes change the bindings too.
-    println!("cargo:rerun-if-changed={}", helper.display());
+    // Every header that the helper reads changes the bindings too, those of
+    // net/, drivers/ and arch/ as well: "bindings.rs: helper.h header.h ...".
+    let deps = std::fs::read_to_string(&deps).expect("read the depfile of bindgen");
+    for header in deps.split_whitespace().skip(1) {
+        println!("cargo:rerun-if-changed={header}");
+    }
     println!("cargo:rerun-if-changed={}", root.join("includes").display());
     write_errno_names(&root, &PathBuf::from(env::var("OUT_DIR").unwrap()));
 }
