@@ -95,6 +95,10 @@ void net_stack_poll(void);
  * every tick (POLL_BUSY_LOOP) instead of sleeping until a wake.
  */
 bool net_stack_needs_poll(void);
+
+/* Poll the devices that netif_poll() left before they were quiet: the net_rx
+ * thread, in each round. */
+void net_poll_owed(void);
 /*
  * The inet stack is Rust (net/core.rs and the protocols beside it).
  * net_rx_drain() processes the frames drivers queued and the due timers,

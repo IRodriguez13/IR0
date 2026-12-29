@@ -812,6 +812,13 @@ pub fn poll_devices() -> bool {
     polled
 }
 
+/// Poll the devices that asked for it again and again (net_poll_owed()): the
+/// receive thread, with no lock held.
+pub fn poll_owed() {
+    // SAFETY: as the caller says.
+    unsafe { bindings::net_poll_owed() }
+}
+
 /// rtnl_lock() held: the interface configuration changes as a whole.
 pub struct Rtnl(());
 

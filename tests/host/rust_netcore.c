@@ -300,6 +300,10 @@ bool net_stack_needs_poll(void)
 	return true;
 }
 
+void net_poll_owed(void)
+{
+}
+
 static int rtnl_held;
 
 void rtnl_lock(void)

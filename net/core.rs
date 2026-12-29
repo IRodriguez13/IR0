@@ -199,6 +199,7 @@ pub fn thread() -> ! {
     let mut next_ms = RX_THREAD_PERIOD_MS;
     loop {
         let _ = RX_WAKE.wait_timeout(next_ms * 1_000_000);
+        crate::net::poll_owed();
         next_ms = run();
         crate::net::cleanup_namespaces();
     }

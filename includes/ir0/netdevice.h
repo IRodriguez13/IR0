@@ -120,6 +120,7 @@ struct net_device
 	const struct net_device_ops *netdev_ops;
 	const struct rtnl_link_ops *rtnl_link_ops;	/* NULL: hardware or lo */
 	atomic_t polls;			/* netif_poll() calls not answered yet */
+	atomic_t poll_owed;		/* the net_rx thread has to poll it */
 	ir0_spinlock_t tx_lock;		/* Linux _xmit_lock: the transmit ring */
 	int ifindex;			/* set by register_netdev(), of its namespace */
 	struct net *net;		/* NULL: not registered; not a reference */
@@ -151,7 +152,8 @@ void netif_rx(struct net_device *dev, const void *frame, size_t len);
  * loop and system calls that wait for a frame. One CPU polls a device at a
  * time, with IRQs masked; a call that comes meanwhile, from another CPU or
  * from the receive path itself, makes it poll once more (Linux
- * NAPI_STATE_SCHED and NAPI_STATE_MISSED).
+ * NAPI_STATE_SCHED and NAPI_STATE_MISSED); after a few times it is the
+ * net_rx thread that does.
  */
 void netif_poll(struct net_device *dev);
 

@@ -23,6 +23,9 @@ static int g_irq_calls;
 static int g_open_rc;
 static int g_stop_calls;
 static int g_drain_calls;
+static int g_kicks;
+/* Requests that come during the passes still to be made. */
+static int g_requests;
 
 /* The Rust core (net/core.rs) is not part of this test: count its calls. */
 void net_rx_drain(void)
@@ -47,10 +50,26 @@ static int fake_xmit(struct net_device *dev, const void *frame, size_t len)
 	return 0;
 }
 
+/* As its waker: the net_rx thread will look. */
+void net_rx_kick(void)
+{
+	g_kicks++;
+}
+
+int cond_resched(void)
+{
+	return 0;
+}
+
 static void fake_poll(struct net_device *dev)
 {
-	(void)dev;
 	g_poll_calls++;
+	/* As an interrupt or another CPU while this one polls. */
+	if (g_requests != 0)
+	{
+		g_requests--;
+		netif_poll(dev);
+	}
 }
 
 static void fake_irq(uint32_t irq, void *data)
@@ -163,6 +182,33 @@ void test_netdev_contract(void)
 	ASSERT_EQ(g_poll_calls, 1);
 	/* Then what the cards queued is processed, once. */
 	ASSERT_EQ(g_drain_calls, 1);
+	TEST_END();
+
+	TEST_BEGIN("netdev_poll_is_bounded");
+	/* A few requests during a pass: a pass for each, here. */
+	g_poll_calls = 0;
+	g_kicks = 0;
+	g_requests = 2;
+	netif_poll(b);
+	ASSERT_EQ(g_poll_calls, 3);
+	ASSERT_EQ(g_kicks, 0);
+	net_poll_owed();
+	ASSERT_EQ(g_poll_calls, 3);
+	/* One in every pass: it stops, and the thread is woken for the last. */
+	g_poll_calls = 0;
+	g_requests = 1000;
+	netif_poll(b);
+	ASSERT(g_poll_calls < 100);
+	ASSERT_EQ(g_kicks, 1);
+	g_requests = 0;
+	g_poll_calls = 0;
+	net_poll_owed();
+	ASSERT_EQ(g_poll_calls, 1);
+	net_poll_owed();
+	ASSERT_EQ(g_poll_calls, 1);
+	/* Nobody was left as its owner: it can be polled again. */
+	netif_poll(b);
+	ASSERT_EQ(g_poll_calls, 2);
 	TEST_END();
 
 	TEST_BEGIN("netdev_irq_line_skips_poll_fallback");

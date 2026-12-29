@@ -23,12 +23,16 @@
 #include <ir0/netdevice.h>
 #include <ir0/random.h>
 #include <ir0/rtnetlink.h>
+#include <ir0/sched.h>
 #include "net_internal.h"
 #include <string.h>
 
 /* dev->state bits (Linux enum netdev_state_t). */
 #define LINK_STATE_START	(1UL << 0)	/* dev_open() done */
 #define LINK_STATE_NOCARRIER	(1UL << 1)	/* driver: no link */
+
+/* Passes of netif_poll() over a device at a time, with interrupts off. */
+#define POLL_PASSES	8
 
 /* Private area alignment after struct net_device (Linux NETDEV_ALIGN). */
 #define NETDEV_ALIGN	32U
@@ -611,9 +615,15 @@ int eth_mac_addr(struct net_device *dev, const uint8_t *addr)
 	return 0;
 }
 
+/*
+ * The passes stop, whoever goes on asking: interrupts are off. What the last
+ * one may have missed is left to the net_rx thread (Linux napi_schedule() on
+ * NAPI_STATE_MISSED, and ksoftirqd).
+ */
 void netif_poll(struct net_device *dev)
 {
 	unsigned long flags;
+	int passes = 0;
 	int seen = 1;
 	int now;
 
@@ -624,14 +634,37 @@ void netif_poll(struct net_device *dev)
 	{
 		for (;;)
 		{
-			dev->netdev_ops->ndo_poll_controller(dev);
+			if (passes++ < POLL_PASSES)
+				dev->netdev_ops->ndo_poll_controller(dev);
+			else
+				/* Before the release: no request is between them. */
+				atomic_set(&dev->poll_owed, 1);
 			now = atomic_cmpxchg(&dev->polls, seen, 0);
 			if (now == seen)
 				break;
 			seen = now;
 		}
+		if (passes > POLL_PASSES)
+			net_rx_kick();
 	}
 	irq_restore(flags);
+}
+
+void net_poll_owed(void)
+{
+	struct net_device *dev;
+	bool polled = false;
+
+	for (dev = polled_devices; dev; dev = dev->next_polled)
+	{
+		if (atomic_cmpxchg(&dev->poll_owed, 1, 0) != 1)
+			continue;
+		netif_poll(dev);
+		polled = true;
+	}
+	/* It can be owed again at once, and the thread would not sleep. */
+	if (polled)
+		(void)cond_resched();
 }
 
 int netif_start_xmit(struct net_device *dev, const void *frame, size_t len)
