@@ -199,6 +199,16 @@ impl Link {
     }
 }
 
+/// The controller writes to the rings until it is told to stop.
+impl Drop for Link {
+    fn drop(&mut self) {
+        for ring in [CORB, RIRB] {
+            self.regs.write8(ring + RING_CTL, 0);
+            let _ = wait_until(RESET_MS, || self.regs.read8(ring + RING_CTL) & RING_RUN == 0);
+        }
+    }
+}
+
 /// What the parts of a card share.
 struct Bus {
     codec: Codec,
