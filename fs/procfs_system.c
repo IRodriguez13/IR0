@@ -21,7 +21,10 @@
 #include <ir0/sysfs.h>
 #include <ir0/user_namespace.h>
 #include <ir0/utsname.h>
+#include <ir0/dcache.h>
 #include <ir0/mnt_namespace.h>
+#include <ir0/nsproxy.h>
+#include <ir0/path_user.h>
 #include <ir0/mqueue.h>
 #include <ir0/pipe.h>
 #include <ir0/cpu_info.h>
@@ -684,16 +687,43 @@ static const struct vfs_mount **proc_mounts_ordered(const struct vfs_mount *moun
 	return list;
 }
 
+/* Where @m is, into @buf of VFS_PATH_MAX bytes: the name, inside @buf. */
+static const char *proc_mount_point(const struct vfs_mount *m, char *buf)
+{
+	int pos = VFS_PATH_MAX - 1;
+
+	buf[pos] = '\0';
+	pos = mnt_path_prepend(m, buf, (size_t)pos);
+	return pos >= 0 && buf[pos] ? buf + pos : "/";
+}
+
+/* The same for what @m shows of its filesystem (Linux s_op->show_path()). */
+static const char *proc_mount_root(const struct vfs_mount *m, char *buf)
+{
+	const struct ns_common *ns = ns_of_inode(m->mnt_root->d_inode);
+	int pos = VFS_PATH_MAX - 1;
+
+	if (ns)
+	{
+		(void)ns_name(buf, VFS_PATH_MAX, ns);
+		return buf;
+	}
+	buf[pos] = '\0';
+	pos = dentry_path(m->mnt_root, NULL, buf, (size_t)pos);
+	return pos >= 0 && buf[pos] ? buf + pos : "/";
+}
+
 /* "SOURCE POINT TYPE OPTIONS 0 0" for each mount of @mounts. */
 static int proc_mounts_show(const struct vfs_mount *mounts, char *buf,
 			    size_t count)
 {
 	size_t n;
 	const struct vfs_mount **list __free(kfree) = proc_mounts_ordered(mounts, &n);
+	char *name __free(putname) = __getname();
 	size_t off = 0;
 	size_t i;
 
-	if (!list)
+	if (!list || !name)
 		return mounts ? -ENOMEM : 0;
 	for (i = 0; i < n; i++)
 	{
@@ -701,7 +731,7 @@ static int proc_mounts_show(const struct vfs_mount *mounts, char *buf,
 
 		proc_append_name(buf, count, &off, m->dev[0] ? m->dev : "none");
 		(void)proc_append(buf, count, &off, " ");
-		proc_append_name(buf, count, &off, m->path);
+		proc_append_name(buf, count, &off, proc_mount_point(m, name));
 		(void)proc_append(buf, count, &off, " %s %s 0 0\n",
 				  proc_mount_type(m), proc_mount_options(m));
 	}
@@ -714,27 +744,6 @@ int proc_mounts_read(char *buf, size_t count)
 	namespace_t ns_held __free(namespace) = namespace_begin();
 
 	return proc_mounts_show(vfs_get_mounts(), buf, count);
-}
-
-/* The mount @m of @mounts is on: the deepest one above its mount point. */
-static int proc_mount_parent(const struct vfs_mount *mounts,
-			     const struct vfs_mount *m)
-{
-	const struct vfs_mount *p;
-	size_t best = 0;
-	int id = 1;
-
-	for (p = mounts; p; p = p->next)
-	{
-		size_t len = strlen(p->path);
-
-		if (p == m || len < best || strncmp(p->path, m->path, len) != 0 ||
-		    (len > 1 && m->path[len] != '/'))
-			continue;
-		best = len;
-		id = p->mnt_id;
-	}
-	return id;
 }
 
 /* Linux show_mountinfo(): the optional fields of @m's propagation. */
@@ -775,9 +784,13 @@ int proc_pid_mountinfo_read(char *buf, size_t count, pid_t pid)
 		size_t i;
 		const struct vfs_mount **list __free(kfree) =
 			proc_mounts_ordered(ns->mounts, &n);
+		char *name __free(putname) = __getname();
 
-		if (!list && ns->mounts)
+		if ((!list && ns->mounts) || !name)
+		{
 			ret = -ENOMEM;
+			n = 0;
+		}
 		for (i = 0; i < n; i++)
 		{
 			const struct vfs_mount *m = list[i];
@@ -785,11 +798,14 @@ int proc_pid_mountinfo_read(char *buf, size_t count, pid_t pid)
 
 			(void)proc_append(buf, count, &off, "%d %d %u:%u ",
 					  m->mnt_id,
-					  proc_mount_parent(ns->mounts, m),
+					  /* 1 is above the root, and nobody's. */
+					  m->mnt_parent ? m->mnt_parent->mnt_id : 1,
 					  IR0_MAJOR(dev), IR0_MINOR(dev));
-			proc_append_name(buf, count, &off, m->root_path);
+			proc_append_name(buf, count, &off,
+					 proc_mount_root(m, name));
 			(void)proc_append(buf, count, &off, " ");
-			proc_append_name(buf, count, &off, m->path);
+			proc_append_name(buf, count, &off,
+					 proc_mount_point(m, name));
 			(void)proc_append(buf, count, &off, " %s",
 					  proc_mount_options(m));
 			proc_mount_propagation(m, buf, count, &off);

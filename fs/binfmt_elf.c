@@ -995,7 +995,7 @@ static void exec_setid_collect(struct vfs_file *f, struct exec_setid *out)
 	if (from_kuid(proc->user_ns, st.st_uid) == UINT32_MAX ||
 	    from_kgid(proc->user_ns, st.st_gid) == UINT32_MAX)
 		return;
-	if (proc->no_new_privs || !vfs_path_allows_setid(f->path))
+	if (proc->no_new_privs || !mnt_may_suid(f->f_mnt))
 	{
 		klog_notice_fmt("EXEC", "%s: ignoring set-id bits on %s",
 				proc->no_new_privs ? "no_new_privs"

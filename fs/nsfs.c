@@ -38,7 +38,7 @@
 #define NSFS_DEV 4
 #define NS_NAME_LEN 48
 
-static int ns_name(char *buf, size_t count, const struct ns_common *ns)
+int ns_name(char *buf, size_t count, const struct ns_common *ns)
 {
 	return snprintf(buf, count, "%s:[%u]", ns->ops->name,
 			(unsigned int)ns->inum);
@@ -206,10 +206,7 @@ int ns_open_inode(struct inode *inode, int flags)
 
 int ns_bind_mount(struct inode *inode, const char *target)
 {
-	char name[NS_NAME_LEN];
-
-	(void)ns_name(name, sizeof(name), ns_of_inode(inode));
-	return vfs_bind_inode(&nsfs_fs_type, inode, name, target);
+	return vfs_bind_inode(&nsfs_fs_type, inode, target);
 }
 
 struct ns_common *ns_of_file(struct file *f)

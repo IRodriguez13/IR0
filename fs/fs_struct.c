@@ -284,6 +284,8 @@ int d_absolute_path(const struct path *path, char *buf, size_t size)
 		pos = mnt_path_prepend(path->mnt, buf, (size_t)pos);
 	if (pos < 0)
 		return pos;
+	if ((size_t)pos == size - 1)
+		buf[--pos] = '/';
 	memmove(buf, buf + pos, size - (size_t)pos);
 	return (int)(size - (size_t)pos - 1);
 }
@@ -366,7 +368,7 @@ bool current_chrooted(void)
 	namespace_lock();
 	m = root.mnt;
 	ret = root.dentry != m->mnt_root;
-	while (m->mnt_parent && strcmp(m->path, m->mnt_parent->path) == 0)
+	while (m->mnt_parent && m->mnt_mountpoint == m->mnt_parent->mnt_root)
 		m = m->mnt_parent;
 	ret |= m->mnt_parent != NULL;
 	namespace_unlock();

@@ -50,11 +50,11 @@
 static struct file_system_type *fs_types  = NULL;
 
 /*
- * Who looks a mount up takes this, counts what it found and lets go: no other
- * lock is taken with it. Who changes a table (the list, a path, mnt_parent)
- * takes it for the change, and is the only one: namespace_lock().
+ * Who looks a mount up takes mount_lock, counts what it found and lets go: no
+ * other lock is taken with it. Who changes a table (the list or the tree) takes
+ * it for the change, and is the only one: namespace_lock(). mount_seq is odd
+ * meanwhile, for a walk without the lock.
  */
-/* Odd while mount_lock is held for a change. */
 static seqcount_t mount_seq = SEQCNT_ZERO;
 static ir0_spinlock_t mount_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_LEAF);
 
@@ -194,167 +194,89 @@ static struct vfs_mount **mount_head(void)
     return &current_mnt_ns()->mounts;
 }
 
-static int vfs_mnt_under(const struct vfs_mount *m, const struct vfs_mount *top);
-
-/* Newest mount of @ns at @path, @skip aside (the list is newest first). */
-static struct vfs_mount *vfs_ns_mount_at(struct mnt_namespace *ns,
-					 const char *path, size_t len,
-					 const struct vfs_mount *skip)
-{
-    struct vfs_mount *m;
-
-    for (m = ns->mounts; m; m = m->next)
-    {
-        if (m == skip)
-            continue;
-        if (strlen(m->path) == len && memcmp(m->path, path, len) == 0)
-            return m;
-    }
-    return NULL;
-}
-
-/*
- * Linux path walk: a mount is reachable only through its parent. An
- * overmount covers the mount under it, so children of the covered mount
- * are not found by a path that now walks the top.
- */
-static int vfs_mnt_visible(struct mnt_namespace *ns, const struct vfs_mount *m)
-{
-    const struct vfs_mount *p = m;
-    int hops = 0;
-
-    if (!m)
-        return 0;
-    /* Only the top of an overmount stack is reachable by path. */
-    if (vfs_ns_mount_at(ns, m->path, strlen(m->path), NULL) != m)
-        return 0;
-    while (p->mnt_parent && strcmp(p->mnt_parent->path, p->path) == 0)
-    {
-        if (++hops > 64)
-            return 0;
-        p = p->mnt_parent;
-    }
-    if (!p->mnt_parent)
-        return 1;
-    return vfs_mnt_visible(ns, p->mnt_parent);
-}
-
-struct vfs_mount *vfs_ns_find_mount(struct mnt_namespace *ns, const char *path,
-                                    const struct vfs_mount *skip)
-{
-    struct vfs_mount *best = NULL;
-    size_t best_len = 0;
-    size_t plen = strlen(path);
-
-    for (struct vfs_mount *m = ns->mounts; m; m = m->next) {
-        size_t mlen = strlen(m->path);
-        if (m == skip)
-            continue;
-        if (mlen > plen)
-            continue;
-        if (strncmp(path, m->path, mlen) != 0)
-            continue;
-        if (mlen < plen && m->path[mlen - 1] != '/' && path[mlen] != '/')
-            continue;
-        if (!vfs_mnt_visible(ns, m))
-            continue;
-        if (mlen > best_len) {
-            best_len = mlen;
-            best = m;
-        }
-    }
-    return best;
-}
-
-/*
- * Parent of a new mount at @path (Linux where_to_mount()): the mount
- * already there, or the visible mount of the parent directory.
- */
-static struct vfs_mount *vfs_parent_for_new(struct mnt_namespace *ns,
-					    const char *path,
-					    const struct vfs_mount *self)
-{
-    struct vfs_mount *covered;
-    struct vfs_mount *dir_mnt;
-    char dir[VFS_PATH_MAX];
-    char *slash;
-    size_t n;
-
-    covered = vfs_ns_mount_at(ns, path, strlen(path), self);
-    if (strcmp(path, "/") == 0)
-        return covered;
-    n = strlen(path);
-    if (n >= sizeof(dir))
-        return NULL;
-    memcpy(dir, path, n + 1);
-    slash = strrchr(dir, '/');
-    if (!slash)
-        return NULL;
-    if (slash == dir)
-        dir[1] = '\0';
-    else
-        *slash = '\0';
-    /*
-     * A recursive bind of a staging root onto itself covers the first
-     * bind. Mounts copied with the first bind stay in the table at the
-     * same paths, but they are not on the tree the destination now
-     * shows. Stacking a new copy (or a moved proc) on that leftover
-     * hides /proc: systemd-logind then fails with 226/NAMESPACE.
-     */
-    dir_mnt = vfs_ns_find_mount(ns, dir, self);
-    if (covered && dir_mnt &&
-        (covered == dir_mnt || vfs_mnt_under(covered, dir_mnt)))
-        return covered;
-    if (covered && !dir_mnt)
-        return covered;
-    return dir_mnt;
-}
-
-void vfs_ns_reparent(struct mnt_namespace *ns, struct vfs_mount *m)
-{
-    if (m)
-        m->mnt_parent = vfs_parent_for_new(ns, m->path, m);
-}
-
 /* @m is @top or sits on it through mnt_parent (Linux next_mnt()). */
 static int vfs_mnt_under(const struct vfs_mount *m, const struct vfs_mount *top)
 {
-    int hops = 0;
-
     for (; m; m = m->mnt_parent)
-    {
         if (m == top)
             return 1;
-        if (++hops > 64)
-            return 0;
-    }
     return 0;
 }
 
-/* The mount of the caller's table that holds @path, not counted. */
-static struct vfs_mount *find_mount(const char *path)
+/* The mount on @dentry as @parent shows it, or NULL (Linux __lookup_mnt()). */
+static struct vfs_mount *child_mount(const struct vfs_mount *parent,
+                                     const struct dentry *dentry)
 {
-    return vfs_ns_find_mount(current_mnt_ns(), path, NULL);
+    struct vfs_mount *m;
+
+    if (!d_mountpoint(dentry))
+        return NULL;
+    for (m = rcu_dereference(parent->mnt_mounts); m;
+         m = rcu_dereference(m->mnt_child))
+        if (READ_ONCE(m->mnt_mountpoint) == dentry)
+            return m;
+    return NULL;
 }
 
-/* The one a path walk meets at exactly @path, not counted, or NULL. */
-static struct vfs_mount *mount_at(const char *path)
+/* @m, or the last of the mounts one over another on its root. */
+static struct vfs_mount *top_mount(struct vfs_mount *m)
 {
-    struct mnt_namespace *ns = current_mnt_ns();
-    struct vfs_mount *m = vfs_ns_mount_at(ns, path, strlen(path), NULL);
+    struct vfs_mount *over = m;
 
-    /* A covered mount is still in the table, not on the path. */
-    return vfs_mnt_visible(ns, m) ? m : NULL;
+    while (over)
+    {
+        m = over;
+        over = child_mount(m, m->mnt_root);
+    }
+    return m;
 }
 
-/* The bit of @path in mnt_namespace.filter. */
-static unsigned int mount_filter_bit(const char *path)
+struct vfs_mount *lookup_mnt_rcu(const struct vfs_mount *parent,
+                                 const struct dentry *dentry)
 {
-    uint32_t hash = 2166136261u; /* FNV-1a */
+    return top_mount(child_mount(parent, dentry));
+}
 
-    for (; *path; path++)
-        hash = (hash ^ (uint8_t)*path) * 16777619u;
-    return (hash ^ (hash >> 16)) % MNT_FILTER_BITS;
+struct vfs_mount *lookup_mnt(const struct vfs_mount *parent,
+                             const struct dentry *dentry)
+{
+    struct vfs_mount *m;
+    unsigned long flags;
+
+    if (!d_mountpoint(dentry))
+        return NULL;
+    flags = ir0_spin_lock_irqsave(&mount_lock);
+    m = mntget(lookup_mnt_rcu(parent, dentry));
+    ir0_spin_unlock_irqrestore(&mount_lock, flags);
+    return m;
+}
+
+struct vfs_mount *root_mnt_rcu(void)
+{
+    return top_mount(READ_ONCE(current_mnt_ns()->root));
+}
+
+struct vfs_mount *root_mnt(void)
+{
+    unsigned long flags = ir0_spin_lock_irqsave(&mount_lock);
+    struct vfs_mount *m = mntget(root_mnt_rcu());
+
+    ir0_spin_unlock_irqrestore(&mount_lock, flags);
+    return m;
+}
+
+int is_local_mountpoint(const struct dentry *dentry)
+{
+    const struct vfs_mount *m;
+    unsigned long flags;
+
+    if (!d_mountpoint(dentry))
+        return 0;
+    flags = ir0_spin_lock_irqsave(&mount_lock);
+    for (m = *mount_head(); m && m->mnt_mountpoint != dentry; m = m->next)
+        ;
+    ir0_spin_unlock_irqrestore(&mount_lock, flags);
+    return m != NULL;
 }
 
 unsigned long mount_write_lock(void)
@@ -367,30 +289,95 @@ unsigned long mount_write_lock(void)
     return flags;
 }
 
-void mount_write_unlock(struct mnt_namespace *ns, unsigned long flags)
+void mount_write_unlock(unsigned long flags)
 {
-    uint64_t bits[MNT_FILTER_WORDS] = { 0 };
-    const struct vfs_mount *m;
-    unsigned int i;
-
-    for (m = ns->mounts; m; m = m->next)
-    {
-        i = mount_filter_bit(m->path);
-        bits[i / 64] |= 1ULL << (i % 64);
-    }
-    for (i = 0; i < MNT_FILTER_WORDS; i++)
-        atomic64_set(&ns->filter[i], (int64_t)bits[i]);
     write_seqcount_end(&mount_seq);
     ir0_spin_unlock_irqrestore(&mount_lock, flags);
 }
 
-/* 0 for most names of a walk, which are no mount point. */
-static int mount_filter_test(const char *path)
+/*
+ * mount_write_lock() held. @m goes on @dentry of @parent, whose reference and
+ * d_set_mounted() it takes over.
+ */
+static void mnt_hang(struct vfs_mount *m, struct vfs_mount *parent,
+                     struct dentry *dentry)
 {
-    const struct mnt_namespace *ns = current_mnt_ns();
-    unsigned int bit = mount_filter_bit(path);
+    WRITE_ONCE(m->mnt_mountpoint, dentry);
+    m->mnt_parent = parent;
+    m->mnt_child = parent->mnt_mounts;
+    rcu_assign_pointer(parent->mnt_mounts, m);
+}
 
-    return (uint64_t)atomic64_read(&ns->filter[bit / 64]) >> (bit % 64) & 1;
+/*
+ * mount_write_lock() held. @m leaves its place: the mountpoint, to be given to
+ * mountpoint_put() after the unlock, or NULL.
+ */
+static struct dentry *mnt_unhang(struct vfs_mount *m)
+{
+    struct dentry *dentry = m->mnt_mountpoint;
+    struct vfs_mount **link;
+
+    if (!m->mnt_parent)
+        return NULL;
+    link = &m->mnt_parent->mnt_mounts;
+    while (*link != m)
+        link = &(*link)->mnt_child;
+    rcu_assign_pointer(*link, m->mnt_child);
+    m->mnt_parent = NULL;
+    WRITE_ONCE(m->mnt_mountpoint, NULL);
+    return dentry;
+}
+
+static void mountpoint_put(struct dentry *dentry)
+{
+    if (!dentry)
+        return;
+    d_clear_mounted(dentry);
+    dput(dentry);
+}
+
+int mnt_attach(struct mnt_namespace *ns, struct vfs_mount *m,
+               struct vfs_mount *parent, struct dentry *dentry)
+{
+    unsigned long flags;
+    int ret = parent ? d_set_mounted(dentry) : 0;
+
+    if (ret != 0)
+        return ret;
+    dget(parent ? dentry : NULL);
+    flags = mount_write_lock();
+    if (parent)
+        mnt_hang(m, parent, dentry);
+    else
+        WRITE_ONCE(ns->root, m);
+    m->next = ns->mounts;
+    ns->mounts = m;
+    mount_write_unlock(flags);
+    return 0;
+}
+
+/* mount_write_lock() held. @m out of the table of @ns; as mnt_unhang(). */
+static struct dentry *mnt_unhash(struct mnt_namespace *ns, struct vfs_mount *m)
+{
+    struct vfs_mount **link = &ns->mounts;
+
+    while (*link && *link != m)
+        link = &(*link)->next;
+    if (*link)
+        *link = m->next;
+    if (ns->root == m)
+        WRITE_ONCE(ns->root, NULL);
+    return mnt_unhang(m);
+}
+
+void mnt_remove(struct mnt_namespace *ns, struct vfs_mount *m)
+{
+    unsigned long flags = mount_write_lock();
+    struct dentry *dentry = mnt_unhash(ns, m);
+
+    mount_write_unlock(flags);
+    mountpoint_put(dentry);
+    vfs_mount_drop(m);
 }
 
 unsigned int mount_seq_begin(void)
@@ -403,31 +390,61 @@ int mount_seq_retry(unsigned int seq)
     return read_seqcount_retry(&mount_seq, seq);
 }
 
-struct vfs_mount *lookup_mnt_rcu(const char *path)
-{
-    return mount_filter_test(path) ? mount_at(path) : NULL;
-}
-
-struct vfs_mount *lookup_mnt(const char *path)
-{
-    struct vfs_mount *m;
-    unsigned long flags;
-
-    if (!mount_filter_test(path))
-        return NULL;
-    flags = ir0_spin_lock_irqsave(&mount_lock);
-    m = mntget(mount_at(path));
-    ir0_spin_unlock_irqrestore(&mount_lock, flags);
-    return m;
-}
-
+/*
+ * The mount @path is on, or with a last name that does not exist the one that
+ * its directory is on.
+ */
 struct vfs_mount *vfs_find_mount(const char *path)
 {
-    unsigned long flags = ir0_spin_lock_irqsave(&mount_lock);
-    struct vfs_mount *m = mntget(find_mount(path));
+    struct nameidata nd;
+    struct vfs_mount *m;
+    int ret = vfs_path_walk(path, 0, &nd);
 
-    ir0_spin_unlock_irqrestore(&mount_lock, flags);
+    if (ret == -ENOENT)
+    {
+        vfs_path_release(&nd);
+        ret = vfs_path_walk(path, LOOKUP_PARENT, &nd);
+    }
+    m = ret == 0 ? mntget(nd.mnt) : NULL;
+    vfs_path_release(&nd);
     return m;
+}
+
+/*
+ * What @path names, for a mount operation: the namespace is locked, so the
+ * mount stays without a reference, which would make it busy. @dentry has one.
+ */
+static int mount_path(const char *path, unsigned int flags,
+                      struct vfs_mount **mnt, struct dentry **dentry)
+{
+    struct nameidata nd;
+    int ret = vfs_validate_path(path);
+
+    *mnt = NULL;
+    *dentry = NULL;
+    if (ret != 0)
+        return ret;
+    ret = vfs_path_walk(path, flags, &nd);
+    if (ret == 0)
+    {
+        *mnt = nd.mnt;
+        *dentry = dget(nd.dentry);
+    }
+    vfs_path_release(&nd);
+    return ret;
+}
+
+/* The same for the root of a mount: -EINVAL for anything else. */
+static int mount_root_path(const char *path, unsigned int flags,
+                           struct vfs_mount **mnt)
+{
+    struct dentry *dentry;
+    int ret = mount_path(path, flags, mnt, &dentry);
+
+    if (ret == 0 && dentry != (*mnt)->mnt_root)
+        ret = -EINVAL;
+    dput(dentry);
+    return ret;
 }
 
 struct vfs_mount *mntget(struct vfs_mount *m)
@@ -464,33 +481,31 @@ static struct dentry *vfs_mount_root_dentry(struct vfs_mount *m)
 
 int mnt_path_prepend(const struct vfs_mount *m, char *buf, size_t pos)
 {
-    const char next = buf[pos];
+    const size_t end = pos;
+    const struct vfs_mount *p;
     unsigned int seq;
-    size_t len;
     int ret;
 
+    rcu_read_lock();
     do
     {
+        const struct vfs_mount *parent;
+
         seq = read_seqcount_begin(&mount_seq);
-        len = strlen(m->path);
-        /* "/" followed by names is already their leading slash. */
-        if (len == 1 && next == '/')
-            len = 0;
-        ret = pos >= len ? (int)(pos - len) : -ENAMETOOLONG;
-        if (ret >= 0)
-            memcpy(buf + ret, m->path, len);
+        ret = (int)end;
+        for (p = m; ret >= 0 && (parent = READ_ONCE(p->mnt_parent)) != NULL;
+             p = parent)
+        {
+            const struct dentry *dentry = READ_ONCE(p->mnt_mountpoint);
+
+            /* Both of one place, or this is not the last time around. */
+            if (!dentry || read_seqcount_retry(&mount_seq, seq))
+                break;
+            ret = dentry_path(dentry, parent->mnt_root, buf, (size_t)ret);
+        }
     } while (read_seqcount_retry(&mount_seq, seq));
+    rcu_read_unlock();
     return ret;
-}
-
-int vfs_path_mount_id(const char *path, int *at_root)
-{
-    struct vfs_mount *m = vfs_find_mount(path);
-    int id = m ? m->mnt_id : 0;
-
-    *at_root = m && strcmp(m->path, path) == 0;
-    mntput(m);
-    return id;
 }
 
 int vfs_mnt_is_readonly(const struct vfs_mount *m)
@@ -557,18 +572,9 @@ void mnt_drop_write(struct vfs_mount *m)
  * MS_NOSUID and expose a real on-disk backend. Pseudo / nodev
  * filesystems default to nosuid at mount time — not by comparing fs name.
  */
-int vfs_path_allows_setid(const char *path)
+bool mnt_may_suid(const struct vfs_mount *m)
 {
-    struct vfs_mount *m;
-    int ret;
-
-    if (!path)
-        return 0;
-
-    m = vfs_find_mount(path);
-    ret = m && m->fs && m->fs->s_op && !(m->flags & IR0_MS_NOSUID);
-    mntput(m);
-    return ret;
+    return m && m->fs && m->fs->s_op && !(m->flags & IR0_MS_NOSUID);
 }
 
 /*
@@ -605,22 +611,6 @@ static unsigned long vfs_default_mount_flags(const struct file_system_type *ft)
     return (ft->fs_flags & FS_NOSUID_DEFAULT) ? IR0_MS_NOSUID : 0;
 }
 
-static void normalize_mount_path(const char *in, char *out, size_t out_sz)
-{
-    if (!in || !out || out_sz == 0)
-        return;
-
-    strncpy(out, in, out_sz - 1);
-    out[out_sz - 1] = '\0';
-
-    size_t len = strlen(out);
-    while (len > 1 && out[len - 1] == '/')
-    {
-        out[len - 1] = '\0';
-        len--;
-    }
-}
-
 /* ------------------------------------------------------------------ */
 /*  Lifecycle                                                          */
 /* ------------------------------------------------------------------ */
@@ -646,6 +636,7 @@ static int vfs_init(void)
 {
     fs_types = NULL;
     init_mnt_ns.mounts = NULL;
+    init_mnt_ns.root = NULL;
     for (size_t i = 0; vfs_builtin_filesystems[i]; i++)
         (void)vfs_register_fs(vfs_builtin_filesystems[i]);
     if (DEBUG_VFS)
@@ -723,85 +714,29 @@ static struct file_system_type *vfs_find_fstype(const char *name)
 static int vfs_mount_locked(const char *dev, const char *path,
                             const char *fstype, const char *data);
 
-static int vfs_bind_mount_locked(const char *source, const char *target);
-
-/*
- * Mount @ft, a view of another mount's directory, at @path: a bind of that
- * directory that names @ft as its type.
- */
-static int vfs_view_mount_locked(struct file_system_type *ft, const char *path)
-{
-    int ret = vfs_bind_mount_locked(ft->view_of, path);
-
-    if (ret == 0)
-        (*mount_head())->fs = ft;
-    return ret;
-}
-
-/* @m leaves the caller's table (namespace locked). */
-static void vfs_unhash_mount(const struct vfs_mount *m)
-{
-    struct vfs_mount **link = mount_head();
-    unsigned long flags = mount_write_lock();
-
-    while (*link && *link != m)
-        link = &(*link)->next;
-    if (*link)
-        *link = m->next;
-    mount_write_unlock(current_mnt_ns(), flags);
-}
-
-/* The same if nobody holds @m, which a walk may have found meanwhile. */
+/* @m leaves the caller's table if nobody holds it: a walk may, meanwhile. */
 static int vfs_unhash_idle(struct vfs_mount *m)
 {
-    struct mnt_namespace *ns = current_mnt_ns();
-    struct vfs_mount **link;
     unsigned long flags = mount_write_lock();
     int idle = refcount_read(&m->mnt_count) == 0;
+    struct dentry *dentry = idle ? mnt_unhash(current_mnt_ns(), m) : NULL;
 
-    for (link = &ns->mounts; idle && *link; link = &(*link)->next)
-    {
-        if (*link != m)
-            continue;
-        *link = m->next;
-        break;
-    }
-    mount_write_unlock(ns, flags);
+    mount_write_unlock(flags);
+    mountpoint_put(dentry);
     return idle;
-}
-
-/* @m, whose path is set, joins the caller's table. */
-static void vfs_hash_mount(struct vfs_mount *m)
-{
-    struct mnt_namespace *ns = current_mnt_ns();
-    unsigned long flags = mount_write_lock();
-
-    m->next = ns->mounts;
-    ns->mounts = m;
-    m->mnt_parent = vfs_parent_for_new(ns, m->path, m);
-    mount_write_unlock(ns, flags);
-}
-
-/* The same, and it goes. */
-static void vfs_mount_unlink(struct vfs_mount *m)
-{
-    vfs_unhash_mount(m);
-    vfs_mount_drop(m);
 }
 
 /*
  * @tree, @n mounts just put in the caller's table (the first one on a
- * directory of another mount, the rest below it), go to the peers and
- * slaves of that mount; on an error they are taken away again.
+ * directory of another mount, the rest below it, each after what it is on), go
+ * to the peers and slaves of that mount; on an error they are taken away again.
  */
 static int vfs_mount_propagate(struct vfs_mount *const *tree, size_t n)
 {
-    struct vfs_mount *dest = vfs_ns_find_mount(current_mnt_ns(),
-                                               tree[0]->path, tree[0]);
-    int ret = propagate_mnt(dest, tree, n);
+    int ret = propagate_mnt(tree, n);
 
     while (ret != 0 && n > 0)
-        vfs_mount_unlink(tree[--n]);
+        mnt_remove(current_mnt_ns(), tree[--n]);
     return ret;
 }
 
@@ -816,12 +751,6 @@ int vfs_mount(const char *dev, const char *path, const char *fstype,
     head = *mount_head();
     ret = vfs_mount_locked(dev, path, fstype, data);
     /* A single-instance type mounted there already adds nothing. */
-    if (ret == 0 && *mount_head() != head)
-    {
-        struct vfs_mount *m = *mount_head();
-
-        ret = vfs_mount_propagate(&m, 1);
-    }
     changed = ret == 0 && *mount_head() != head;
     namespace_unlock();
     if (changed)
@@ -882,6 +811,44 @@ void vfs_mount_drop(struct vfs_mount *m)
     vfs_reap_later();
 }
 
+int mnt_place(struct vfs_mount *m, struct vfs_mount *parent,
+              struct dentry *dentry)
+{
+    unsigned long flags;
+    int ret = d_set_mounted(dentry);
+
+    if (ret != 0)
+        return ret;
+    dget(dentry);
+    flags = mount_write_lock();
+    mnt_hang(m, parent, dentry);
+    mount_write_unlock(flags);
+    return 0;
+}
+
+void mnt_join(struct mnt_namespace *ns, struct vfs_mount *const *tree, size_t n)
+{
+    unsigned long flags = mount_write_lock();
+    size_t i;
+
+    for (i = 0; i < n; i++)
+    {
+        tree[i]->next = ns->mounts;
+        ns->mounts = tree[i];
+    }
+    mount_write_unlock(flags);
+}
+
+void mnt_discard(struct vfs_mount *m)
+{
+    unsigned long flags = mount_write_lock();
+    struct dentry *dentry = mnt_unhang(m);
+
+    mount_write_unlock(flags);
+    mountpoint_put(dentry);
+    vfs_mount_drop(m);
+}
+
 /* Take a detached mount nothing holds any more off the list, or NULL. */
 static struct vfs_mount *vfs_detached_idle(void)
 {
@@ -913,11 +880,12 @@ static void vfs_mnt_ns_free(struct mnt_namespace *ns)
             break;
         }
     }
-    /* Children first: the table is newest first, and a mount is above. */
-    while ((m = ns->mounts) != NULL)
+    while (ns->mounts)
     {
-        ns->mounts = m->next;
-        vfs_mount_drop(m);
+        /* Not one that others are on. */
+        for (m = ns->mounts; m->mnt_mounts; m = m->mnt_mounts)
+            ;
+        mnt_remove(ns, m);
     }
     /* Waiters queued on this table must not keep a pointer into freed memory. */
     wake_up_pollfree(&ns->poll);
@@ -953,14 +921,26 @@ static void vfs_reap(void)
     }
 }
 
+static int vfs_bind_locked(const char *source, const char *target,
+                           unsigned long flags, struct file_system_type *type);
+
+/* The first mount of a namespace has nothing to be on. */
+static int vfs_mount_target(const char *path, struct vfs_mount **mnt,
+                            struct dentry **dentry)
+{
+    if (*mount_head())
+        return mount_path(path, LOOKUP_FOLLOW, mnt, dentry);
+    *mnt = NULL;
+    *dentry = NULL;
+    return strcmp(path, "/") == 0 ? 0 : -ENOENT;
+}
+
 static int vfs_mount_locked(const char *dev, const char *path,
                             const char *fstype, const char *data)
 {
-    char *mount_path __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!mount_path)
-        return -ENOMEM;
-
     const struct fs_context fc = { .source = dev, .options = data };
+    struct dentry *dentry __free(dput) = NULL;
+    struct vfs_mount *on;
 
     if (!fstype || !path)
         return -EINVAL;
@@ -971,8 +951,6 @@ static int vfs_mount_locked(const char *dev, const char *path,
     if (ret != 0)
         return ret;
 
-    normalize_mount_path(path, mount_path, VFS_PATH_MAX);
-
     /* Linux do_new_mount(): an unknown type is -ENODEV before anything else. */
     struct file_system_type *ft = vfs_find_fstype(fstype);
     if (!ft)
@@ -980,25 +958,22 @@ static int vfs_mount_locked(const char *dev, const char *path,
     if (!ns_capable(mount_user_ns(ft), CAP_SYS_ADMIN))
         return -EPERM;
     if (ft->view_of)
-        return vfs_view_mount_locked(ft, mount_path);
+        return vfs_bind_locked(ft->view_of, path, 0, ft);
 
-    for (struct vfs_mount *existing = *mount_head(); existing;
-         existing = existing->next)
-    {
-        if (strcmp(existing->path, mount_path) != 0)
-            continue;
-        /*
-         * Linux do_new_mount() stacks a new mount on an occupied
-         * mountpoint. systemd's sd-mkdcreds mounts a private tmpfs
-         * (or ramfs) on /dev/shm; EBUSY there made every service
-         * that sets up credentials fail with EPROTO.
-         * A single-instance type mounted where it is changes nothing.
-         */
-        if (existing->fs == ft && (ft->fs_flags & FS_SINGLE_INSTANCE) &&
-            (!ft->test_super || ft->test_super(existing->sb)))
-            return 0;
-        break;
-    }
+    ret = vfs_mount_target(path, &on, &dentry);
+    if (ret != 0)
+        return ret;
+    /*
+     * Linux do_new_mount() stacks a new mount on an occupied
+     * mountpoint. systemd's sd-mkdcreds mounts a private tmpfs
+     * (or ramfs) on /dev/shm; EBUSY there made every service
+     * that sets up credentials fail with EPROTO.
+     * A single-instance type mounted where it is changes nothing.
+     */
+    if (on && dentry == on->mnt_root && on->fs == ft &&
+        (ft->fs_flags & FS_SINGLE_INSTANCE) &&
+        (!ft->test_super || ft->test_super(on->sb)))
+        return 0;
 
     struct vfs_mount *m = kcalloc(1, sizeof(*m));
     if (!m)
@@ -1020,12 +995,9 @@ static int vfs_mount_locked(const char *dev, const char *path,
     m->sb->s_user_ns = get_user_ns(mount_user_ns(ft));
     vfs_set_sb_dev(m->sb, ft, dev);
     m->mnt_id = vfs_new_mount_id();
-    m->mnt_root = NULL;
     refcount_set(&m->mnt_count, 0);
     atomic_set(&m->mnt_writers, 0);
 
-    strncpy(m->path, mount_path, sizeof(m->path) - 1);
-    m->path[sizeof(m->path) - 1] = '\0';
     if (dev) {
         strncpy(m->dev, dev, sizeof(m->dev) - 1);
         m->dev[sizeof(m->dev) - 1] = '\0';
@@ -1035,7 +1007,6 @@ static int vfs_mount_locked(const char *dev, const char *path,
     m->fs = ft;
     m->flags = vfs_default_mount_flags(ft);
 
-    strcpy(m->root_path, "/");
     ret = mount_too_revealing(ft, m);
     if (ret == 0)
         ret = ft->fill_super(m->sb, &fc);
@@ -1045,195 +1016,90 @@ static int vfs_mount_locked(const char *dev, const char *path,
         if (!m->mnt_root)
             ret = -ENOMEM;
     }
+    if (ret == 0)
+        ret = mnt_attach(current_mnt_ns(), m, on, dentry);
     if (ret != 0)
     {
         vfs_mount_free(m);
         return ret;
     }
+    return vfs_mount_propagate(&m, 1);
+}
 
-    vfs_hash_mount(m);
+/*
+ * Linux copy_tree(): copies of the mounts below the directory @dir of @src, at
+ * the same places below @tree[0], a copy of @src, in @tree after that one, each
+ * after what it is on (room for @cap). An unbindable one stays out with what is
+ * below it. They are in no table yet. How many there are now, or -errno with
+ * only @tree[0] left.
+ */
+static int copy_tree(const struct vfs_mount *src, const struct dentry *dir,
+                     struct vfs_mount **tree, size_t cap)
+{
+    const struct vfs_mount **from __free(kfree) = kmalloc(cap * sizeof(*from));
+    size_t n = 1;
+    int ret = 0;
+    size_t i;
+
+    if (!from)
+        return -ENOMEM;
+    from[0] = src;
+    for (i = 0; ret == 0 && i < n; i++)
+    {
+        const struct vfs_mount *m;
+
+        for (m = from[i]->mnt_mounts; ret == 0 && m; m = m->mnt_child)
+        {
+            struct vfs_mount *c;
+
+            if (i == 0 && (m->mnt_mountpoint == dir ||
+                           !d_is_below(m->mnt_mountpoint, dir)))
+                continue;
+            if (m->mnt_unbindable)
+            {
+                /* It would show what the locked one hides. */
+                ret = (m->mnt_locked & MNT_LOCKED) ? -EPERM : 0;
+                continue;
+            }
+            c = n < cap ? vfs_mount_copy(m) : NULL;
+            ret = c ? 0 : -ENOMEM;
+            if (ret != 0)
+                break;
+            from[n] = m;
+            tree[n++] = c;
+            ret = mnt_place(c, tree[i], m->mnt_mountpoint);
+        }
+    }
+    while (ret != 0 && n > 1)
+        mnt_discard(tree[--n]);
+    return ret != 0 ? ret : (int)n;
+}
+
+/*
+ * A bind of the directory @dir of @m without the locked mounts on it would show
+ * what they cover (Linux has_locked_children()).
+ */
+static int has_locked_children(const struct vfs_mount *m,
+                               const struct dentry *dir)
+{
+    const struct vfs_mount *c;
+
+    for (c = m->mnt_mounts; c; c = c->mnt_child)
+        if ((c->mnt_locked & MNT_LOCKED) && c->mnt_mountpoint != dir &&
+            d_is_below(c->mnt_mountpoint, dir))
+            return 1;
     return 0;
 }
 
-static int vfs_bind_mount_locked(const char *source, const char *target);
-
-/* @path is @top or below it. */
-static int vfs_path_at_or_below(const char *path, const char *top)
-{
-    size_t n = strlen(top);
-
-    if (strcmp(top, "/") == 0)
-        return 1;
-    return strncmp(path, top, n) == 0 && (path[n] == '\0' || path[n] == '/');
-}
-
-/*
- * The mounts of the caller's table strictly below @source_path, but an
- * unbindable one and what is below it (Linux copy_tree() without
- * CL_COPY_UNBINDABLE), outermost first into @out (room for @cap): their
- * count. With @out NULL only counted.
- */
-static size_t vfs_bind_submounts(const char *source_path,
-                                 const struct vfs_mount *skip,
-                                 struct vfs_mount **out, size_t cap)
-{
-    size_t count = 0;
-    size_t i;
-
-    for (struct vfs_mount *m = *mount_head(); m; m = m->next)
-    {
-        int hidden = 0;
-
-        if (m == skip || strcmp(m->path, source_path) == 0 ||
-            !vfs_path_at_or_below(m->path, source_path))
-            continue;
-        for (struct vfs_mount *u = *mount_head(); u; u = u->next)
-            if (u->mnt_unbindable && u != skip &&
-                strcmp(u->path, source_path) != 0 &&
-                vfs_path_at_or_below(u->path, source_path) &&
-                vfs_path_at_or_below(m->path, u->path))
-                hidden = 1;
-        if (hidden)
-            continue;
-        if (out && count < cap)
-        {
-            /* Outermost first: by the length of their path. */
-            for (i = count; i > 0 && strlen(out[i - 1]->path) >
-                                         strlen(m->path); i--)
-                out[i] = out[i - 1];
-            out[i] = m;
-        }
-        count++;
-    }
-    return count;
-}
-
-/*
- * A bind of @path without the locked mounts below it would show what they
- * cover (Linux has_locked_children()): -EINVAL, and with MS_REC, which only
- * leaves out the unbindable ones, -EPERM (copy_tree()).
- */
-static int vfs_bind_locked_below(const char *path, unsigned long flags)
+/* How many mounts the caller's table has. */
+static size_t mount_count(void)
 {
     const struct vfs_mount *m;
+    size_t n = 0;
 
     for (m = *mount_head(); m; m = m->next)
-    {
-        if (!(m->mnt_locked & MNT_LOCKED) || strcmp(m->path, path) == 0 ||
-            !vfs_path_at_or_below(m->path, path))
-            continue;
-        if (!(flags & IR0_MS_REC))
-            return -EINVAL;
-        if (m->mnt_unbindable)
-            return -EPERM;
-    }
-    return 0;
-}
-
-/*
- * MS_REC: copies of the mounts below @source_path at the same places below
- * @b's path, in @tree after @b (room for @cap), in the caller's table.
- * Returns how many, or -errno with none of them made.
- */
-static int vfs_bind_copy_below(const char *source_path, struct vfs_mount *b,
-                               struct vfs_mount **tree, size_t cap)
-{
-    size_t n = vfs_bind_submounts(source_path, b, tree + 1, cap - 1);
-    size_t srclen = strcmp(source_path, "/") == 0 ? 0 : strlen(source_path);
-    unsigned long flags;
-    size_t i;
-
-    int ret = 0;
-
-    for (i = 0; i < n && ret == 0; i++)
-    {
-        struct vfs_mount *c = vfs_mount_copy(tree[1 + i]);
-        int len;
-
-        if (!c)
-        {
-            ret = -ENOMEM;
-            break;
-        }
-        len = snprintf(c->path, sizeof(c->path), "%s%s",
-                       strcmp(b->path, "/") == 0 ? "" : b->path,
-                       tree[1 + i]->path + srclen);
-        if (len < 0 || (size_t)len >= sizeof(c->path))
-        {
-            vfs_mount_drop(c);
-            ret = -ENAMETOOLONG;
-            break;
-        }
-        tree[1 + i] = c;
-    }
-    if (ret != 0)
-    {
-        /* Those copied so far are not in the table yet. */
-        while (i > 0)
-            vfs_mount_drop(tree[i--]);
-        return ret;
-    }
-    flags = mount_write_lock();
-    for (i = 0; i < n; i++)
-    {
-        tree[1 + i]->next = *mount_head();
-        *mount_head() = tree[1 + i];
-    }
-    for (i = 0; i < n; i++)
-        tree[1 + i]->mnt_parent = vfs_parent_for_new(current_mnt_ns(),
-                                                     tree[1 + i]->path,
-                                                     tree[1 + i]);
-    mount_write_unlock(current_mnt_ns(), flags);
-    return (int)n;
-}
-
-int vfs_bind_mount(const char *source, const char *target, unsigned long flags)
-{
-    namespace_t ns_held __free(namespace) = namespace_begin();
-    struct vfs_mount **tree __free(kfree) = NULL;
-    char *src_path __free(kfree) = kmalloc(VFS_PATH_MAX);
-    struct vfs_mount *src;
-    struct vfs_mount *b;
-    size_t cap = 1;
-    int ret;
-
-    if (!src_path)
-        return -ENOMEM;
-    if (!source)
-        return -EINVAL;
-    src = find_mount(source);
-    normalize_mount_path(source, src_path, VFS_PATH_MAX);
-    ret = vfs_bind_locked_below(src_path, flags);
-    if (ret != 0)
-        return ret;
-    if ((flags & IR0_MS_REC) && src)
-        cap += vfs_bind_submounts(src_path, NULL, NULL, 0);
-    tree = kmalloc(cap * sizeof(*tree));
-    if (!tree)
-        return -ENOMEM;
-    ret = vfs_bind_mount_locked(source, target);
-    if (ret != 0)
-        return ret;
-    b = *mount_head();
-    /* Linux clone_mnt(): a peer of a shared source, a slave of its master. */
-    b->mnt_group_id = src->mnt_group_id;
-    b->mnt_master = src->mnt_master;
-    b->mnt_locked = src->mnt_locked & ~MNT_LOCKED;
-    tree[0] = b;
-    if (cap > 1)
-    {
-        ret = vfs_bind_copy_below(src_path, b, tree, cap);
-        if (ret < 0)
-        {
-            vfs_mount_unlink(b);
-            return ret;
-        }
-        cap = 1 + (size_t)ret;
-    }
-    ret = vfs_mount_propagate(tree, cap);
-    if (ret == 0)
-        vfs_mnt_ns_changed();
-    return ret;
+        n++;
+    return n;
 }
 
 /* @m shows a mount namespace (Linux is_mnt_ns_file()). */
@@ -1254,110 +1120,129 @@ static int vfs_mnt_ns_loop(const struct inode *inode)
            ns->inum <= current_mnt_ns()->ns.inum;
 }
 
-/* A bind mount for @target, in no table and of nothing yet, into @out. */
-static int vfs_bind_alloc(const char *target, struct vfs_mount **out)
+/* @dir of the mount @src appears at @target too: vfs_bind_locked(). */
+static int bind_dentry(struct vfs_mount *src, struct dentry *dir,
+                       const char *target, unsigned long flags,
+                       struct file_system_type *type)
 {
-    struct vfs_mount *b;
-    int ret = vfs_validate_path(target);
+    struct dentry *dentry __free(dput) = NULL;
+    struct vfs_mount **tree __free(kfree) = NULL;
+    const size_t cap = mount_count() + 1;
+    struct vfs_mount *on;
+    int n = 1;
+    int ret = mount_path(target, LOOKUP_FOLLOW, &on, &dentry);
 
+    if (ret != 0)
+        return ret;
+    /* Linux do_loopback(): an unbindable mount is not bound. */
+    if (!src->fs || !src->fs->s_op || src->mnt_unbindable ||
+        vfs_mnt_ns_loop(dir->d_inode) ||
+        (!(flags & IR0_MS_REC) && has_locked_children(src, dir)))
+        return -EINVAL;
+    tree = kmalloc(cap * sizeof(*tree));
+    if (!tree)
+        return -ENOMEM;
+    /* Linux clone_mnt(): a peer of a shared source, a slave of its master. */
+    tree[0] = vfs_mount_copy(src);
+    if (!tree[0])
+        return -ENOMEM;
+    dput(tree[0]->mnt_root);
+    tree[0]->mnt_root = dget(dir);
+    tree[0]->flags |= IR0_MS_BIND;
+    if (type)
+        tree[0]->fs = type;
+    tree[0]->mnt_locked &= ~MNT_LOCKED;
+    if (flags & IR0_MS_REC)
+        n = copy_tree(src, dir, tree, cap);
+    /*
+     * Linux do_loopback() stacks a bind on an occupied mountpoint.
+     * systemd-logind bind-mounts the staging root onto itself.
+     */
+    ret = n > 0 ? mnt_attach(current_mnt_ns(), tree[0], on, dentry) : n;
+    if (ret != 0)
+    {
+        while (n > 1)
+            mnt_discard(tree[--n]);
+        mnt_discard(tree[0]);
+        return ret;
+    }
+    mnt_join(current_mnt_ns(), tree + 1, (size_t)n - 1);
+    return vfs_mount_propagate(tree, (size_t)n);
+}
+
+/* vfs_bind_mount(); with @type the new mount names it as its own. */
+static int vfs_bind_locked(const char *source, const char *target,
+                           unsigned long flags, struct file_system_type *type)
+{
+    struct dentry *dir __free(dput) = NULL;
+    struct vfs_mount *src;
+    int ret;
+
+    if (!source || !target)
+        return -EINVAL;
+    ret = mount_path(source, LOOKUP_FOLLOW, &src, &dir);
+    return ret == 0 ? bind_dentry(src, dir, target, flags, type) : ret;
+}
+
+int vfs_bind_path(const struct path *source, const char *target)
+{
+    namespace_t ns_held __free(namespace) = namespace_begin();
+    int ret = bind_dentry(source->mnt, source->dentry, target, 0, NULL);
+
+    if (ret == 0)
+        vfs_mnt_ns_changed();
+    return ret;
+}
+
+int vfs_bind_mount(const char *source, const char *target, unsigned long flags)
+{
+    namespace_t ns_held __free(namespace) = namespace_begin();
+    int ret = vfs_bind_locked(source, target, flags, NULL);
+
+    if (ret == 0)
+        vfs_mnt_ns_changed();
+    return ret;
+}
+
+int vfs_bind_inode(struct file_system_type *fs, struct inode *inode,
+                   const char *target)
+{
+    namespace_t ns_held __free(namespace) = namespace_begin();
+    struct dentry *dentry __free(dput) = NULL;
+    struct vfs_mount *on;
+    struct vfs_mount *b;
+    int ret;
+
+    if (vfs_mnt_ns_loop(inode))
+        return -EINVAL;
+    ret = mount_path(target, LOOKUP_FOLLOW, &on, &dentry);
     if (ret != 0)
         return ret;
     b = kcalloc(1, sizeof(*b));
     if (!b)
         return -ENOMEM;
-    normalize_mount_path(target, b->path, sizeof(b->path));
-    /*
-     * Linux do_loopback() stacks a bind on an occupied mountpoint.
-     * systemd-logind bind-mounts the staging root onto itself.
-     */
-    b->mnt_id = vfs_new_mount_id();
-    refcount_set(&b->mnt_count, 0);
-    atomic_set(&b->mnt_writers, 0);
-    *out = b;
-    return 0;
-}
-
-/* @b shows the tree of @fs at @root, whose reference it takes over. */
-static void vfs_bind_link(struct vfs_mount *b, struct file_system_type *fs,
-                          struct super_block *sb, struct dentry *root,
-                          unsigned long flags)
-{
-    b->fs = fs;
-    b->sb = sb;
-    if (sb)
-        sb->s_count++;
-    b->mnt_root = root;
-    b->flags = flags | IR0_MS_BIND;
-    vfs_hash_mount(b);
-}
-
-static int vfs_bind_mount_locked(const char *source, const char *target)
-{
-    struct nameidata nd;
-    struct vfs_mount *src;
-    struct vfs_mount *b;
-    int ret;
-
-    if (!source || !target)
-        return -EINVAL;
-    ret = vfs_validate_path(source);
-    if (ret == 0)
-        ret = vfs_bind_alloc(target, &b);
-    if (ret != 0)
-        return ret;
-
-    src = find_mount(source);
-    /* Linux do_loopback(): an unbindable mount is not bound. */
-    if (!src || !src->fs || !src->fs->s_op || src->mnt_unbindable)
-        ret = -EINVAL;
-    if (ret == 0)
-        ret = vfs_path_in_fs(source, b->root_path, sizeof(b->root_path));
-    if (ret != 0)
-    {
-        kfree(b);
-        return ret;
-    }
-    /* The bind shows the source's dentry: one tree per sb. */
-    ret = vfs_path_walk(source, LOOKUP_FOLLOW, &nd);
-    if (ret == 0 && vfs_mnt_ns_loop(nd.dentry->d_inode))
-        ret = -EINVAL;
-    if (ret == 0)
-    {
-        memcpy(b->dev, src->dev, sizeof(b->dev));
-        vfs_bind_link(b, src->fs, src->sb, dget(nd.dentry), src->flags);
-    }
-    else
-    {
-        kfree(b);
-    }
-    vfs_path_release(&nd);
-    return ret;
-}
-
-int vfs_bind_inode(struct file_system_type *fs, struct inode *inode,
-                   const char *name, const char *target)
-{
-    namespace_t ns_held __free(namespace) = namespace_begin();
-    struct vfs_mount *b;
-    struct dentry *root;
-    int ret;
-
-    if (vfs_mnt_ns_loop(inode))
-        return -EINVAL;
-    ret = vfs_bind_alloc(target, &b);
-    if (ret != 0)
-        return ret;
     ihold(inode);
-    root = d_alloc_root(inode);
-    if (!root)
+    b->mnt_root = d_alloc_root(inode);
+    if (!b->mnt_root)
     {
         iput(inode);
         kfree(b);
         return -ENOMEM;
     }
-    strncpy(b->root_path, name, sizeof(b->root_path) - 1);
+    b->mnt_id = vfs_new_mount_id();
+    refcount_set(&b->mnt_count, 0);
+    atomic_set(&b->mnt_writers, 0);
     strncpy(b->dev, fs->name, sizeof(b->dev) - 1);
-    vfs_bind_link(b, fs, inode->i_sb, root, 0);
+    b->fs = fs;
+    b->sb = inode->i_sb;
+    b->sb->s_count++;
+    b->flags = IR0_MS_BIND;
+    ret = mnt_attach(current_mnt_ns(), b, on, dentry);
+    if (ret != 0)
+    {
+        vfs_mount_free(b);
+        return ret;
+    }
     ret = vfs_mount_propagate(&b, 1);
     if (ret == 0)
         vfs_mnt_ns_changed();
@@ -1401,9 +1286,7 @@ static int remount_super(struct vfs_mount *m, int rdonly)
 int vfs_remount(const char *path, unsigned long flags)
 {
     namespace_t ns_held __free(namespace) = namespace_begin();
-    char *mount_path __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!mount_path)
-        return -ENOMEM;
+    struct dentry *dentry __free(dput) = NULL;
     struct vfs_mount *m;
     unsigned long new_flags;
     atomic_t *hold = NULL;
@@ -1414,14 +1297,9 @@ int vfs_remount(const char *path, unsigned long flags)
     if (!may_mount())
         return -EPERM;
 
-    ret = vfs_validate_path(path);
+    ret = mount_path(path, LOOKUP_FOLLOW, &m, &dentry);
     if (ret != 0)
         return ret;
-
-    normalize_mount_path(path, mount_path, VFS_PATH_MAX);
-    m = find_mount(mount_path);
-    if (!m)
-        return -EINVAL;
 
     new_flags = (m->flags & ~(unsigned long)(IR0_MS_RDONLY | IR0_MS_NOSUID)) |
                 (flags & (IR0_MS_RDONLY | IR0_MS_NOSUID)) |
@@ -1456,15 +1334,6 @@ int vfs_remount(const char *path, unsigned long flags)
     return 0;
 }
 
-int vfs_is_mountpoint(const char *path)
-{
-    unsigned long flags = ir0_spin_lock_irqsave(&mount_lock);
-    int ret = mount_at(path) != NULL;
-
-    ir0_spin_unlock_irqrestore(&mount_lock, flags);
-    return ret;
-}
-
 static int vfs_umount_locked(const char *path, int flags);
 
 int vfs_umount(const char *path, int flags)
@@ -1484,39 +1353,42 @@ int vfs_umount(const char *path, int flags)
     return ret;
 }
 
-static int vfs_path_below(const char *path, const char *parent)
+/*
+ * Linux umount_tree() with UMOUNT_PROPAGATE: @victim, which nothing is on,
+ * leaves the caller's table, its copies those of its peers, and each goes once
+ * nothing uses it.
+ */
+static void vfs_detach_mount(struct vfs_mount *victim)
 {
-    size_t parent_len;
+    struct vfs_mount *parent = victim->mnt_parent;
+    struct dentry *dentry = dget(victim->mnt_mountpoint);
 
-    if (!path || !parent)
-        return 0;
-    parent_len = strlen(parent);
-    return strncmp(path, parent, parent_len) == 0 &&
-           path[parent_len] == '/';
+    mnt_remove(current_mnt_ns(), victim);
+    propagate_umount(parent, dentry);
+    dput(dentry);
 }
 
-/* A mount of the caller's table whose mnt_parent chain reaches @top. */
-static struct vfs_mount *vfs_mount_below(const struct vfs_mount *top)
+void detach_mounts(const struct dentry *dentry)
 {
+    namespace_t ns_held __free(namespace) = namespace_begin();
+    struct mnt_namespace *ns;
     struct vfs_mount *m;
 
-    for (m = *mount_head(); m; m = m->next)
+    for (ns = mnt_ns_list; ns; ns = ns->next_ns)
     {
-        if (m != top && vfs_mnt_under(m, top))
-            return m;
+        for (m = ns->mounts; m;)
+        {
+            if (m->mnt_mountpoint != dentry)
+            {
+                m = m->next;
+                continue;
+            }
+            while (m->mnt_mounts)
+                m = m->mnt_mounts;
+            mnt_remove(ns, m);
+            m = ns->mounts;
+        }
     }
-    return NULL;
-}
-
-/*
- * Linux umount_tree() with UMOUNT_PROPAGATE: @victim leaves the caller's
- * table, its copies those of its peers, and each goes once nothing uses it.
- */
-static void vfs_detach_mount(struct vfs_mount *victim, char *path, char *scratch)
-{
-    strcpy(path, victim->path);
-    vfs_mount_unlink(victim);
-    propagate_umount(find_mount(path), path, scratch);
 }
 
 /*
@@ -1527,65 +1399,51 @@ static void vfs_detach_mount(struct vfs_mount *victim, char *path, char *scratch
  */
 static int vfs_mount_busy(struct vfs_mount *m)
 {
-    return refcount_read(&m->mnt_count) > 0 || vfs_mount_below(m) ||
+    return refcount_read(&m->mnt_count) > 0 || m->mnt_mounts ||
            !vfs_sb_idle(m);
 }
 
 static int vfs_umount_locked(const char *path, int flags)
 {
-    char *mount_path __free(kfree) = kmalloc(VFS_PATH_MAX);
-    char *scratch __free(kfree) = kmalloc(PNODE_SCRATCH);
+    struct dentry *dentry;
     struct vfs_mount *victim;
-    struct vfs_mount *below;
+    struct vfs_mount *parent;
     struct vfs_mount *m;
     int ret;
 
-    if (!mount_path || !scratch)
-        return -ENOMEM;
     if (!path)
         return -EINVAL;
     if (!may_mount())
         return -EPERM;
 
-    ret = vfs_validate_path(path);
+    ret = mount_root_path(path,
+                          LOOKUP_NO_EXPIRE | ((flags & IR0_UMOUNT_NOFOLLOW)
+                                                  ? 0 : LOOKUP_FOLLOW),
+                          &victim);
     if (ret != 0)
         return ret;
-
-    normalize_mount_path(path, mount_path, VFS_PATH_MAX);
-    victim = mount_at(mount_path);
-    if (!victim)
-        return -EINVAL; /* no mount point */
     if (victim->mnt_locked & MNT_LOCKED)
         return -EINVAL;
     if ((flags & IR0_MNT_FORCE) && !sb_admin(victim->sb))
         return -EPERM;
-    if (strcmp(mount_path, "/") == 0)
-    {
-        struct vfs_mount *under;
-
-        /*
-         * Linux pivot_root(".", "."): the old root is stacked on /.
-         * umount2(".", MNT_DETACH) peels that top mount. A lone root
-         * stays busy.
-         */
-        under = NULL;
-        for (m = *mount_head(); m; m = m->next)
-        {
-            if (m != victim && strcmp(m->path, "/") == 0)
-            {
-                under = m;
-                break;
-            }
-        }
-        if (!under)
-            return -EBUSY;
-    }
+    /*
+     * Linux pivot_root(".", "."): the old root is stacked on /.
+     * umount2(".", MNT_DETACH) peels that top mount. A lone root
+     * stays busy.
+     */
+    parent = victim->mnt_parent;
+    if (!parent)
+        return -EBUSY;
 
     if (flags & IR0_MNT_DETACH)
     {
-        while ((below = vfs_mount_below(victim)))
-            vfs_detach_mount(below, mount_path, scratch);
-        vfs_detach_mount(victim, mount_path, scratch);
+        while (victim->mnt_mounts)
+        {
+            for (m = victim->mnt_mounts; m->mnt_mounts; m = m->mnt_mounts)
+                ;
+            vfs_detach_mount(m);
+        }
+        vfs_detach_mount(victim);
         return 0;
     }
     if (vfs_mount_busy(victim))
@@ -1595,304 +1453,184 @@ static int vfs_umount_locked(const char *path, int flags)
         victim->mnt_expiry_mark = 1;
         return -EAGAIN;
     }
-    if (!vfs_unhash_idle(victim))
-        return -EBUSY;
-    /* A walk that left it just now can have opened a file: then it waits. */
-    vfs_mount_drop(victim);
-    propagate_umount(find_mount(mount_path), mount_path, scratch);
+    dentry = dget(victim->mnt_mountpoint);
+    if (vfs_unhash_idle(victim))
+    {
+        /* A walk that left it just now can have opened a file: then it waits. */
+        vfs_mount_drop(victim);
+        propagate_umount(parent, dentry);
+    }
+    else
+    {
+        ret = -EBUSY;
+    }
+    dput(dentry);
+    return ret;
+}
+
+/*
+ * @m goes from where it is to @dentry of @parent (Linux
+ * mnt_change_mountpoint()), or becomes the root of the caller's namespace.
+ */
+static int mnt_move(struct vfs_mount *m, struct vfs_mount *parent,
+                    struct dentry *dentry)
+{
+    unsigned long flags;
+    int ret = parent ? d_set_mounted(dentry) : 0;
+    struct dentry *old;
+
+    if (ret != 0)
+        return ret;
+    dget(parent ? dentry : NULL);
+    flags = mount_write_lock();
+    old = mnt_unhang(m);
+    if (parent)
+        mnt_hang(m, parent, dentry);
+    else
+        WRITE_ONCE(current_mnt_ns()->root, m);
+    mount_write_unlock(flags);
+    mountpoint_put(old);
     return 0;
 }
 
-/* Rewrite @m's path from prefix @from to @to. namespace locked. */
-static int vfs_mount_rebase_path(struct vfs_mount *m, const char *from,
-                                 const char *to, char *scratch)
+/* @top and all the mounts below it, each after what it is on, into @out. */
+static size_t mount_tree(struct vfs_mount *top, struct vfs_mount **out)
 {
-    size_t flen = strlen(from);
-    size_t tlen = strlen(to);
-    const char *suf = "";
-    size_t slen;
-    int n;
+    struct vfs_mount *m;
+    size_t n = 1;
+    size_t i;
 
-    if (strcmp(m->path, from) != 0)
-        suf = m->path + flen;
-    slen = strlen(suf);
-    if (tlen + slen >= VFS_PATH_MAX)
-        return -ENAMETOOLONG;
-    n = snprintf(scratch, VFS_PATH_MAX, "%s%s", to, suf);
-    if (n < 0 || (size_t)n >= VFS_PATH_MAX)
-        return -ENAMETOOLONG;
-    memcpy(m->path, scratch, (size_t)n + 1);
-    return 0;
+    out[0] = top;
+    for (i = 0; i < n; i++)
+        for (m = out[i]->mnt_mounts; m; m = m->mnt_child)
+            out[n++] = m;
+    return n;
 }
 
 int vfs_move_mount(const char *source, const char *target)
 {
     namespace_t ns_held __free(namespace) = namespace_begin();
-    char *src_path __free(kfree) = kmalloc(VFS_PATH_MAX);
-    char *dst_path __free(kfree) = kmalloc(VFS_PATH_MAX);
-    char *scratch __free(kfree) = kmalloc(VFS_PATH_MAX);
+    struct dentry *dentry __free(dput) = NULL;
     struct vfs_mount **tree __free(kfree) = NULL;
     struct vfs_mount *victim;
     struct vfs_mount *parent;
-    struct vfs_mount *m;
-    size_t n = 0;
-    size_t cap = 1;
-    unsigned long flags;
+    struct vfs_mount *on;
+    struct dentry *old;
     int ret;
 
-    if (!src_path || !dst_path || !scratch)
-        return -ENOMEM;
     if (!source || !target)
         return -EINVAL;
     if (!may_mount())
         return -EPERM;
 
-    ret = vfs_validate_path(source);
+    ret = mount_root_path(source, LOOKUP_FOLLOW, &victim);
     if (ret == 0)
-        ret = vfs_validate_path(target);
+        ret = mount_path(target, LOOKUP_FOLLOW, &on, &dentry);
     if (ret != 0)
         return ret;
-
-    normalize_mount_path(source, src_path, VFS_PATH_MAX);
-    normalize_mount_path(target, dst_path, VFS_PATH_MAX);
-    if (strcmp(src_path, "/") == 0 || strcmp(src_path, dst_path) == 0)
-        return -EINVAL;
-    if (vfs_path_at_or_below(dst_path, src_path))
-        return -ELOOP;
-
-    victim = mount_at(src_path);
-    if (!victim || (victim->mnt_locked & MNT_LOCKED))
-        return -EINVAL;
-    {
-        stat_t st;
-
-        ret = vfs_stat(dst_path, &st);
-        if (ret != 0)
-            return ret;
-        if (!S_ISDIR(st.st_mode))
-            return -ENOTDIR;
-    }
-
-    /* Linux do_move_mount(): the mount this one sits on must not be shared. */
     parent = victim->mnt_parent;
-    if (parent && parent->mnt_group_id)
+    if (!parent || (victim->mnt_locked & MNT_LOCKED) ||
+        (on == victim && dentry == victim->mnt_root))
+        return -EINVAL;
+    if (vfs_mnt_under(on, victim))
+        return -ELOOP;
+    if (S_ISDIR(dentry->d_inode->i_mode) !=
+        S_ISDIR(victim->mnt_root->d_inode->i_mode))
+        return -ENOTDIR;
+    /* Linux do_move_mount(): the mount this one sits on must not be shared. */
+    if (parent->mnt_group_id)
         return -EINVAL;
 
-    for (m = *mount_head(); m; m = m->next)
-    {
-        if (m != victim && vfs_mnt_under(m, victim))
-            cap++;
-    }
-    tree = kmalloc(cap * sizeof(*tree));
+    tree = kmalloc(mount_count() * sizeof(*tree));
     if (!tree)
         return -ENOMEM;
-    tree[n++] = victim;
-    for (m = *mount_head(); m; m = m->next)
+    /* Its old place stays a mountpoint until there is no way back. */
+    old = dget(victim->mnt_mountpoint);
+    ret = d_set_mounted(old);
+    if (ret != 0)
     {
-        if (m != victim && vfs_mnt_under(m, victim))
-            tree[n++] = m;
+        dput(old);
+        return ret;
     }
-
-    flags = mount_write_lock();
-    for (n = 0; n < cap; n++)
+    ret = mnt_move(victim, on, dentry);
+    if (ret == 0)
     {
-        ret = vfs_mount_rebase_path(tree[n], src_path, dst_path, scratch);
+        ret = propagate_mnt(tree, mount_tree(victim, tree));
         if (ret != 0)
-        {
-            while (n > 0)
-            {
-                n--;
-                (void)vfs_mount_rebase_path(tree[n], dst_path, src_path,
-                                            scratch);
-            }
-            mount_write_unlock(current_mnt_ns(), flags);
-            return ret;
-        }
+            (void)mnt_move(victim, parent, old);
     }
-    victim->mnt_parent = vfs_parent_for_new(current_mnt_ns(), victim->path,
-                                            victim);
-    mount_write_unlock(current_mnt_ns(), flags);
-    ret = vfs_mount_propagate(tree, cap);
+    mountpoint_put(old);
     if (ret == 0)
         vfs_mnt_ns_changed();
     return ret;
 }
 
-static int vfs_pivot_mount_path(const struct vfs_mount *m,
-                                const struct vfs_mount *new_mount,
-                                const char *new_root, const char *old_root,
-                                char *out, size_t out_size)
-{
-    const char *suffix;
-    size_t old_len;
-    size_t suffix_len;
-
-    if (m == new_mount)
-    {
-        if (out_size < 2)
-            return -ENAMETOOLONG;
-        out[0] = '/';
-        out[1] = '\0';
-        return 0;
-    }
-    if (vfs_path_below(m->path, new_root))
-    {
-        suffix = m->path + strlen(new_root);
-        if (strlen(suffix) + 1 > out_size)
-            return -ENAMETOOLONG;
-        memcpy(out, suffix, strlen(suffix) + 1);
-        return 0;
-    }
-
-    suffix = strcmp(m->path, "/") == 0 ? "" : m->path;
-    old_len = strlen(old_root);
-    suffix_len = strlen(suffix);
-    if (old_len + suffix_len + 1 > out_size)
-        return -ENAMETOOLONG;
-    memcpy(out, old_root, old_len);
-    memcpy(out + old_len, suffix, suffix_len + 1);
-    return 0;
-}
-
 int vfs_pivot_root(const char *new_root, const char *put_old)
 {
     namespace_t ns_held __free(namespace) = namespace_begin();
-    char *new_path __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!new_path)
-        return -ENOMEM;
-    char *old_path __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!old_path)
-        return -ENOMEM;
-    char *candidate __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!candidate)
-        return -ENOMEM;
-    char *other_path __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!other_path)
-        return -ENOMEM;
-    struct vfs_mount *new_mount;
-    struct vfs_mount *m;
-    struct vfs_mount *other;
-    stat_t st;
-    size_t new_len;
+    struct dentry *old_dentry __free(dput) = NULL;
+    struct dentry *place __free(dput) = NULL;
+    struct mnt_namespace *ns = current_mnt_ns();
+    struct path old_fs_root;
+    struct path new_fs_root;
+    struct vfs_mount *new_mnt;
+    struct vfs_mount *root;
+    struct vfs_mount *on;
     unsigned long flags;
+    int ret;
 
     if (!new_root || !put_old)
         return -EINVAL;
     if (!may_mount())
         return -EPERM;
-    if (vfs_validate_path(new_root) != 0 || vfs_validate_path(put_old) != 0)
-        return -EINVAL;
-    normalize_mount_path(new_root, new_path, VFS_PATH_MAX);
-    normalize_mount_path(put_old, old_path, VFS_PATH_MAX);
-    if (strcmp(new_path, "/") == 0)
+    root = root_mnt_rcu();
+    ret = mount_root_path(new_root, LOOKUP_FOLLOW, &new_mnt);
+    if (ret == 0)
+        ret = mount_path(put_old, LOOKUP_FOLLOW, &on, &old_dentry);
+    if (ret != 0)
+        return ret;
+    if (!root || new_mnt == root)
         return -EBUSY;
-    new_len = strlen(new_path);
-    /* pivot_root(2): put_old is at or underneath new_root. */
-    if (strcmp(old_path, new_path) != 0 &&
-        (strncmp(old_path, new_path, new_len) != 0 ||
-         old_path[new_len] != '/'))
+    if (new_mnt->mnt_locked & MNT_LOCKED)
         return -EINVAL;
-    if (vfs_stat(new_path, &st) != 0 || !S_ISDIR(st.st_mode) ||
-        vfs_stat(old_path, &st) != 0 || !S_ISDIR(st.st_mode))
+    if (!S_ISDIR(new_mnt->mnt_root->d_inode->i_mode) ||
+        !S_ISDIR(old_dentry->d_inode->i_mode))
         return -ENOTDIR;
-    if (!mount_at("/"))
-        return -EINVAL;
-    new_mount = mount_at(new_path);
-    if (!new_mount || (new_mount->mnt_locked & MNT_LOCKED))
+    /* pivot_root(2): put_old is at or underneath new_root. */
+    if (!vfs_mnt_under(on, new_mnt))
         return -EINVAL;
 
-    /*
-     * systemd mount_switch_root() calls pivot_root(".", ".") after
-     * chdir(new_root). The old root then stacks on / until umount.
-     */
-    if (strcmp(old_path, new_path) == 0)
+    old_fs_root.mnt = root;
+    old_fs_root.dentry = root->mnt_root;
+    /* The new root takes the place of the old one, and that goes on it. */
+    place = dget(root->mnt_mountpoint);
+    ret = mnt_move(new_mnt, root->mnt_parent, place);
+    if (ret == 0)
+        ret = mnt_move(root, on, old_dentry);
+    if (ret != 0)
+        return ret;
+    if (on == new_mnt && old_dentry == new_mnt->mnt_root)
     {
-        struct path old_fs_root;
-        struct path new_fs_root;
-        struct vfs_mount *old_root_mnt = mount_at("/");
+        /*
+         * systemd mount_switch_root() calls pivot_root(".", ".") after
+         * chdir(new_root): the old root is over the new one until umount.
+         * Of two on one place, readers of the table take the last.
+         */
         struct vfs_mount **link;
-        size_t prefix = strlen(new_path);
 
-        if (!old_root_mnt || old_root_mnt == new_mount)
-            return -EBUSY;
-        old_fs_root.mnt = old_root_mnt;
-        old_fs_root.dentry = old_root_mnt->mnt_root;
         flags = mount_write_lock();
-        for (m = *mount_head(); m; m = m->next)
-        {
-            if (m == new_mount)
-            {
-                m->path[0] = '/';
-                m->path[1] = '\0';
-            }
-            else if (vfs_path_below(m->path, new_path))
-            {
-                const char *suffix = m->path + prefix;
-
-                /* Shorter than it was. */
-                memmove(m->path, suffix, strlen(suffix) + 1);
-            }
-        }
-        new_mount->mnt_parent = NULL;
-        old_root_mnt->mnt_parent = new_mount;
-        for (link = mount_head(); *link != old_root_mnt; link = &(*link)->next)
+        for (link = &ns->mounts; *link != root; link = &(*link)->next)
             ;
-        *link = old_root_mnt->next;
-        old_root_mnt->next = *mount_head();
-        *mount_head() = old_root_mnt;
-        mount_write_unlock(current_mnt_ns(), flags);
-        new_fs_root.mnt = mntget(new_mount);
-        new_fs_root.dentry = dget(new_mount->mnt_root);
-        chroot_fs_refs(&old_fs_root, &new_fs_root);
-        path_put(&new_fs_root);
-        return 0;
+        *link = root->next;
+        root->next = ns->mounts;
+        ns->mounts = root;
+        mount_write_unlock(flags);
     }
-
-    for (m = *mount_head(); m; m = m->next)
-    {
-        int ret = vfs_pivot_mount_path(m, new_mount, new_path,
-                                       old_path + new_len,
-                                       candidate, VFS_PATH_MAX);
-        if (ret != 0)
-            return ret;
-        for (other = *mount_head(); other != m; other = other->next)
-        {
-            ret = vfs_pivot_mount_path(other, new_mount, new_path,
-                                       old_path + new_len,
-                                       other_path, VFS_PATH_MAX);
-            if (ret != 0)
-                return ret;
-            if (strcmp(candidate, other_path) == 0)
-                return -EBUSY;
-        }
-    }
-
-    {
-        struct path old_fs_root;
-        struct path new_fs_root;
-        struct vfs_mount *old_root_mnt = mount_at("/");
-
-        old_fs_root.mnt = old_root_mnt;
-        old_fs_root.dentry = old_root_mnt ? old_root_mnt->mnt_root : NULL;
-        flags = mount_write_lock();
-        for (m = *mount_head(); m; m = m->next)
-        {
-            /* It fitted in the look above. */
-            (void)vfs_pivot_mount_path(m, new_mount, new_path,
-                                       old_path + new_len,
-                                       candidate, VFS_PATH_MAX);
-            strncpy(m->path, candidate, sizeof(m->path) - 1);
-            m->path[sizeof(m->path) - 1] = '\0';
-        }
-        for (m = *mount_head(); m; m = m->next)
-            m->mnt_parent = vfs_parent_for_new(current_mnt_ns(), m->path, m);
-        mount_write_unlock(current_mnt_ns(), flags);
-        /* Linux path_pivot_root(): tasks on the old root take the new one. */
-        new_fs_root.mnt = mntget(new_mount);
-        new_fs_root.dentry = dget(new_mount->mnt_root);
-        chroot_fs_refs(&old_fs_root, &new_fs_root);
-        path_put(&new_fs_root);
-    }
+    /* Linux path_pivot_root(): tasks on the old root take the new one. */
+    new_fs_root.mnt = mntget(new_mnt);
+    new_fs_root.dentry = dget(new_mnt->mnt_root);
+    chroot_fs_refs(&old_fs_root, &new_fs_root);
+    path_put(&new_fs_root);
     vfs_mnt_ns_changed();
     return 0;
 }
@@ -2047,8 +1785,7 @@ static void vfs_drop_mnt_ns_mounts(struct mnt_namespace *ns)
             link = &m->next;
             continue;
         }
-        *link = m->next;
-        vfs_mount_drop(m);
+        mnt_remove(ns, m);
     }
 }
 
@@ -2066,8 +1803,51 @@ struct vfs_mount *vfs_mount_copy(const struct vfs_mount *m)
     if (c->sb)
         c->sb->s_count++;
     c->mnt_root = dget(m->mnt_root);
+    c->mnt_parent = NULL;
+    c->mnt_mountpoint = NULL;
+    c->mnt_mounts = NULL;
+    c->mnt_child = NULL;
     c->next = NULL;
     return c;
+}
+
+/* The copies of @ns, which nobody sees yet, go. */
+static void mnt_ns_discard(struct mnt_namespace *ns)
+{
+    struct vfs_mount *m;
+
+    while ((m = ns->mounts) != NULL)
+    {
+        ns->mounts = m->next;
+        mnt_discard(m);
+    }
+}
+
+/*
+ * @new has a copy of each mount of @old, in the same order: each goes on the
+ * copy of what the other is on.
+ */
+static int mnt_ns_copy_tree(const struct mnt_namespace *old,
+                            struct mnt_namespace *new)
+{
+    const struct vfs_mount *om;
+    const struct vfs_mount *o;
+    struct vfs_mount *nm;
+    struct vfs_mount *n;
+    int ret = 0;
+
+    for (om = old->mounts, nm = new->mounts; om && ret == 0;
+         om = om->next, nm = nm->next)
+    {
+        if (om == old->root)
+            new->root = nm;
+        for (o = old->mounts, n = new->mounts; o && o != om->mnt_parent;
+             o = o->next, n = n->next)
+            ;
+        if (o)
+            ret = mnt_place(nm, n, om->mnt_mountpoint);
+    }
+    return ret;
 }
 
 int copy_mnt_ns(unsigned long flags, struct user_namespace *user_ns,
@@ -2104,11 +1884,7 @@ int copy_mnt_ns(unsigned long flags, struct user_namespace *user_ns,
 
         if (!c)
         {
-            while ((c = ns->mounts) != NULL)
-            {
-                ns->mounts = c->next;
-                vfs_mount_free(c);
-            }
+            mnt_ns_discard(ns);
             namespace_unlock();
             ns_common_free(&ns->ns);
             kfree(ns);
@@ -2117,38 +1893,19 @@ int copy_mnt_ns(unsigned long flags, struct user_namespace *user_ns,
         *tail = c;
         tail = &c->next;
     }
-    /* clone_mnt() keeps the tree: each copy's parent is the copy of the old. */
+    if (mnt_ns_copy_tree(old, ns) != 0)
     {
-        const struct vfs_mount *om;
-        struct vfs_mount *nm;
-
-        for (om = old->mounts, nm = ns->mounts; om && nm;
-             om = om->next, nm = nm->next)
-        {
-            const struct vfs_mount *op = om->mnt_parent;
-            const struct vfs_mount *o;
-            struct vfs_mount *n;
-
-            nm->mnt_parent = NULL;
-            if (!op)
-                continue;
-            for (o = old->mounts, n = ns->mounts; o && n;
-                 o = o->next, n = n->next)
-            {
-                if (o == op)
-                {
-                    nm->mnt_parent = n;
-                    break;
-                }
-            }
-        }
+        mnt_ns_discard(ns);
+        namespace_unlock();
+        ns_common_free(&ns->ns);
+        kfree(ns);
+        return -ENOMEM;
     }
     if (user_ns != old->ns.user_ns)
         lock_mnt_tree(ns);
     if (new_fs)
         fs_struct_remap_mounts(new_fs, old->mounts, ns->mounts);
     vfs_drop_mnt_ns_mounts(ns);
-    mount_write_unlock(ns, mount_write_lock()); /* its filter */
     ns->next_ns = mnt_ns_list;
     mnt_ns_list = ns;
     namespace_unlock();
@@ -2239,14 +1996,10 @@ static void vfs_mount_set_propagation(struct vfs_mount *m, unsigned long type)
 int vfs_change_propagation(const char *path, unsigned long flags)
 {
     namespace_t ns_held __free(namespace) = namespace_begin();
-    char *mount_path __free(kfree) = kmalloc(VFS_PATH_MAX);
     unsigned long type = flags & IR0_MS_PROPAGATION;
     struct vfs_mount *top;
-    size_t len;
     int ret;
 
-    if (!mount_path)
-        return -ENOMEM;
     if (!path)
         return -EINVAL;
     if (!may_mount())
@@ -2254,15 +2007,10 @@ int vfs_change_propagation(const char *path, unsigned long flags)
     /* Linux flags_to_propagation_type(): exactly one type. */
     if (!type || (type & (type - 1)))
         return -EINVAL;
-    ret = vfs_validate_path(path);
+    /* Linux do_change_type(): only the root of a mount. */
+    ret = mount_root_path(path, LOOKUP_FOLLOW, &top);
     if (ret != 0)
         return ret;
-    normalize_mount_path(path, mount_path, VFS_PATH_MAX);
-    /* Linux do_change_type(): only the root of a mount. */
-    len = strlen(mount_path);
-    top = mount_at(mount_path);
-    if (!top)
-        return -EINVAL;
     vfs_mount_set_propagation(top, type);
     if (!(flags & IR0_MS_REC))
     {
@@ -2271,8 +2019,7 @@ int vfs_change_propagation(const char *path, unsigned long flags)
     }
     for (struct vfs_mount *m = *mount_head(); m; m = m->next)
     {
-        if (m != top && (len == 1 || (strncmp(m->path, mount_path, len) == 0 &&
-                                      m->path[len] == '/')))
+        if (m != top && vfs_mnt_under(m, top))
             vfs_mount_set_propagation(m, type);
     }
     vfs_mnt_ns_changed();

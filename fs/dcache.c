@@ -228,6 +228,9 @@ struct dentry *d_lookup_rcu(struct dentry *parent, const char *name, size_t len,
 	const unsigned int hash = d_hash_of(parent, name, len);
 	struct dentry *d;
 
+	/* The filesystem is asked each time; then d_add(). */
+	if (parent->d_sb->s_flags & SB_NOCACHE)
+		return NULL;
 	for (d = rcu_dereference(dcache[hash % DCACHE_BUCKETS]); d;
 	     d = rcu_dereference(d->d_hnext))
 	{
@@ -331,17 +334,11 @@ void d_trim(void)
 	} while (victim);
 }
 
-/*
- * dcache_lock held. Put @d where d_lookup() finds it, if its filesystem is
- * cached: only a name under a reachable parent is worth keeping.
- */
-static void d_rehash(struct dentry *d)
+/* dcache_lock held. Put @d in the hash, which holds it, and in the LRU. */
+static void __d_rehash(struct dentry *d)
 {
 	unsigned int b = d->d_hash % DCACHE_BUCKETS;
 
-	if ((d->d_sb->s_flags & SB_NOCACHE) ||
-	    (!(d->d_parent->d_flags & DCACHE_HASHED) && d->d_parent->d_parent))
-		return;
 	WRITE_ONCE(d->d_flags, d->d_flags | DCACHE_HASHED);
 	refcount_inc(&d->d_count);
 	d->d_hnext = dcache[b];
@@ -350,10 +347,62 @@ static void d_rehash(struct dentry *d)
 	dcache_nr++;
 }
 
+/*
+ * The same if its filesystem is cached: only a name under a reachable parent
+ * is worth keeping.
+ */
+static void d_rehash(struct dentry *d)
+{
+	if ((d->d_sb->s_flags & SB_NOCACHE) ||
+	    (!(d->d_parent->d_flags & DCACHE_HASHED) && d->d_parent->d_parent))
+		return;
+	__d_rehash(d);
+}
+
+int d_set_mounted(struct dentry *dentry)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&dcache_lock);
+	struct dentry *d;
+	int ret = 0;
+
+	if (dentry->d_sb->s_flags & SB_NOCACHE)
+	{
+		/* Found by d_add() only: every name on the way has to be. */
+		for (d = dentry; d->d_parent; d = d->d_parent)
+			if (!(d->d_flags & DCACHE_HASHED))
+				__d_rehash(d);
+	}
+	else if (dentry->d_parent && !(dentry->d_flags & DCACHE_HASHED))
+	{
+		ret = -ENOENT;
+	}
+	if (ret == 0)
+		atomic_add(1, &dentry->d_mounted);
+	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
+	return ret;
+}
+
+void d_clear_mounted(struct dentry *dentry)
+{
+	atomic_sub(1, &dentry->d_mounted);
+}
+
+/*
+ * dcache_lock held. @d, in the hash for a mount, is still what a filesystem
+ * that is not cached calls @inode.
+ */
+static bool d_still_mounted(const struct dentry *d, const struct inode *inode)
+{
+	return inode && d->d_inode && inode->i_ino == d->d_inode->i_ino &&
+	       ((inode->i_mode ^ d->d_inode->i_mode) & S_IFMT) == 0 &&
+	       (d_mountpoint(d) || atomic_read(&d->d_children) != 0);
+}
+
 struct dentry *d_add(struct dentry *parent, const char *name, size_t len,
 		     struct inode *inode)
 {
 	unsigned int hash = d_hash_of(parent, name, len);
+	struct dentry *stale = NULL;
 	struct dentry *found;
 	unsigned long flags;
 	struct dentry *d;
@@ -375,6 +424,12 @@ struct dentry *d_add(struct dentry *parent, const char *name, size_t len,
 
 	flags = ir0_spin_lock_irqsave(&dcache_lock);
 	found = d_find(parent, name, len, hash);
+	if (found && (d->d_sb->s_flags & SB_NOCACHE) &&
+	    !d_still_mounted(found, inode))
+	{
+		stale = d_unhash(found) ? found : NULL;
+		found = NULL;
+	}
 	if (found)
 	{
 		/* Another lookup cached the name first: use that one. */
@@ -388,6 +443,7 @@ struct dentry *d_add(struct dentry *parent, const char *name, size_t len,
 	atomic_add(1, &parent->d_children);
 	d_rehash(d);
 	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
+	d_kill_list(stale);
 	return d;
 }
 

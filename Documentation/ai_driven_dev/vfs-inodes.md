@@ -233,7 +233,12 @@ globals are rows of `tests/tools/smp_entry_gate/global_state.tsv` (SMP-0).
      and says the number of its root, `kill_sb(sb)` lets it go; `mount`,
      `umount`, `parse_options`, every table of mounts by path and
      the `stat` by path are gone. `open_inode` gets the directory inode and the
-     name. A mount keeps `root_path`, what it shows of its filesystem.
+     name. A mount has no names either: it hangs from a dentry of the mount
+     it is on (`mnt_parent`, `mnt_mountpoint`), as in Linux, so it follows
+     when a directory above it is renamed. `/proc/<pid>/mountinfo` makes the
+     names when it is read. `d_mounted` of a dentry says whether a walk has
+     to look for a mount at all. The mountpoint has to exist: the boot makes
+     `/proc`, `/heart` and `/sys` if the root has none and can be written.
   4. *Done:* the tables have the names of Linux. A `file_system_type`
      gives `super_operations` (statfs, remount, the life of an inode),
      `inode_operations` (names and attributes) and `inode_io_operations`

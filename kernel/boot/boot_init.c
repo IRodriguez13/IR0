@@ -67,6 +67,7 @@
 #include <ir0/filemap.h>
 #include <ir0/direct_map.h>
 #include <ir0/devfs.h>
+#include <ir0/heartfs.h>
 #include <ir0/vdso.h>
 #include "boot_init.h"
 
@@ -240,9 +241,13 @@ void boot_rootfs_init(void)
 	vfs_init_root();
 	klog_info("FILESYSTEM", "Registered and Initialized OK");
 
+	/* Most roots have them; a mount needs its directory. */
+	(void)vfs_mkdir("/proc", 0555);
+	(void)vfs_mkdir("/heart", 0555);
+	(void)vfs_mkdir("/sys", 0555);
 	if (vfs_mount("proc", "/proc", "proc", NULL) != 0)
 		klog_warn("BOOT", "proc mount at /proc failed");
-	if (vfs_mount("heartfs", "/heart", "heartfs", NULL) != 0)
+	if (heartfs_mount() != 0)
 		klog_warn("BOOT", "heartfs mount at /heart failed");
 	if (ksysfs_init() != 0)
 		klog_warn("BOOT", "/sys/kernel entries missing");

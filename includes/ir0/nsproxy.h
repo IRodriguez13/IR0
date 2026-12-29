@@ -160,5 +160,7 @@ int ns_task_inode(struct process *task, const struct proc_ns_operations *ops,
 int ns_open_inode(struct inode *inode, int flags);
 /* mount(2) MS_BIND of the nsfs inode @inode on the file @target. */
 int ns_bind_mount(struct inode *inode, const char *target);
+/* "mnt:[4026531840]": what @ns is called, as snprintf(). */
+int ns_name(char *buf, size_t count, const struct ns_common *ns);
 
 #endif /* _IR0_NSPROXY_H */

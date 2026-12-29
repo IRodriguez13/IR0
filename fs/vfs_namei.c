@@ -315,43 +315,24 @@ static int lookup_child(struct dentry *dir, const char *name, size_t len,
     return ret;
 }
 
-bool vfs_dir_is_empty(struct dentry *root, const char *rel)
+bool vfs_dir_is_empty(struct dentry *dir)
 {
     /* With "." and "..", when the filesystem lists them. */
     const int max = 3;
     struct vfs_dirent *entries __free(kfree) = kcalloc(max, sizeof(*entries));
-    struct dentry *d = dget(root);
-    struct dentry *child;
-    bool empty = false;
-    int ret = 0;
+    bool empty;
+    int ret;
     int i;
 
-    while (ret == 0 && d->d_inode && *rel)
-    {
-        size_t len = 0;
-
-        while (rel[len] && rel[len] != '/')
-            len++;
-        if (len > 0)
-            ret = lookup_child(d, rel, len, 0, &child);
-        if (len > 0 && ret == 0)
-        {
-            dput(d);
-            d = child;
-        }
-        rel += len + (rel[len] == '/');
-    }
-    if (ret == 0 && entries && d->d_inode && S_ISDIR(d->d_inode->i_mode))
-    {
-        dir_lock_shared(d->d_inode);
-        ret = d->d_sb->i_op->readdir(d->d_inode, entries, max);
-        dir_unlock_shared(d->d_inode);
-        empty = ret >= 0;
-        for (i = 0; i < ret; i++)
-            if (strcmp(entries[i].name, ".") && strcmp(entries[i].name, ".."))
-                empty = false;
-    }
-    dput(d);
+    if (!entries || !S_ISDIR(dir->d_inode->i_mode))
+        return false;
+    dir_lock_shared(dir->d_inode);
+    ret = dir->d_sb->i_op->readdir(dir->d_inode, entries, max);
+    dir_unlock_shared(dir->d_inode);
+    empty = ret >= 0;
+    for (i = 0; i < ret; i++)
+        if (strcmp(entries[i].name, ".") && strcmp(entries[i].name, ".."))
+            empty = false;
     return empty;
 }
 
@@ -390,40 +371,54 @@ static int nd_splice(struct nameidata *nd, const char *rest)
     return 0;
 }
 
+/* The mount on @d, which the walk met in its directory, or NULL. */
+static struct vfs_mount *nd_mounted(const struct nameidata *nd,
+                                    const struct dentry *d)
+{
+    struct vfs_mount *m;
+
+    if (!d_mountpoint(d))
+        return NULL;
+    m = nd->rcu ? lookup_mnt_rcu(nd_mnt(nd), d) : lookup_mnt(nd_mnt(nd), d);
+    if (m && m->mnt_expiry_mark && !(nd->flags & LOOKUP_NO_EXPIRE))
+        m->mnt_expiry_mark = 0;
+    return m;
+}
+
 /*
- * What the walk meets as @name, @len bytes and the end of nd->path: what is
- * mounted there, in @mnt, or what the directory has. With references, but in
- * an RCU walk, which this may end.
+ * What the walk meets as @name, @len bytes: what the directory has, or the
+ * root of what is mounted on that, in @mnt. With references, but in an RCU
+ * walk, which this may end.
  */
 static int nd_step(struct nameidata *nd, const char *name, size_t len,
                    struct vfs_mount **mnt, struct dentry **child)
 {
-    struct vfs_mount *m = nd->rcu ? lookup_mnt_rcu(nd->path) :
-                                    lookup_mnt(nd->path);
+    struct dentry *d;
     int ret;
 
-    *mnt = m;
-    if (m)
-    {
-        /* A mount point: the walk goes on in the mounted filesystem. */
-        if (m->mnt_expiry_mark)
-            m->mnt_expiry_mark = 0;
-        *child = nd->rcu ? m->mnt_root : dget(m->mnt_root);
-        if (*child)
-            return 0;
-        nd_put(nd, NULL, m);
-        return -ENODEV;
-    }
+    *mnt = NULL;
     if (nd->rcu)
     {
         *child = d_lookup_rcu(nd_top(nd), name, len, nd->d_seq);
         if (*child)
+        {
+            *mnt = nd_mounted(nd, *child);
+            if (*mnt)
+                *child = (*mnt)->mnt_root;
             return 0;
+        }
         ret = nd_unlazy(nd);
         if (ret != 0)
             return ret;
     }
-    return lookup_child(nd_top(nd), name, len, nd->flags, child);
+    ret = lookup_child(nd_top(nd), name, len, nd->flags, &d);
+    if (ret != 0)
+        return ret;
+    *mnt = nd_mounted(nd, d);
+    *child = *mnt ? dget((*mnt)->mnt_root) : d;
+    if (*mnt)
+        dput(d);
+    return 0;
 }
 
 static int path_walk(const char *path, unsigned int flags, struct nameidata *nd)
@@ -467,12 +462,12 @@ static int path_walk(const char *path, unsigned int flags, struct nameidata *nd)
         nd->rcu = 1;
         nd->m_seq = mount_seq_begin();
         nd->d_seq = d_seq_begin();
-        m = lookup_mnt_rcu("/");
+        m = root_mnt_rcu();
         child = m ? m->mnt_root : NULL;
     }
     else
     {
-        m = lookup_mnt("/");
+        m = root_mnt();
         child = m ? dget(m->mnt_root) : NULL;
     }
     if (!child)
@@ -878,19 +873,21 @@ int vfs_name_get(const char *path, unsigned int flags, struct vfs_name *n)
     if (ret != 0)
         return ret;
     n->path = n->nd.w->todo;
-    n->mounted = lookup_mnt(n->path);
+    /* What has a mount on it is cached, where anything is. */
+    if ((flags & LOOKUP_LOCK) && !(n->nd.dentry->d_sb->s_flags & SB_NOCACHE))
+        n->dentry = d_lookup(n->nd.dentry, n->nd.last, strlen(n->nd.last));
+    else
+        ret = lookup_child(n->nd.dentry, n->nd.last, strlen(n->nd.last), 0,
+                           &n->dentry);
+    if (ret != 0 || !n->dentry)
+        return ret;
+    n->mounted = lookup_mnt(n->nd.mnt, n->dentry);
     if (n->mounted)
     {
+        dput(n->dentry);
         n->dentry = dget(n->mounted->mnt_root);
-        return n->dentry ? 0 : -ENODEV;
     }
-    if (flags & LOOKUP_LOCK)
-    {
-        n->dentry = d_lookup(n->nd.dentry, n->nd.last, strlen(n->nd.last));
-        return 0;
-    }
-    return lookup_child(n->nd.dentry, n->nd.last, strlen(n->nd.last), 0,
-                        &n->dentry);
+    return 0;
 }
 
 /* The directory that holds @n. */
@@ -928,6 +925,9 @@ static void name_unlocked(struct vfs_name *n)
     dput(n->stale);
     n->stale = NULL;
     d_trim();
+    /* Other namespaces may have mounts on what is no more. */
+    if (n->dentry && d_mountpoint(n->dentry) && d_is_dead(n->dentry))
+        detach_mounts(n->dentry);
     if (n->made)
         fsnotify_create(n->path);
     n->made = false;
@@ -1116,7 +1116,7 @@ static int may_delete(const struct vfs_name *n, bool isdir)
         return -ENOTDIR;
     if (!isdir && S_ISDIR(inode->i_mode))
         return -EISDIR;
-    if (n->mounted || vfs_is_mountpoint(n->path))
+    if (n->mounted || is_local_mountpoint(n->dentry))
         return -EBUSY;
     /* An active swap file stays named until swapoff (Linux ETXTBSY). */
     return ir0_swap_path_busy(n->path) ? -ETXTBSY : 0;

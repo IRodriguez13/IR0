@@ -16,6 +16,8 @@
 #include <fs/vfs.h>
 #include <ir0/cred.h>
 #include <ir0/errno.h>
+#include <ir0/fs_struct.h>
+#include <ir0/heartfs.h>
 #include <ir0/kmem.h>
 #include <ir0/libfs.h>
 #include <ir0/open_flags.h>
@@ -502,17 +504,9 @@ static const struct inode_io_operations heartfs_io_ops = {
     .truncate = heart_truncate,
 };
 
-/*
- * /heart/dennis stays on the filesystem that holds it (disk, with an
- * optional 9p share at /heart/dennis/src): bind it before /heart covers it.
- */
 static int heartfs_fill_super(struct super_block *sb, const struct fs_context *fc)
 {
-    int ret = vfs_bind_mount(HEART_DENNIS, HEART_DENNIS, 0);
-
     (void)fc;
-    if (ret != 0 && ret != -EBUSY)
-        return ret;
     sb->s_root_name = HEART_ROOT;
     heart_fill_meta_buffers();
     return 0;
@@ -542,3 +536,20 @@ struct file_system_type heartfs_fs_type = {
     .io_op = &heartfs_io_ops,
     .fill_super = heartfs_fill_super,
 };
+
+/*
+ * /heart/dennis is a directory of the disk, if that has one (with an optional
+ * 9p share at /heart/dennis/src): looked up before /heart covers it, and then
+ * shown on the one of heartfs.
+ */
+int heartfs_mount(void)
+{
+    struct path disk = { 0 };
+    int kept = kern_path(HEART_DENNIS, &disk) == 0;
+    int ret = vfs_mount("heartfs", HEART_ROOT, "heartfs", NULL);
+
+    if (ret == 0 && kept)
+        ret = vfs_bind_path(&disk, HEART_DENNIS);
+    path_put(&disk);
+    return ret;
+}

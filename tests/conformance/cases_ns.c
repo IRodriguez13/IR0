@@ -40,6 +40,7 @@
 #define CONF_MS_PRIVATE (1UL << 18)
 #define CONF_MS_SHARED (1UL << 20)
 #define UMOUNT_NOFOLLOW_ 8
+#define UMOUNT_DETACH 2
 #define NS_BUF 8192
 /* The first real-time signal of the kernel, whatever a libc reserves. */
 #define NS_SIGRT 34
@@ -423,6 +424,209 @@ static int ns_mountinfo_has(const char *dir, const char *field)
 		return 0;
 	}
 	return 0;
+}
+
+/*
+ * A mount hangs from its directory, not from a name: it goes along when one
+ * above is renamed, and the table shows where it is now.
+ */
+int fs_mount_follows_rename(void)
+{
+	static char info[NS_BUF];
+	char cwd[160];
+	char abs[200];
+	long n;
+
+	OK(n, S2(SYS_getcwd, cwd, sizeof(cwd)));
+	/* All of it on one tmpfs: what stays held keeps that busy at the end. */
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "p", "tmpfs", 0, 0), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p/a", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p/a/m", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p/bind", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "p/a/m", "tmpfs", 0, 0), 0);
+	EXPECT(ns_touch("p/a/m/f"), 0);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "p/a", AT_FDCWD, "p/b"), 0);
+	CHECK(ns_exists("p/b/m/f"));
+	CHECK(!ns_exists("p/a/m"));
+	ns_path(abs, sizeof(abs), cwd, "p/b/m");
+	CHECK(ns_mounted("/proc/self/mountinfo", abs));
+	CHECK(ns_mounted("/proc/self/mounts", abs));
+	ns_path(abs, sizeof(abs), cwd, "p/a/m");
+	CHECK(!ns_mounted("/proc/self/mountinfo", abs));
+
+	/* A new directory of the old name has no mount in it. */
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p/a", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p/a/m", 0755), 0);
+	CHECK(!ns_exists("p/a/m/f"));
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "p/a/m", AT_REMOVEDIR), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "p/a", AT_REMOVEDIR), 0);
+
+	/* A bind shows the directory by its new name too, and not the mount. */
+	EXPECT(S5(SYS_mount, "p/b", "p/bind", 0, CONF_MS_BIND, 0), 0);
+	CHECK(ns_exists("p/bind/m"));
+	CHECK(!ns_exists("p/bind/m/f"));
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "p/b", AT_FDCWD, "p/c"), 0);
+	abs[0] = '\0';
+	rt_cat(abs, sizeof(abs), " /c ");
+	rt_cat(abs, sizeof(abs), cwd);
+	rt_cat(abs, sizeof(abs), "/p/bind ");
+	OK(n, ns_read("/proc/self/mountinfo", info, sizeof(info)));
+	/* "ROOT POINT": of its filesystem, and in the tree. */
+	CHECK(ns_contains(info, abs));
+	EXPECT_ERR(S3(SYS_unlinkat, AT_FDCWD, "p/bind/m", AT_REMOVEDIR), EBUSY);
+	EXPECT(S2(SYS_umount2, "p/bind", 0), 0);
+
+	/* With MS_REC its copy is there, and another rename changes nothing. */
+	EXPECT(S5(SYS_mount, "p/c", "p/bind", 0, CONF_MS_BIND | CONF_MS_REC, 0), 0);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "p/c", AT_FDCWD, "p/d"), 0);
+	CHECK(ns_exists("p/bind/m/f"));
+	CHECK(ns_exists("p/d/m/f"));
+	EXPECT(S2(SYS_umount2, "p/bind/m", 0), 0);
+	CHECK(ns_exists("p/d/m/f"));
+	EXPECT(S2(SYS_umount2, "p/bind", 0), 0);
+
+	/* The mountpoint itself neither goes nor moves. */
+	EXPECT_ERR(S3(SYS_unlinkat, AT_FDCWD, "p/d/m", AT_REMOVEDIR), EBUSY);
+	EXPECT_ERR(S4(SYS_renameat, AT_FDCWD, "p/d/m", AT_FDCWD, "p/n"), EBUSY);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p/e", 0755), 0);
+	EXPECT_ERR(S4(SYS_renameat, AT_FDCWD, "p/e", AT_FDCWD, "p/d/m"), EBUSY);
+	EXPECT_ERR(S2(SYS_umount2, "p", 0), EBUSY);
+
+	EXPECT_ERR(S2(SYS_umount2, "p/a/m", 0), ENOENT);
+	EXPECT(S2(SYS_umount2, "p/d/m", 0), 0);
+	CHECK(!ns_exists("p/d/m/f"));
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "p/d/m", AT_REMOVEDIR), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "p/d", AT_REMOVEDIR), 0);
+	EXPECT(S2(SYS_umount2, "p", 0), 0);
+	return CONF_PASS;
+}
+
+/* A file is a mountpoint too, by the name it was mounted on and no other. */
+int fs_mount_on_file_name(void)
+{
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "p", "tmpfs", 0, 0), 0);
+	EXPECT(ns_touch("p/src"), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p/dir", 0755), 0);
+	EXPECT(ns_touch("p/dir/one"), 0);
+	EXPECT(S5(SYS_linkat, AT_FDCWD, "p/dir/one", AT_FDCWD, "p/dir/two", 0), 0);
+	EXPECT(S5(SYS_mount, "p/src", "p/dir/one", 0, CONF_MS_BIND, 0), 0);
+	EXPECT_ERR(S3(SYS_unlinkat, AT_FDCWD, "p/dir/one", 0), EBUSY);
+	/* The other name of the inode has nothing on it. */
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "p/dir/two", 0), 0);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "p/dir", AT_FDCWD, "p/new"), 0);
+	EXPECT_ERR(S3(SYS_unlinkat, AT_FDCWD, "p/new/one", 0), EBUSY);
+	EXPECT(S2(SYS_umount2, "p/new/one", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "p/new/one", 0), 0);
+	EXPECT(S2(SYS_umount2, "p", 0), 0);
+	return CONF_PASS;
+}
+
+/*
+ * A directory with a mount in another namespace can be removed; that mount goes
+ * then (Linux __detach_mounts()). A namespace that ends lets go of its
+ * mountpoints.
+ */
+int ns_mnt_removed_mountpoint(void)
+{
+	char cwd[160];
+	char abs[200];
+	int up[2];
+	int down[2];
+	long pid;
+	int i;
+
+	OK(pid, S2(SYS_getcwd, cwd, sizeof(cwd)));
+	ns_path(abs, sizeof(abs), cwd, "p/x");
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "p", "tmpfs", 0, 0), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p/x", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p/y", 0755), 0);
+	EXPECT(S2(SYS_pipe2, up, 0), 0);
+	EXPECT(S2(SYS_pipe2, down, 0), 0);
+	OK(pid, ns_clone(CONF_CLONE_NEWNS));
+	if (pid == 0)
+	{
+		if (S5(SYS_mount, "none", "p/x", "tmpfs", 0, 0) != 0 ||
+		    S3(SYS_mkdirat, AT_FDCWD, "p/x/in", 0755) != 0 ||
+		    S5(SYS_mount, "none", "p/x/in", "tmpfs", 0, 0) != 0 ||
+		    S5(SYS_mount, "none", "p/y", "tmpfs", 0, 0) != 0)
+			rt_exit(70);
+		ns_post(up[1]);
+		if (!ns_wait(down[0]))
+			rt_exit(71);
+		if (ns_exists("p/x") || ns_mounted("/proc/self/mounts", abs))
+			rt_exit(72);
+		rt_exit(CHILD_OK);
+	}
+	ns_parent_ends(up, down);
+	if (!ns_wait(up[0]))
+		EXPECT(ns_exit_code(pid), CHILD_OK);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "p/x", AT_REMOVEDIR), 0);
+	ns_post(down[1]);
+	EXPECT(ns_exit_code(pid), CHILD_OK);
+	ns_close_pipes(up, down);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "p/y", AT_REMOVEDIR), 0);
+	/* The last of a task may go a moment after its wait(2). */
+	for (i = 0; i < 100 && S2(SYS_umount2, "p", 0) != 0; i++)
+		rt_sleep_ms(10);
+	CHECK(i < 100);
+	return CONF_PASS;
+}
+
+/* What is not cached has mountpoints as well: /sys and /proc. */
+int fs_mount_on_pseudo_dir(void)
+{
+	struct stat st;
+
+	EXPECT(S1(SYS_unshare, CONF_CLONE_NEWNS), 0);
+	EXPECT(S5(SYS_mount, "none", "/sys/kernel", "tmpfs", 0, 0), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "/sys/kernel/d", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "/sys/kernel/d", "tmpfs", 0, 0), 0);
+	EXPECT(ns_touch("/sys/kernel/d/f"), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "/sys/kernel/d/../d/f", &st, 0), 0);
+	CHECK(ns_mounted("/proc/self/mounts", "/sys/kernel/d"));
+	EXPECT(S5(SYS_mount, "none", "/proc/self/task", "tmpfs", 0, 0), 0);
+	EXPECT(ns_touch("/proc/self/task/f"), 0);
+	EXPECT(S2(SYS_umount2, "/proc/self/task", 0), 0);
+	CHECK(!ns_exists("/proc/self/task/f"));
+	EXPECT(S2(SYS_umount2, "/sys/kernel", UMOUNT_DETACH), 0);
+	CHECK(!ns_exists("/sys/kernel/d"));
+	CHECK(!ns_mounted("/proc/self/mounts", "/sys/kernel/d"));
+	return CONF_PASS;
+}
+
+/*
+ * /heart/dennis is the directory of the root filesystem (root_disk() of
+ * ir0_conformance.py makes it), though /heart is mounted over the one that has
+ * it; and it takes a mount, as "make run" does with a 9p share.
+ */
+int fs_heart_shows_the_disk(void)
+{
+	struct stat root;
+	struct stat st;
+	long r;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	CHECK(ns_exists("/heart/README"));
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "/heart/dennis", &st, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "/", &root, 0), 0);
+	EXPECT(st.st_dev, root.st_dev);
+	CHECK(ns_exists("/heart/dennis/README"));
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "/heart/dennis/src", 0755), 0);
+	r = S5(SYS_mount, "conf9p", "/heart/dennis/src", "9p", 0,
+	       "trans=virtio,version=9p2000.L");
+	/* A machine without the share. */
+	if (r == -ENODEV || r == -ENOENT)
+		r = S5(SYS_mount, "none", "/heart/dennis/src", "tmpfs", 0, 0);
+	EXPECT(r, 0);
+	EXPECT(ns_touch("/heart/dennis/src/f"), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/heart/dennis/src/f", 0), 0);
+	EXPECT(S2(SYS_umount2, "/heart/dennis/src", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/heart/dennis/src", AT_REMOVEDIR), 0);
+	return CONF_PASS;
 }
 
 /* mount --make-shared, --make-private: kept and shown in mountinfo. */

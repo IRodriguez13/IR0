@@ -960,3 +960,8 @@ seccomp_user_notif 60
 seccomp_listener_hangup 30
 seccomp_notif_killable 160
 seccomp_addfd_on_listener 30
+fs_mount_follows_rename 20
+fs_mount_on_file_name 10
+ns_mnt_removed_mountpoint 30
+fs_mount_on_pseudo_dir 10
+fs_heart_shows_the_disk 10

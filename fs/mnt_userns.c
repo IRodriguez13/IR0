@@ -11,6 +11,7 @@
 
 #include "vfs_internal.h"
 #include <ir0/capability.h>
+#include <ir0/dcache.h>
 #include <ir0/inode.h>
 #include <ir0/process.h>
 #include <ir0/user_namespace.h>
@@ -67,17 +68,16 @@ bool can_change_locked_flags(const struct vfs_mount *m, unsigned long flags)
  * Is all of @m to be seen? A locked mount on an empty directory hides
  * nothing.
  */
-static bool mnt_fully_visible(const struct mnt_namespace *ns,
-			      const struct vfs_mount *m)
+static bool mnt_fully_visible(const struct vfs_mount *m)
 {
-	size_t len = strcmp(m->path, "/") == 0 ? 0 : strlen(m->path);
 	const struct vfs_mount *c;
 
-	if (strcmp(m->root_path, "/") != 0 || !m->mnt_root)
+	/* A bind of a directory shows only that. */
+	if (m->mnt_root->d_parent)
 		return false;
-	for (c = ns->mounts; c; c = c->next)
-		if (c->mnt_parent == m && (c->mnt_locked & MNT_LOCKED) &&
-		    !vfs_dir_is_empty(m->mnt_root, c->path + len))
+	for (c = m->mnt_mounts; c; c = c->mnt_child)
+		if ((c->mnt_locked & MNT_LOCKED) &&
+		    !vfs_dir_is_empty(c->mnt_mountpoint))
 			return false;
 	return true;
 }
@@ -92,7 +92,7 @@ int mount_too_revealing(const struct file_system_type *ft, struct vfs_mount *new
 		return 0;
 	for (m = ns->mounts; m; m = m->next)
 	{
-		if (m->fs != ft || !mnt_fully_visible(ns, m))
+		if (m->fs != ft || !mnt_fully_visible(m))
 			continue;
 		if ((m->mnt_locked & MNT_LOCK_READONLY) ||
 		    (m->sb->s_flags & SB_RDONLY))

@@ -8,6 +8,8 @@
  */
 
 #include "fs_syscalls_internal.h"
+#include "vfs_internal.h"
+#include <ir0/dcache.h>
 #include <ir0/file.h>
 #include <ir0/fs_struct.h>
 #include <ir0/inode.h>
@@ -156,8 +158,20 @@ static int64_t fs_fstat_kernel(int fd, stat_t *kst_out, struct stat_mount *mnt)
 
   if (!f)
     return -EBADF;
-  if (mnt && file_path(f)[0] == '/')
-    mnt->id = vfs_path_mount_id(file_path(f), &mnt->root);
+  if (mnt && file_vfs(f) && file_vfs(f)->f_mnt)
+  {
+    const struct vfs_mount *m = file_vfs(f)->f_mnt;
+
+    mnt->id = m->mnt_id;
+    mnt->root = file_vfs(f)->inode == m->mnt_root->d_inode;
+  }
+  else if (mnt && file_path(f)[0] == '/')
+  {
+    struct vfs_mount *m = vfs_find_mount(file_path(f));
+
+    mnt->id = m ? m->mnt_id : 0;
+    mntput(m);
+  }
   return file_getattr(f, kst_out);
 }
 

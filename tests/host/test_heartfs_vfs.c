@@ -16,6 +16,8 @@
 #include <fs/vfs.h>
 #include <ir0/cred.h>
 #include <ir0/errno.h>
+#include <ir0/fs_struct.h>
+#include <ir0/heartfs.h>
 #include <ir0/open_flags.h>
 #include <ir0/vfs_file.h>
 #include <ir0/libfs.h>
@@ -28,14 +30,42 @@ extern struct file_system_type heartfs_fs_type;
 /* The inode of a generated file: its path. */
 #define AT(name) (&(struct inode){ .i_private = (void *)(name) })
 
-static char g_bound_source[64];
-static char g_bound_target[64];
+/* The order of what heartfs_mount() does, and whether the disk has a dennis/. */
+static char g_mounts[64];
+static int g_disk_has_dennis;
+static struct dentry *const g_disk_dir = (struct dentry *)&g_disk_has_dennis;
 
-int vfs_bind_mount(const char *source, const char *target, unsigned long flags)
+int kern_path(const char *path, struct path *out)
 {
-	(void)flags;
-	strncpy(g_bound_source, source, sizeof(g_bound_source) - 1);
-	strncpy(g_bound_target, target, sizeof(g_bound_target) - 1);
+	out->mnt = NULL;
+	out->dentry = NULL;
+	if (strcmp(path, "/heart/dennis") != 0 || !g_disk_has_dennis)
+		return -ENOENT;
+	strcat(g_mounts, "lookup ");
+	out->dentry = g_disk_dir;
+	return 0;
+}
+
+void path_put(struct path *path)
+{
+	path->dentry = NULL;
+}
+
+int vfs_mount(const char *dev, const char *path, const char *fstype, const char *data)
+{
+	(void)dev;
+	(void)data;
+	if (strcmp(path, "/heart") != 0 || strcmp(fstype, "heartfs") != 0)
+		return -EINVAL;
+	strcat(g_mounts, "mount ");
+	return 0;
+}
+
+int vfs_bind_path(const struct path *source, const char *target)
+{
+	if (source->dentry != g_disk_dir || strcmp(target, "/heart/dennis") != 0)
+		return -EINVAL;
+	strcat(g_mounts, "bind ");
 	return 0;
 }
 
@@ -171,10 +201,14 @@ void test_heartfs_vfs(void)
 
 	ASSERT_STR_EQ(heartfs_fs_type.name, "heartfs");
 	ASSERT(heartfs_fs_type.fs_flags & FS_NOSUID_DEFAULT);
+	ASSERT_EQ(heartfs_mount(), 0);
+	ASSERT_STR_EQ(g_mounts, "mount ");
+	g_mounts[0] = '\0';
+	g_disk_has_dennis = 1;
+	ASSERT_EQ(heartfs_mount(), 0);
+	ASSERT_STR_EQ(g_mounts, "lookup mount bind ");
 	ASSERT_EQ(heartfs_fs_type.fill_super(&sb, &fc), 0);
 	ASSERT_STR_EQ(sb.s_root_name, "/heart");
-	ASSERT_STR_EQ(g_bound_source, "/heart/dennis");
-	ASSERT_STR_EQ(g_bound_target, "/heart/dennis");
 	memset(&sfs, 0, sizeof(sfs));
 	ASSERT_EQ(heartfs_fs_type.s_op->statfs(&(struct super_block){ 0 }, &sfs), 0);
 	ASSERT_EQ(sfs.f_type, IR0_HEARTFS_MAGIC);

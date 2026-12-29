@@ -22,9 +22,6 @@
 #include <ir0/fsnotify.h>
 #include "vfs.h"
 
-/* The room propagate_umount() works in. */
-#define PNODE_SCRATCH (2 * VFS_PATH_MAX)
-
 /*
  * The mount tables and namespaces change under it (Linux namespace_lock()):
  * one mount operation at a time, recursive for its owner. Before every lock of
@@ -58,15 +55,27 @@ void sb_ops_end(struct super_block *sb);
  */
 /* Every mount namespace. */
 extern struct mnt_namespace *mnt_ns_list;
-/* The mount of @ns whose path is the longest prefix of @path, @skip aside. */
-struct vfs_mount *vfs_ns_find_mount(struct mnt_namespace *ns, const char *path,
-				    const struct vfs_mount *skip);
 /*
- * Around a change of the list, a path or a parent in the table of @ns, which
- * a lookup may be reading. Nothing in between sleeps.
+ * Around a change of a list or of the tree, which a lookup may be reading.
+ * Nothing in between sleeps.
  */
 unsigned long mount_write_lock(void);
-void mount_write_unlock(struct mnt_namespace *ns, unsigned long flags);
+void mount_write_unlock(unsigned long flags);
+/*
+ * @m joins the table of @ns, on @dentry as @parent shows it (NULL: @m is the
+ * root). -ENOENT when @dentry was removed.
+ */
+int mnt_attach(struct mnt_namespace *ns, struct vfs_mount *m,
+	       struct vfs_mount *parent, struct dentry *dentry);
+/* The same place for an @m that is in no table yet. */
+int mnt_place(struct vfs_mount *m, struct vfs_mount *parent,
+	      struct dentry *dentry);
+/* The @n mounts of @tree, which have their places, join the table of @ns. */
+void mnt_join(struct mnt_namespace *ns, struct vfs_mount *const *tree, size_t n);
+/* @m, which nothing is on, leaves @ns and goes once nothing holds it. */
+void mnt_remove(struct mnt_namespace *ns, struct vfs_mount *m);
+/* The same for one that is in no table. */
+void mnt_discard(struct vfs_mount *m);
 /*
  * lookup_mnt() for a walk without references, in an RCU reader. What it finds
  * stands while mount_seq_retry() says 0: asked after mntget() and smp_mb(),
@@ -74,17 +83,28 @@ void mount_write_unlock(struct mnt_namespace *ns, unsigned long flags);
  */
 unsigned int mount_seq_begin(void);
 int mount_seq_retry(unsigned int seq);
-struct vfs_mount *lookup_mnt_rcu(const char *path);
+struct vfs_mount *lookup_mnt_rcu(const struct vfs_mount *parent,
+				 const struct dentry *dentry);
+struct vfs_mount *root_mnt_rcu(void);
 /*
- * Put the path of @m before the names that begin at @buf + @pos, "" or
- * "/...". Returns where the whole begins, or -ENAMETOOLONG.
+ * Something is mounted on @dentry in the caller's namespace, whichever mount
+ * shows it (Linux is_local_mountpoint()).
+ */
+int is_local_mountpoint(const struct dentry *dentry);
+/*
+ * @dentry was removed, and other namespaces had mounts on it: they go, with
+ * what is on them (Linux __detach_mounts()). No directory is locked.
+ */
+void detach_mounts(const struct dentry *dentry);
+/*
+ * Put where @m is now, "" for the root, before the names that begin at
+ * @buf + @pos. Returns where the whole begins, or -ENAMETOOLONG. For showing:
+ * a name decides nothing.
  */
 int mnt_path_prepend(const struct vfs_mount *m, char *buf, size_t pos);
-/* Linux where_to_mount(): set @m->mnt_parent from @ns after @m is linked. */
-void vfs_ns_reparent(struct mnt_namespace *ns, struct vfs_mount *m);
 /* @m shows a mount namespace (Linux is_mnt_ns_file()). */
 int vfs_mount_is_mnt_ns(const struct vfs_mount *m);
-/* A copy of @m, not in any table: the same filesystem and view. */
+/* A copy of @m, in no table and on nothing: the same filesystem and view. */
 struct vfs_mount *vfs_mount_copy(const struct vfs_mount *m);
 /* Let go of @m, in no table any more: it goes once nothing holds it. */
 void vfs_mount_drop(struct vfs_mount *m);
@@ -117,11 +137,8 @@ bool can_change_locked_flags(const struct vfs_mount *m, unsigned long flags);
  */
 int mount_too_revealing(const struct file_system_type *ft,
 			struct vfs_mount *new);
-/*
- * Is the directory @rel, below @root in one filesystem, empty? What is
- * mounted there is not looked at (vfs_namei.c).
- */
-bool vfs_dir_is_empty(struct dentry *root, const char *rel);
+/* Is the directory @dir empty? What is mounted there is not looked at. */
+bool vfs_dir_is_empty(struct dentry *dir);
 
 /*
  * Mount propagation (fs/pnode.c, Linux fs/pnode.c); the namespace is locked.
@@ -129,23 +146,17 @@ bool vfs_dir_is_empty(struct dentry *root, const char *rel);
 int vfs_new_group_id(void);
 /*
  * Linux propagate_mnt(): @tree, @n new mounts of the caller's table, the
- * first one on a directory of @dest and the others below it, also goes on
- * every peer of @dest and every slave, with copies of their own. With a
- * shared @dest the new mounts are shared. 0, -ENOMEM or -ENAMETOOLONG,
- * and then nothing was copied.
+ * others below the first one and each after what it is on, also goes on every
+ * peer and every slave of what the first is on, with copies of their own. If
+ * that is shared the new mounts are too. 0, or -errno and then there may be
+ * copies.
  */
-int propagate_mnt(struct vfs_mount *dest, struct vfs_mount *const *tree,
-		  size_t n);
+int propagate_mnt(struct vfs_mount *const *tree, size_t n);
 /*
- * Linux propagate_umount(): the mount just taken from @mountpoint, on a
- * directory of @parent, goes from the peers and slaves of @parent too,
- * where nothing is mounted below it. @scratch holds PNODE_SCRATCH bytes.
+ * Linux propagate_umount(): the mount just taken from @dentry of @parent goes
+ * from the peers and slaves of @parent too, where nothing is on it.
  */
-void propagate_umount(struct vfs_mount *parent, const char *mountpoint,
-		      char *scratch);
-
-/* What @path, a mounted name, is called in its filesystem ("/" its root). */
-int vfs_path_in_fs(const char *path, char *out, size_t size);
+void propagate_umount(const struct vfs_mount *parent, const struct dentry *dentry);
 
 /* Change what @ia names of the file @path, a symlink itself, and say so. */
 int vfs_setattr(const char *path, const struct iattr *ia);
@@ -174,6 +185,8 @@ int vfs_validate_path(const char *path);
  * something changed meanwhile, walk again without it. For vfs_path_walk().
  */
 #define LOOKUP_RCU    32u
+/* For umount(2): not a use of the mount, MNT_EXPIRE (Linux mntput_no_expire()) */
+#define LOOKUP_NO_EXPIRE 64u
 
 /* Directories one walk can stand in (the ".." stack). */
 #define NAMEI_DEPTH 256
@@ -305,8 +318,14 @@ void mnt_drop_write(struct vfs_mount *m);
 int vfs_lookup_inode_write(const char *path, struct inode **out,
 			   struct vfs_mount **mnt);
 /*
- * The mount that holds @path, or the one mounted exactly there: with a
- * reference (mntput()), or NULL.
+ * The mount that shows @path, with a reference (mntput()), or NULL. For a
+ * name; who has the file open has its mount.
  */
 struct vfs_mount *vfs_find_mount(const char *path);
-struct vfs_mount *lookup_mnt(const char *path);
+/*
+ * What is mounted on @dentry as @parent shows it, the last of several, with a
+ * reference; NULL for most, and no lock to know. root_mnt(): on "/".
+ */
+struct vfs_mount *lookup_mnt(const struct vfs_mount *parent,
+			     const struct dentry *dentry);
+struct vfs_mount *root_mnt(void);

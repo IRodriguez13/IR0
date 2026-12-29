@@ -321,21 +321,6 @@ int64_t sys_umount(const char *target, int flags)
   rc = ir0_resolve_user_path(target, target_resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
-  /* The name of a mount point is no link, and a walk would enter the mount. */
-  if (vfs_is_mountpoint(target_resolved))
-    return vfs_umount(target_resolved, flags);
-  if (!(flags & IR0_UMOUNT_NOFOLLOW))
-    rc = vfs_follow_symlinks(target_resolved, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-
-  if (target_resolved[0] != '/' || strlen(target_resolved) >= VFS_PATH_MAX)
-    return -EINVAL;
-
-  stat_t st;
-  if (vfs_stat(target_resolved, &st) < 0)
-    return -ENOENT;
-
   return vfs_umount(target_resolved, flags);
 }
 

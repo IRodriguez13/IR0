@@ -115,12 +115,10 @@ struct file_system_type {
 struct vfs_mount {
     int mnt_id; /* unique; 1 is above the root, and nobody's */
     struct rcu_head mnt_rcu;
-    char path[VFS_PATH_MAX];
-    char root_path[VFS_PATH_MAX]; /* what it shows of its filesystem: "/", or a bind's */
     char dev[64];
     struct file_system_type *fs;
     struct super_block *sb; /* shared by the bind mounts of it */
-    /* The directory the mount shows, with a reference; NULL: by name. */
+    /* What the mount shows, a directory or one file, with a reference. */
     struct dentry *mnt_root;
     unsigned long flags; /* MS_RDONLY and friends */
     /*
@@ -145,11 +143,15 @@ struct vfs_mount {
     /* What a less privileged mount namespace cannot undo (MNT_LOCK*). */
     uint8_t mnt_locked;
     /*
-     * Linux mnt_parent: the mount this one sits on. An overmount sits on
-     * the mount it covers (where_to_mount() of an occupied mountpoint).
-     * NULL on the root. umount and MS_MOVE walk this, not the path prefix.
+     * Its place: on @mnt_mountpoint, with a reference, as @mnt_parent shows
+     * it. A mount over another is on the root of that one. Both NULL for the
+     * root of a namespace and for one that left the tree. What it is called
+     * is asked of these when somebody wants to know (mnt_path_prepend()).
      */
     struct vfs_mount *mnt_parent;
+    struct dentry *mnt_mountpoint;
+    struct vfs_mount *mnt_mounts; /* the first of those on it, newest first */
+    struct vfs_mount *mnt_child;  /* the next one of its parent's */
     struct vfs_mount *next;
 };
 
@@ -158,18 +160,11 @@ struct vfs_mount {
  * CLONE_NEWNS copies the caller's; each copy shares the filesystems. The
  * namespace_lock() guards the tables and the list of them.
  */
-#define MNT_FILTER_WORDS 16
-#define MNT_FILTER_BITS (MNT_FILTER_WORDS * 64)
-
 struct mnt_namespace {
     refcount_t count;
     struct ns_common ns;
     struct vfs_mount *mounts; /* newest first */
-    /*
-     * One bit for the path of each mount: a clear one says that nothing is
-     * mounted there. Read without a lock.
-     */
-    atomic64_t filter[MNT_FILTER_WORDS];
+    struct vfs_mount *root;   /* what the others are on; NULL: none yet */
     struct mnt_namespace *next_ns;
     struct mnt_namespace *next_dead;
     wait_queue_head_t poll; /* Linux mnt_namespace.poll: mountinfo waiters */
@@ -208,9 +203,6 @@ unsigned int vfs_mountinfo_poll(struct file *f, struct vfs_file *vf,
 #define IR0_MS_SHARED     (1UL << 20)
 #define IR0_MS_PROPAGATION \
     (IR0_MS_UNBINDABLE | IR0_MS_PRIVATE | IR0_MS_SLAVE | IR0_MS_SHARED)
-
-/* The mnt_id of the mount that holds @path (0: none); is @path its root? */
-int vfs_path_mount_id(const char *path, int *at_root);
 
 /* The mount a file is on, as statx(2) tells it. */
 struct stat_mount
@@ -254,6 +246,9 @@ int vfs_change_propagation(const char *path, unsigned long flags);
  * -EBUSY, -ENOMEM or -ENAMETOOLONG.
  */
 int vfs_bind_mount(const char *source, const char *target, unsigned long flags);
+struct path;
+/* The same of a place that was looked up before something covered it. */
+int vfs_bind_path(const struct path *source, const char *target);
 /*
  * mount(2) MS_MOVE (Linux do_move_mount()): the mount at @source, and the
  * mounts below it, leave that path and appear at @target. systemd's
@@ -263,12 +258,12 @@ int vfs_bind_mount(const char *source, const char *target, unsigned long flags);
  */
 int vfs_move_mount(const char *source, const char *target);
 /*
- * The same for a file no path leads to: @inode, of the unlisted type @fs
- * and called @name there, on @target. -EINVAL for a mount namespace that
+ * The same for a file no path leads to: @inode, of the unlisted type @fs, on
+ * @target. -EINVAL for a mount namespace that
  * is the caller's or older, which could end up holding itself.
  */
 int vfs_bind_inode(struct file_system_type *fs, struct inode *inode,
-                   const char *name, const char *target);
+                   const char *target);
 
 /*
  * Directory entry returned by vfs_readdir.
@@ -307,8 +302,6 @@ int vfs_mount(const char *dev, const char *path, const char *fstype,
  * MNT_DETACH takes the mounts below it too.
  */
 int vfs_umount(const char *path, int flags);
-/* Is @path, resolved, a mount point of the caller's table? */
-int vfs_is_mountpoint(const char *path);
 int vfs_pivot_root(const char *new_root, const char *put_old);
 int vfs_init_root(void);
 
@@ -512,5 +505,5 @@ int vfs_open_exec(const char *path, struct vfs_file **out);
 /* @f no longer keeps others from writing its file (or from running it). */
 void vfs_allow_write(struct vfs_file *f);
 
-/* Non-zero when the mount holding @path may raise privileges on exec. */
-int vfs_path_allows_setid(const char *path);
+/* May a program on @m (NULL: on none) raise privileges on exec? */
+bool mnt_may_suid(const struct vfs_mount *m);

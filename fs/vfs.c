@@ -56,25 +56,6 @@ int vfs_validate_path(const char *path)
     return 0;
 }
 
-int vfs_path_in_fs(const char *path, char *out, size_t size)
-{
-    struct vfs_mount *m = path ? vfs_find_mount(path) : NULL;
-    const char *below;
-    int n;
-
-    if (!m)
-        return -ENODEV;
-    below = strcmp(m->path, "/") == 0 ? path : path + strlen(m->path);
-    if (strcmp(below, "/") == 0)
-        below = "";
-    if (strcmp(m->root_path, "/") != 0)
-        n = snprintf(out, size, "%s%s", m->root_path, below);
-    else
-        n = snprintf(out, size, "%s", *below ? below : "/");
-    mntput(m);
-    return n < 0 || (size_t)n >= size ? -ENAMETOOLONG : 0;
-}
-
 /**
  * Check that the current process has execute on every directory on the
  * way to the last component of @path, as the Linux path walk

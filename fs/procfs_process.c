@@ -1649,7 +1649,10 @@ int proc_pid_fdinfo_read(char *buf, size_t count, pid_t pid, int fd)
 		return -ENOENT;
 	/* Linux reads f_pos without its lock: a read in progress may move it. */
 	pos = file_vfs(f) ? file_vfs(f)->pos : (off_t)f->offset;
-	m = file_path(f)[0] ? vfs_find_mount(file_path(f)) : NULL;
+	if (file_vfs(f) && file_vfs(f)->f_mnt)
+		m = mntget(file_vfs(f)->f_mnt);
+	else
+		m = file_path(f)[0] ? vfs_find_mount(file_path(f)) : NULL;
 	if (file_getattr(f, &st) != 0)
 		st.st_ino = 0;
 	(void)proc_append(buf, count, &off,

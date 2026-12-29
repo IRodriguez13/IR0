@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <ir0/cleanup.h>
 #include <stddef.h>
 #include <ir0/rcupdate.h>
 #include <ir0/refcount.h>
@@ -49,6 +50,7 @@ struct dentry
 	unsigned int d_flags;
 	unsigned int d_hash;
 	unsigned int d_referenced; /* looked up since the LRU last saw it */
+	atomic_t d_mounted; /* the mounts on it, of any namespace */
 	struct dentry *d_hnext;
 	struct dentry *d_lru_prev;
 	struct dentry *d_lru_next; /* out of the LRU: the next one to free */
@@ -79,10 +81,24 @@ struct dentry *d_lookup_rcu(struct dentry *parent, const char *name, size_t len,
 bool dget_rcu(struct dentry *dentry);
 
 /*
+ * One more mount on @dentry, which the caller holds as long: -ENOENT when it
+ * was removed (Linux d_set_mounted()). A filesystem that is not cached gives
+ * this very dentry for its name until d_clear_mounted().
+ */
+int d_set_mounted(struct dentry *dentry);
+void d_clear_mounted(struct dentry *dentry);
+/* Something may be mounted on @dentry: 0 for most, and no lock to know. */
+static inline int d_mountpoint(const struct dentry *dentry)
+{
+	return atomic_read(&dentry->d_mounted) != 0;
+}
+
+/*
  * Cache the result of a lookup of @name in @parent: @inode (its reference
  * is taken over) or NULL for a negative entry. Returns the dentry with one
  * reference, or NULL when out of memory. A filesystem whose super_block is
- * SB_NOCACHE gets a dentry that lives only while it is referenced.
+ * SB_NOCACHE gets a dentry that lives only while it is referenced, or the one
+ * that has a mount on it or below it.
  */
 struct dentry *d_add(struct dentry *parent, const char *name, size_t len,
 		     struct inode *inode);
@@ -95,6 +111,8 @@ void d_trim(void);
 
 struct dentry *dget(struct dentry *dentry);
 void dput(struct dentry *dentry);
+/* "struct dentry *d __free(dput) = NULL;" is let go of at scope exit. */
+DEFINE_FREE(dput, struct dentry *, dput(_T))
 
 /*
  * Make @dentry and every cached name below it unreachable (Linux

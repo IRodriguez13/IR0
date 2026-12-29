@@ -154,6 +154,7 @@ def port_disk(out: Path) -> Path:
 
 
 KSFT_LIST = ROOT / "tests" / "selftests" / "suite.txt"
+HEART_README = ROOT / "README.md"
 
 
 def root_disk(init: Path, out: Path, ltp_dir: Path | None,
@@ -166,6 +167,9 @@ def root_disk(init: Path, out: Path, ltp_dir: Path | None,
                 str(out)], 60) != 0:
         return 1
     if run_cmd([*inject, str(out), str(init), "sbin/init"], 60) != 0:
+        return 1
+    # /heart/dennis is the disk's, under the /heart of the kernel.
+    if run_cmd([*inject, str(out), str(HEART_README), "heart/dennis/README"], 60) != 0:
         return 1
     if only is not None and run_cmd([*inject, str(out), str(only), "conf-only"], 60) != 0:
         return 1
