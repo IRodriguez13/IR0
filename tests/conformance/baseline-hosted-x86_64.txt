@@ -43,6 +43,7 @@ drm_connector_sysfs TCONF  # hosted has no GPU
 drm_connector_sysfs_changes TCONF  # hosted has no GPU
 fs_sys_class_device_links TCONF  # hosted has no framebuffer
 net_tcp_echo_over_nic TCONF  # hosted has no NIC
+net_tcp_stream_over_nic TCONF  # hosted has no NIC
 net_every_nic_answers TCONF  # hosted has no NIC
 inet6_slaac_over_nic TCONF  # hosted has no NIC
 inet6_dad_tentative TCONF  # hosted has no NIC

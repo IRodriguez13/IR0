@@ -28,6 +28,9 @@
 #define NL_POLLERR		0x8
 
 #define WAIT_MS 5000L
+/* The checked stream over the card. */
+#define STREAM_BYTES	(16U << 20)
+#define STREAM_STEP	8192
 /* A bulk TCP stream over lo: larger than any window, written in big chunks. */
 #define TCP_BULK_BYTES	(4L << 20)
 #define TCP_BULK_WRITE	(128L << 10)
@@ -460,6 +463,81 @@ static struct in_addr4 loopback(int port)
 			      __builtin_bswap32(0x7F000001U), { 0 } };
 
 	return a;
+}
+
+static unsigned char stream_byte(unsigned int o)
+{
+	return (unsigned char)(o * 7 + (o >> 8) * 13 + (o >> 16) * 29);
+}
+
+/* STREAM_BYTES to the echo server of net_tcp_echo_over_nic() from one task, and back to another. */
+static int stream_client(void)
+{
+	static unsigned char buf[STREAM_STEP];
+	struct in_addr4 to = { AF_INET, __builtin_bswap16(7), __builtin_bswap32(0x0a000264U), { 0 } };
+	unsigned int o = 0;
+	unsigned int bad = 0;
+	int status = 0;
+	long fd = S3(SYS_socket, AF_INET, SOCK_STREAM, 0);
+	long pid, n, t0;
+
+	n = S3(SYS_connect, fd, &to, sizeof(to));
+	if (n < 0)
+		return n == -ENETUNREACH || n == -ENODEV ? 77 : 3;
+	t0 = rt_now_ms();
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		for (; o < STREAM_BYTES; o += (unsigned int)n)
+		{
+			unsigned int len = STREAM_BYTES - o;
+
+			if (len > sizeof(buf))
+				len = sizeof(buf);
+			for (unsigned int i = 0; i < len; i++)
+				buf[i] = stream_byte(o + i);
+			n = S3(SYS_write, fd, buf, len);
+			if (n <= 0)
+				rt_exit(4);
+		}
+		rt_exit(0);
+	}
+	while (o < STREAM_BYTES && (n = S3(SYS_read, fd, buf, sizeof(buf))) > 0)
+	{
+		for (long i = 0; i < n; i++)
+			bad += buf[i] != stream_byte(o + (unsigned int)i);
+		o += (unsigned int)n;
+	}
+	rt_diag("ms", rt_now_ms() - t0);
+	rt_diag("bytes", o);
+	rt_diag("wrong", bad);
+	if (o != STREAM_BYTES || bad)
+		return 5;
+	return conf_child_status(pid, &status, 1000) == pid && status == 0 ? 0 : 6;
+}
+
+/* A stream both ways at once over the card: each byte, in its place. */
+int net_tcp_stream_over_nic(void)
+{
+	int status = 0;
+	long pid, ret;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		S2(SYS_setpgid, 0, 0);
+		rt_exit(stream_client());
+	}
+	ret = conf_child_status(pid, &status, ECHO_WAIT_MS);
+	if (ret != pid)
+		S2(SYS_kill, -pid, SIGKILL);
+	EXPECT(ret, pid);
+	if (status == 77 << 8)
+		return CONF_TCONF;
+	EXPECT(status, 0);
+	return CONF_PASS;
 }
 
 /*
