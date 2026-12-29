@@ -81,13 +81,14 @@ struct cfs_rq
 
 /*
  * sched/rt.c: the real-time tasks. @highest is the priority of the first, 0
- * with none; it is read without the lock to choose a CPU. @time is what they
- * ran since @period_start.
+ * with none, and @nr how many there are; both are read without the lock to
+ * choose a CPU. @time is what they ran since @period_start.
  */
 struct rt_rq
 {
 	struct rb_root tasks;
 	atomic_t highest;
+	atomic_t nr;
 	uint64_t time;
 	uint64_t period_start;
 };

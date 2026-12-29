@@ -98,6 +98,7 @@ void rt_enqueue(struct rt_rq *rt, process_t *p, int first)
 	rb_link_node(&p->task.se.run_node, parent, link);
 	rb_insert(&p->task.se.run_node, &rt->tasks);
 	atomic_set(&rt->highest, rt_process(rb_first(&rt->tasks))->rt_priority);
+	atomic_add(1, &rt->nr);
 }
 
 void rt_dequeue(struct rt_rq *rt, process_t *p)
@@ -107,6 +108,7 @@ void rt_dequeue(struct rt_rq *rt, process_t *p)
 	rb_erase(&p->task.se.run_node, &rt->tasks);
 	first = rt_process(rb_first(&rt->tasks));
 	atomic_set(&rt->highest, first ? first->rt_priority : 0);
+	atomic_add(-1, &rt->nr);
 }
 
 int rt_nr_runnable(const struct rt_rq *rt)
@@ -248,7 +250,8 @@ int rt_selftest(void)
 		rc = -1;
 	rt_dequeue(&rt, &task[0]);
 	rt_dequeue(&rt, &task[1]);
-	if (rt.tasks.rb_node || atomic_read(&rt.highest) != 0)
+	if (rt.tasks.rb_node || atomic_read(&rt.highest) != 0 ||
+	    atomic_read(&rt.nr) != 0)
 		rc = -1;
 	return rc;
 }

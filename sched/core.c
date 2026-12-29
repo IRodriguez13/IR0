@@ -215,16 +215,80 @@ static int rq_nr_runnable(struct rq *rq)
 	return rt_nr_runnable(&rq->rt) + policy_nr_runnable(rq);
 }
 
+/*
+ * The first real-time task that waits on @rq, may run on @cpu and goes before
+ * priority @above. One more important than what @rq's CPU runs is about to
+ * run there.
+ */
+static process_t *rt_pick_waiting(struct rq *rq, unsigned int cpu, int above)
+{
+	process_t *p = rt_pick_migratable(&rq->rt, cpu);
+	const process_t *curr = rq_curr(rq);
+
+	if (!p || !curr || p->rt_priority <= above ||
+	    p->rt_priority > curr->rt_priority)
+		return NULL;
+	return p;
+}
+
+/*
+ * Linux pull_rt_task(): @cpu has nothing left as important as what it ran.
+ * Bring the most important real-time task that waits behind another on some
+ * CPU, if it goes before those of @cpu. No rq lock is held. Returns 1 when
+ * one was moved.
+ */
+static int pull_rt_task(unsigned int cpu)
+{
+	int above = atomic_read(&cpu_rq(cpu)->rt.highest);
+	struct rq *from = NULL;
+	unsigned long flags;
+	unsigned int other;
+	process_t *p;
+
+	for (other = 0; other < NR_CPUS; other++)
+	{
+		struct rq *rq = cpu_rq(other);
+
+		if (other == cpu || atomic_read(&rq->rt.nr) < 2)
+			continue;
+		flags = rq_lock(rq);
+		p = rt_pick_waiting(rq, cpu, above);
+		if (p)
+		{
+			above = p->rt_priority;
+			from = rq;
+		}
+		rq_unlock(rq, flags);
+	}
+	if (!from)
+		return 0;
+	flags = rq_lock(from);
+	/* It may have run or left since: any as important will do. */
+	p = rt_pick_waiting(from, cpu, above - 1);
+	if (p)
+	{
+		dequeue_task(from, p);
+		from = move_task(from, p, cpu);
+		activate_task(from, p);
+	}
+	rq_unlock(from, flags);
+	return p != NULL;
+}
+
 void sched_remove(process_t *p)
 {
 	unsigned long flags;
 	struct rq *rq;
+	int left;
 
 	if (!p)
 		return;
 	rq = task_rq_lock(p, &flags);
+	left = p->task.on_rq && rt_task(p) && rq_curr(rq) == p;
 	dequeue_task(rq, p);
 	rq_unlock(rq, flags);
+	if (left)
+		(void)pull_rt_task(rq->cpu);
 }
 
 void sched_promote(process_t *p)
@@ -472,9 +536,11 @@ int try_to_wake_up(process_t *p, unsigned int state)
 		p->rt_timeout = 0;
 	/*
 	 * A task still queued has not gone to sleep yet, or runs: its state is
-	 * all it needs (Linux ttwu_runnable()). One that left its queue did it
-	 * under this lock, which its CPU held until the switch away from it was
-	 * over: on_cpu is clear (D2) and it may wake on any CPU.
+	 * all it needs (Linux ttwu_runnable()). One that left its queue and is
+	 * still its CPU's current is in schedule(), where dequeue_curr() let the
+	 * lock go: it is queued there again. Any other left under this lock,
+	 * held from the pick until the switch was over: on_cpu is clear (D2)
+	 * and it may wake on any CPU.
 	 */
 	if (!p->task.on_rq && p != rq_curr(rq))
 	{
@@ -567,7 +633,8 @@ void wake_up_new_task(process_t *p)
 
 /*
  * Linux sched_balance_newidle(): this CPU has nothing to run; take a waiting
- * task from the CPU with the most. Returns 1 when one was moved here.
+ * task from the CPU with the most, a real-time one first. Returns 1 when one
+ * was moved here.
  */
 int sched_pull_task(void)
 {
@@ -578,6 +645,8 @@ int sched_pull_task(void)
 	process_t *p;
 	unsigned int cpu;
 
+	if (pull_rt_task(this_cpu))
+		return 1;
 	for (cpu = 0; cpu < NR_CPUS; cpu++)
 	{
 		int load = atomic_read(&cpu_rq(cpu)->nr_queued);
@@ -637,6 +706,7 @@ void sched_set_policy(process_t *p, int policy, int rt_priority, int nice)
 	struct rq *rq = task_rq_lock(p, &flags);
 	int queued = p->task.on_rq;
 	int before = p->rt_priority;
+	int lowered = 0;
 
 	/* Queue it again: the class, the weight and the band are of a queue. */
 	if (queued)
@@ -657,11 +727,18 @@ void sched_set_policy(process_t *p, int policy, int rt_priority, int nice)
 		}
 		/* One that runs may have others before it now. */
 		if (rq_curr(rq) == p)
+		{
 			resched_rq(rq);
+			lowered = rt_priority < before;
+		}
 		else if (rt_task(p))
+		{
 			wakeup_preempt(rq, p);
+		}
 	}
 	rq_unlock(rq, flags);
+	if (lowered)
+		(void)pull_rt_task(rq->cpu);
 }
 
 void set_user_nice(process_t *p, int nice)
@@ -689,12 +766,28 @@ void yield(void)
 }
 
 /*
+ * @prev runs on @rq's CPU, this one, and leaves its queue. After a real-time
+ * task, one that waits on another CPU may be the next: the lock is free while
+ * it moves.
+ */
+static void dequeue_curr(struct rq *rq, process_t *prev)
+{
+	dequeue_task(rq, prev);
+	if (!rt_task(prev))
+		return;
+	rq_unlock_masked(rq);
+	(void)pull_rt_task(rq->cpu);
+	(void)rq_lock(rq);
+}
+
+/*
  * Linux __schedule(). A task that is still BLOCKED under the rq lock goes to
  * sleep: it leaves its runqueue (deactivate_task()) and only a wake queues
  * it again. A wake that landed after the sleeper's condition test made it
  * READY already, so it stays queued and may be picked again: the wakeup is
- * not lost. The lock is held from that test until the switch is over, so a
- * waker on any CPU finds it either queued or gone from this one.
+ * not lost. The lock is held from the pick until the switch is over, so a
+ * waker on any CPU finds the task queued, still running here, in which case
+ * it queues it here again, or gone from this CPU.
  *
  * Called with IRQs on (PREEMPT_NONE syscalls, D10); returns with them on
  * (Linux raw_spin_rq_unlock_irq()). A caller on the interrupt return masks
@@ -714,18 +807,14 @@ void schedule(void)
 	rq = this_rq();
 	(void)rq_lock(rq);
 	prev = rq_curr(rq);
-	if (prev && prev->task.on_rq)
+	if (prev && prev->task.on_rq && prev->state == PROCESS_BLOCKED)
+		dequeue_curr(rq, prev);
+	/* Also one woken in between, with another affinity. */
+	if (prev && prev->task.on_rq && !cpu_allowed(prev, rq->cpu) &&
+	    (prev->cpu_affinity & cpu_online_mask()))
 	{
-		if (prev->state == PROCESS_BLOCKED)
-		{
-			dequeue_task(rq, prev);
-		}
-		else if (!cpu_allowed(prev, rq->cpu) &&
-			 (prev->cpu_affinity & cpu_online_mask()))
-		{
-			dequeue_task(rq, prev);
-			rq->push = prev;
-		}
+		rq->push = prev;
+		dequeue_curr(rq, prev);
 	}
 	next = pick_next_task(rq);
 	if (next && next != prev)

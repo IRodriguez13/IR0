@@ -547,6 +547,10 @@ ptrace_vfork_events 23
 ptrace_wait_smp_stress 5200
 pty_devpts_mount 19
 pty_open_slave_as_ctty 18
+sched_rt_pulled_on_exit 600
+sched_rt_pulled_on_leave 600
+sched_rt_pulled_on_lower 600
+sched_rt_pulled_on_sleep 600
 sched_rt_sysctl_files 20
 sched_rt_sysctl_obeyed 2800
 sched_rttime_kills 1700

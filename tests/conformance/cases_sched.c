@@ -41,6 +41,16 @@
 #define RT_RUNTIME "/proc/sys/kernel/sched_rt_runtime_us"
 #define RR_SLICE "/proc/sys/kernel/sched_rr_timeslice_ms"
 
+enum then
+{
+	THEN_SLEEP,
+	THEN_LOWER,	/* go on as an SCHED_NORMAL task */
+	THEN_EXIT,
+	THEN_LEAVE,	/* go on, on the CPUs of leave_mask */
+};
+
+static unsigned long leave_mask;
+
 struct attr
 {
 	uint32_t size;
@@ -659,4 +669,100 @@ int sched_rt_sysctl_obeyed(void)
 
 	sysctl_restore();
 	return rc;
+}
+
+/*
+ * A child with this policy that counts @turns on the CPUs of @mask. Once
+ * *@stop is set it does what @then says.
+ */
+static long start_on(unsigned long mask, long policy, int priority,
+		     volatile long *turns, volatile long *stop, enum then then)
+{
+	long pid = rt_fork();
+
+	if (pid != 0)
+		return pid;
+	S5(SYS_prctl, 1 /* PR_SET_PDEATHSIG */, SIGKILL, 0, 0, 0);
+	if (set_policy(0, policy, priority) != 0 ||
+	    S3(SYS_sched_setaffinity, 0, sizeof(mask), &mask) != 0)
+		rt_exit(1);
+	while (!*stop)
+		(*turns)++;
+	if (then == THEN_EXIT)
+		rt_exit(0);
+	if (then == THEN_SLEEP)
+		rt_sleep_ms(WAIT_MS);
+	if (then == THEN_LEAVE)
+		S3(SYS_sched_setaffinity, 0, sizeof(leave_mask), &leave_mask);
+	set_policy(0, POL_NORMAL, 0);
+	for (;;)
+		;
+}
+
+/*
+ * Two CPUs run a real-time task each and a third one, less important, waits
+ * behind the second. When the first CPU has nothing as important left, it
+ * takes the one that waits.
+ */
+static int waiting_task_moves(enum then then)
+{
+	volatile long *word = shared_counter();
+	unsigned long mask = 0;
+	unsigned long first;
+	unsigned long second;
+	long pid[4];
+	int status = 0;
+
+	EXPECT(word != 0, 1);
+	EXPECT(S3(SYS_sched_getaffinity, 0, sizeof(mask), &mask) > 0, 1);
+	first = mask & -mask;
+	mask &= ~first;
+	second = mask & -mask;
+	mask &= ~second;
+	if (!mask)
+		return CONF_TCONF;
+	EXPECT(S3(SYS_sched_setaffinity, 0, sizeof(mask), &mask), 0);
+	leave_mask = mask;
+
+	/* Something else to run there, so that its CPU is not idle. */
+	OK(pid[0], start_on(first, POL_NORMAL, 0, &word[0], &word[7], THEN_SLEEP));
+	rt_sleep_ms(50);
+	OK(pid[1], start_on(first, POL_FIFO, 50, &word[1], &word[6], then));
+	OK(pid[2], start_on(second, POL_FIFO, 20, &word[2], &word[7], THEN_SLEEP));
+	rt_sleep_ms(50);
+	EXPECT(word[0] > 0 && word[1] > 0 && word[2] > 0, 1);
+	OK(pid[3], start_on(first | second, POL_FIFO, 10, &word[3], &word[7],
+			    THEN_SLEEP));
+	rt_sleep_ms(200);
+	EXPECT(word[3], 0);
+	word[6] = 1;
+	rt_sleep_ms(200);
+	EXPECT(word[3] > 0, 1);
+	EXPECT(end_child(pid[3]), 1);
+	EXPECT(end_child(pid[2]), 1);
+	S2(SYS_kill, pid[1], SIGKILL);
+	EXPECT(conf_child_status(pid[1], &status, WAIT_MS), pid[1]);
+	EXPECT(status, then == THEN_EXIT ? 0 : SIGKILL);
+	EXPECT(end_child(pid[0]), 1);
+	return CONF_PASS;
+}
+
+int sched_rt_pulled_on_sleep(void)
+{
+	return waiting_task_moves(THEN_SLEEP);
+}
+
+int sched_rt_pulled_on_lower(void)
+{
+	return waiting_task_moves(THEN_LOWER);
+}
+
+int sched_rt_pulled_on_exit(void)
+{
+	return waiting_task_moves(THEN_EXIT);
+}
+
+int sched_rt_pulled_on_leave(void)
+{
+	return waiting_task_moves(THEN_LEAVE);
 }
