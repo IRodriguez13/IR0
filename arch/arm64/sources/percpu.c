@@ -7,14 +7,6 @@
 
 #include <ir0/percpu.h>
 
-struct ir0_cpu_local *cpu_local(void)
-{
-	struct ir0_cpu_local *cpu;
-
-	__asm__ volatile("mrs %0, tpidr_el1" : "=r"(cpu));
-	return cpu;
-}
-
 void cpu_local_install(struct ir0_cpu_local *cpu)
 {
 	__asm__ volatile("msr tpidr_el1, %0" : : "r"(cpu) : "memory");

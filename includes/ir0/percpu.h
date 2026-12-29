@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <ir0/atomic.h>
+#include <asm/percpu.h>
 
 struct task;
 struct process;
@@ -81,10 +82,9 @@ struct ir0_cpu_local
 /*
  * One area per possible CPU (NR_CPUS, 1 on UP), reached through the ISA's
  * per-CPU register: cpu_local() and cpu_local_install() are the ISA hooks
- * (arch/<isa>/sources/percpu.c). percpu_init_boot() installs the boot
+ * (<asm/percpu.h>). percpu_init_boot() installs the boot
  * CPU's area; kmain() calls it first, before anything takes a lock.
  */
-struct ir0_cpu_local *cpu_local(void);
 void cpu_local_install(struct ir0_cpu_local *cpu);
 void percpu_init_boot(void);
 /* On an AP, before anything touches cpu_local(): install area @cpu. */
@@ -97,3 +97,9 @@ int cpu_local_irq_leave(void);
 void *cpu_local_set_irq_frame(void *frame);
 void *cpu_local_irq_frame(void);
 void cpu_local_note_context_switch(void);
+
+/* The logical id of this CPU. */
+static inline unsigned int cpu_id(void)
+{
+	return cpu_local()->logical_id;
+}

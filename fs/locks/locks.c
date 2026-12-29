@@ -522,7 +522,7 @@ static int posix_test_lock(const struct lock_key *key,
 			   const struct file_lock *req, struct linux_flock *l)
 {
 	const struct file_lock *c;
-	struct file_lock found;
+	struct file_lock found = { 0 };
 	unsigned long flags;
 	int conflict = 0;
 

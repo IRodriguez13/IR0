@@ -13,7 +13,7 @@ CC = os.environ.get("CC", "gcc")
 FLAGS = ["-O2", "-g", "-Wall", "-Werror",
          "-DCONFIG_KTM=1", "-DCONFIG_KTM_EVENTS=1"]
 INCLUDES = [str(ROOT / d) for d in
-            ("includes", ".", "arch/x86-64/include", "ktm/include")]
+            ("tests/host", "includes", ".", "arch/x86-64/include", "ktm/include")]
 
 
 def run(*command, **options):

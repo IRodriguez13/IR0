@@ -8,6 +8,7 @@
  */
 
 #include <ir0/ktm/event.h>
+#include <ir0/percpu.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <time.h>
@@ -15,17 +16,17 @@
 #define WRITERS 6
 #define READS 400000
 
-static _Thread_local uint32_t this_cpu;
+static _Thread_local struct ir0_cpu_local area;
 static _Atomic int stop;
 
-uint32_t cpu_id(void)
+struct ir0_cpu_local *cpu_local(void)
 {
-	return this_cpu;
+	return &area;
 }
 
 int32_t ir0_proc_current_pid(void)
 {
-	return (int32_t)this_cpu;
+	return (int32_t)cpu_id();
 }
 
 uint64_t ktime_get_ns(void)
@@ -54,9 +55,9 @@ static void *writer(void *arg)
 {
 	uint64_t n;
 
-	this_cpu = (uint32_t)(uintptr_t)arg;
-	for (n = this_cpu; !stop; n += WRITERS + 1)
-		ktm_event_emit4((uint16_t)this_cpu, KTM_SUBSYS_CORE, n, n, n, n);
+	area.logical_id = (unsigned int)(uintptr_t)arg;
+	for (n = cpu_id(); !stop; n += WRITERS + 1)
+		ktm_event_emit4((uint16_t)cpu_id(), KTM_SUBSYS_CORE, n, n, n, n);
 	return NULL;
 }
 

@@ -16,6 +16,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <ir0/percpu.h>
+#include <asm/irqflags.h>
 
 /*
  * Portable names — no arch_ prefix. ISA asm lives in arch backends.
@@ -36,11 +38,9 @@ void enable_interrupts(void);
 void disable_interrupts(void);
 
 /*
- * Save IRQ state and disable IRQs; restore with irq_restore().
- * Portable critical sections (spinlock, pipe refcount, …).
+ * irq_save() turns interrupts off and tells how they were, for
+ * irq_restore(): <asm/irqflags.h>.
  */
-unsigned long irq_save(void);
-void irq_restore(unsigned long flags);
 
 /*
  * cpu_sleep(): stop this CPU until the next interrupt (the ISA wait insn);
@@ -60,7 +60,6 @@ void cpu_idle(void);
  * contract that scheduler/IRQ code will consume once SMP is enabled.
  * Masks use logical CPU ids; firmware and hardware ids stay arch-private.
  */
-unsigned int cpu_id(void);
 uint64_t cpu_possible_mask(void);
 uint64_t cpu_present_mask(void);
 uint64_t cpu_online_mask(void);

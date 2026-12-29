@@ -36,6 +36,7 @@
 
 struct scm_rights;
 #include <ir0/mm_struct.h>
+#include <ir0/percpu.h>
 #include <ir0/refcount.h>
 #include <ir0/spinlock.h>
 #include <ir0/vma.h>
@@ -43,6 +44,7 @@ struct scm_rights;
 
 /* waitpid / wait4 options (Linux UAPI) and status inspection */
 #include <linux/wait.h>
+#include <asm/current.h>
 
 #define WEXITSTATUS(s) (((s) >> 8) & 0xFF)
 #define WIFEXITED(s) (((s) & 0x7F) == 0)
@@ -1055,7 +1057,15 @@ void process_syscall_restore_exit_regs(uint64_t *exit_frame);
 
 pid_t process_get_pid(void);
 pid_t process_get_ppid(void);
-process_t *process_get_current(void);
+
+/* The only reader of current; process_set_current() is the only writer. */
+static inline process_t *process_get_current(void)
+{
+	struct task *task = get_current();
+
+	return task ? task_to_process(task) : NULL;
+}
+
 void process_save_user_exception_frame(void *frame);
 /* Arm @p's ITIMER_REAL @value ns from now (0 disarms), then every @interval ns. */
 void process_itimer_cpu_tick(process_t *p, int user_tick, uint64_t ticks);

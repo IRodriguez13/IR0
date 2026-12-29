@@ -2400,6 +2400,8 @@ def check_portable_code_has_no_private_asm_headers():
         "includes/ir0/atomic.h": "#include <asm/atomic.h>",
         "includes/ir0/page.h": "#include <asm/page.h>",
         "includes/ir0/uaccess.h": "#include <asm/uaccess.h>",
+        "includes/ir0/cpu.h": "#include <asm/irqflags.h>",
+        "includes/ir0/percpu.h": "#include <asm/percpu.h>",
         "includes/ir0/stat_user.h": "#include <asm/stat.h>",
         "includes/ir0/open_flags.h": "#include <asm/fcntl.h>",
         "includes/ir0/kexec.h": "#include <asm/kexec.h>",

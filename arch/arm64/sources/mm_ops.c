@@ -117,20 +117,6 @@ void tlb_shootdown_all(uint64_t cpus)
 	__asm__ volatile("isb" ::: "memory");
 }
 
-unsigned long irq_save(void)
-{
-	unsigned long daif;
-
-	__asm__ volatile("mrs %0, daif" : "=r"(daif));
-	__asm__ volatile("msr daifset, #2" ::: "memory");
-	return daif;
-}
-
-void irq_restore(unsigned long flags)
-{
-	__asm__ volatile("msr daif, %0" :: "r"(flags) : "memory");
-}
-
 void mm_va_indices(uintptr_t va, size_t idx[4])
 {
 	/* Same 4-level 9-bit split as x86-64 4 KiB (VA bits 47:12). */

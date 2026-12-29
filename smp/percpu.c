@@ -39,11 +39,6 @@ void percpu_init_secondary(unsigned int cpu)
 	cpu_local_install(area);
 }
 
-unsigned int cpu_id(void)
-{
-	return cpu_local()->logical_id;
-}
-
 void cpu_local_set_current_task(struct task *task)
 {
 	cpu_local()->current_task = task;

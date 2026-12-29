@@ -65,15 +65,3 @@ void tlb_invalidate_all(void)
 	mm_activate(root);
 }
 
-unsigned long irq_save(void)
-{
-	unsigned long flags;
-
-	__asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
-	return flags;
-}
-
-void irq_restore(unsigned long flags)
-{
-	__asm__ volatile("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
-}

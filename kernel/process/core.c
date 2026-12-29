@@ -33,14 +33,6 @@ void process_init(void)
 	debug_state_init();
 }
 
-/* The only reader of current; process_set_current() is the only writer. */
-process_t *process_get_current(void)
-{
-	struct task *task = get_current();
-
-	return task ? task_to_process(task) : NULL;
-}
-
 /*
  * Copy user context from an opaque ISA exception frame into the current task.
  * Frame classification and decoding remain architecture-owned.
