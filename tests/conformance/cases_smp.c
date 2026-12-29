@@ -2522,6 +2522,7 @@ int smp_writev_records(void)
 static long scale_op(int kind, int id, long fd, char *page)
 {
 	char name[] = "scale0";
+	char own[] = "sd0\0new"; /* a directory of this task's, or a file in it */
 	struct stat st;
 	long ret;
 
@@ -2539,13 +2540,22 @@ static long scale_op(int kind, int id, long fd, char *page)
 	case 3:
 		ret = S4(SYS_openat, AT_FDCWD, name, O_RDWR, 0);
 		return ret < 0 ? ret : S1(SYS_close, ret);
-	default:
+	case 4:
 		name[4] = 'n';
 		ret = S4(SYS_openat, AT_FDCWD, name, O_CREAT | O_RDWR, 0600);
 		if (ret < 0)
 			return ret;
 		(void)S1(SYS_close, ret);
 		return S3(SYS_unlinkat, AT_FDCWD, name, 0);
+	default:
+		own[2] = name[5];
+		(void)S3(SYS_mkdirat, AT_FDCWD, own, 0700);
+		own[3] = '/';
+		ret = S4(SYS_openat, AT_FDCWD, own, O_CREAT | O_RDWR, 0600);
+		if (ret < 0)
+			return ret;
+		(void)S1(SYS_close, ret);
+		return S3(SYS_unlinkat, AT_FDCWD, own, 0);
 	}
 }
 
@@ -2608,7 +2618,7 @@ static long scale_run(int kind, int workers, volatile long *shared)
 int smp_fs_scale(void)
 {
 	static const char *const names[] = { "read", "write", "stat", "open",
-					     "create" };
+					     "create", "create-own" };
 	volatile long *shared;
 	long page;
 	int where;
@@ -2626,7 +2636,7 @@ int smp_fs_scale(void)
 				break;
 			EXPECT(S1(SYS_chdir, "ram"), 0);
 		}
-		for (kind = 0; kind < 5; kind++)
+		for (kind = 0; kind < 6; kind++)
 		{
 			char line[128];
 
