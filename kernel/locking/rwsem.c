@@ -16,18 +16,10 @@
 #include <ir0/process.h>
 #include <ir0/rwsem.h>
 #include <ir0/sched.h>
+#include "owner.h"
 
 /* count while a writer holds the lock; readers count up from 0. */
 #define RWSEM_WRITER (1LL << 62)
-/* The owner while the boot CPU runs before the first task exists. */
-#define RWSEM_OWNER_BOOT 1
-
-static int64_t rwsem_self(void)
-{
-	process_t *curr = process_get_current();
-
-	return curr ? (int64_t)(uintptr_t)curr : RWSEM_OWNER_BOOT;
-}
 
 static void rwsem_check_context(void)
 {
@@ -63,8 +55,27 @@ static int rwsem_write_try(struct rw_semaphore *sem)
 {
 	if (atomic64_cmpxchg(&sem->count, 0, RWSEM_WRITER) != 0)
 		return 0;
-	atomic64_set(&sem->owner, rwsem_self());
+	atomic64_set(&sem->owner, lock_self());
 	return 1;
+}
+
+/*
+ * As mutex_optimistic_spin(), while a writer that is running has the lock: 1
+ * with it ours. Readers leave no name, so nobody spins for them.
+ */
+static int rwsem_optimistic_spin(struct rw_semaphore *sem,
+				 int (*try)(struct rw_semaphore *))
+{
+	while (lock_spin_on_owner(&sem->owner))
+	{
+		if (try(sem))
+			return 1;
+		/* A writer is between the lock and its name, or it is not one. */
+		if (atomic64_read(&sem->count) != RWSEM_WRITER ||
+		    process_get_current()->task.need_resched)
+			return 0;
+	}
+	return 0;
 }
 
 /*
@@ -75,6 +86,8 @@ static void rwsem_wait(struct rw_semaphore *sem, int (*try)(struct rw_semaphore 
 {
 	struct wait_queue_entry entry;
 
+	if (rwsem_optimistic_spin(sem, try))
+		return;
 	init_waitqueue_entry(&entry, process_get_current());
 	add_wait_queue(&sem->wait, &entry);
 	for (;;)
@@ -83,6 +96,8 @@ static void rwsem_wait(struct rw_semaphore *sem, int (*try)(struct rw_semaphore 
 		if (try(sem))
 			break;
 		schedule();
+		if (rwsem_optimistic_spin(sem, try))
+			break;
 	}
 	__set_current_state(PROCESS_RUNNING);
 	remove_wait_queue(&sem->wait, &entry);
@@ -97,7 +112,7 @@ int down_read_trylock(struct rw_semaphore *sem)
 void down_read(struct rw_semaphore *sem)
 {
 	rwsem_check_context();
-	if (atomic64_read(&sem->owner) == rwsem_self())
+	if (atomic64_read(&sem->owner) == lock_self())
 		panic("rwsem: read lock under its own write lock");
 	if (!rwsem_read_try(sem))
 		rwsem_wait(sem, rwsem_read_try);
@@ -124,7 +139,7 @@ int down_write_trylock(struct rw_semaphore *sem)
 void down_write(struct rw_semaphore *sem)
 {
 	rwsem_check_context();
-	if (atomic64_read(&sem->owner) == rwsem_self())
+	if (atomic64_read(&sem->owner) == lock_self())
 		panic("rwsem: recursive write lock");
 	if (rwsem_write_try(sem))
 		return;
@@ -135,7 +150,7 @@ void down_write(struct rw_semaphore *sem)
 
 void up_write(struct rw_semaphore *sem)
 {
-	if (atomic64_read(&sem->owner) != rwsem_self())
+	if (atomic64_read(&sem->owner) != lock_self())
 		panic("rwsem: write unlock by a task that does not hold it");
 	atomic64_set(&sem->owner, 0);
 	if (atomic64_cmpxchg(&sem->count, RWSEM_WRITER, 0) != RWSEM_WRITER)
@@ -150,5 +165,5 @@ int rwsem_is_locked(const struct rw_semaphore *sem)
 
 int rwsem_is_write_held(const struct rw_semaphore *sem)
 {
-	return atomic64_read(&sem->owner) == rwsem_self();
+	return atomic64_read(&sem->owner) == lock_self();
 }
