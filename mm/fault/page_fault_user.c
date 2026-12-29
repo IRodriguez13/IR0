@@ -220,8 +220,9 @@ static enum pf_result pf_write_page(process_t *p, struct mmap_region *vma,
 	if (!(vma->flags & MAP_SHARED) || !vma->vm_ops ||
 	    !vma->vm_ops->page_mkwrite)
 		return PF_SEGV;
+	/* Without that page, reclaim may have unmapped it: the access runs again. */
 	if (vma->vm_ops->page_mkwrite(vma, vma_pgoff(vma, page)) != 0)
-		return PF_SIGBUS;
+		return pte_user_page(ptep_get(pte)) ? PF_SIGBUS : PF_DONE;
 	mutex_lock(&p->mm->page_table_lock);
 	if (mm_pte_present(*pte) && mm_pte_phys(*pte) == phys)
 		ret = map_page_in_directory(process_pgd(p), page, phys,

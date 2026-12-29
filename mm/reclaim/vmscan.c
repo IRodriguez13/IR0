@@ -48,8 +48,8 @@ static unsigned int scan_turn = 1;
 
 /*
  * Take the page of @pte, which is @pgoff of the object of @vma, out of its page
- * table, if the object keeps it: its frame, or 0. The mmap_lock is held for
- * writing, so no fault puts one there meanwhile.
+ * table, if the object keeps it: its frame, or 0. page_table_lock is held, so
+ * no fault puts one there meanwhile.
  */
 static uintptr_t unmap_object_page(struct mmap_region *vma, uint64_t *pte,
 				   uint64_t pgoff, const struct scan_control *sc)
@@ -101,6 +101,12 @@ static uint64_t unmap_object_range(mm_struct_t *mm, struct mmap_region *vma,
 			va = next;
 			continue;
 		}
+		/* Its holder may want memory, and wait for this pass. */
+		if (!mutex_trylock(&mm->page_table_lock))
+		{
+			va += SCAN_BATCH * PAGE_SIZE_4KB;
+			continue;
+		}
 		pgoff = vma_pgoff(vma, va);
 		for (looked = 0; looked < SCAN_BATCH && va < end;
 		     looked++, va += PAGE_SIZE_4KB)
@@ -114,12 +120,13 @@ static uint64_t unmap_object_range(mm_struct_t *mm, struct mmap_region *vma,
 				n++;
 			}
 		}
-		if (n == 0)
-			continue;
 		if (n == 1)
 			mm_tlb_sync_page(mm->page_directory, last);
-		else
+		else if (n != 0)
 			mm_tlb_sync_all(mm->page_directory);
+		mutex_unlock(&mm->page_table_lock);
+		if (n == 0)
+			continue;
 		for (i = 0; i < n; i++)
 			pmm_frame_put(frames[i]);
 		done += vma->vm_ops->reclaim(vma, pgoff, looked);
@@ -143,7 +150,10 @@ static uint64_t scan_range(mm_struct_t *mm, struct mmap_region *vma,
 	return 0;
 }
 
-/* The same over the memory of @mm from @from on. mmap_lock held for writing. */
+/*
+ * The same over the memory of @mm from @from on. mmap_lock held, for writing to
+ * take private pages.
+ */
 static uint64_t scan_mm(mm_struct_t *mm, uintptr_t from, uint64_t target,
 			const struct scan_control *sc, uintptr_t *stop)
 {
@@ -162,6 +172,32 @@ static uint64_t scan_mm(mm_struct_t *mm, uintptr_t from, uint64_t target,
 		done += scan_range(mm, vma, start < from ? from : start,
 				   vma_end(vma), target - done, sc, stop);
 	}
+	return done;
+}
+
+/*
+ * scan_mm() with the lock of @mm, that this task itself may hold, or one that
+ * waits for memory: as it can be had. In a program that faults all the time
+ * that is for reading, which is enough for the pages of files.
+ */
+static uint64_t scan_locked(mm_struct_t *mm, uintptr_t from, uint64_t target,
+			    const struct scan_control *sc, uintptr_t *stop)
+{
+	struct scan_control files = *sc;
+	uint64_t done;
+
+	*stop = from;
+	if (mmap_write_trylock(mm))
+	{
+		done = scan_mm(mm, from, target, sc, stop);
+		mmap_write_unlock(mm);
+		return done;
+	}
+	if (!mmap_read_trylock(mm))
+		return 0;
+	files.swap = false;
+	done = scan_mm(mm, from, target, &files, stop);
+	mmap_read_unlock(mm);
 	return done;
 }
 
@@ -202,12 +238,10 @@ static int vmscan_scan(void *ctx, uint64_t target, uint64_t *reclaimed)
 			sc.old = turns != SCAN_TURNS - 1;
 			continue;
 		}
-		/* Reclaim may run in a task that holds its own already. */
-		if (mm->scan_turn != scan_turn && mmap_write_trylock(mm))
+		if (mm->scan_turn != scan_turn)
 		{
-			done += scan_mm(mm, pid == scan_at ? scan_va : 0,
-					target - done, &sc, &stop);
-			mmap_write_unlock(mm);
+			done += scan_locked(mm, pid == scan_at ? scan_va : 0,
+					    target - done, &sc, &stop);
 			if (done < target)
 				mm->scan_turn = scan_turn;
 		}

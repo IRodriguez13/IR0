@@ -142,25 +142,31 @@ static int paging_resolve_user_page(address_space_root_t root, uintptr_t page,
 
 	if (!root || !phys_out)
 		return -EFAULT;
-	/* The OOM killer took its pages: what is there now is not its data. */
-	if (cur && cur->mm && root == process_pgd(cur) && cur->mm->oom_reaped)
-		return -EFAULT;
-	pte = paging_get_pte(root, page);
-	if (!uaccess_pte_ok(pte, write))
+	/*
+	 * As the access of the program itself, it runs again until the page is
+	 * there: reclaim may take it before it is looked at.
+	 */
+	for (;;)
 	{
-		if (cur && root == process_pgd(cur))
-		{
-			int result = handle_mm_fault(cur, page, write ? PF_ACCESS_WRITE : 0);
+		int result;
 
-			if (result != PF_DONE)
-				return result == PF_OOM ? -ENOMEM : -EFAULT;
-		}
-		else if (!write || paging_cow_unshare(root, page, 1) != 0)
-		{
+		/* The OOM killer took its pages: what is there now is not its data. */
+		if (cur && cur->mm && root == process_pgd(cur) && cur->mm->oom_reaped)
 			return -EFAULT;
-		}
 		pte = paging_get_pte(root, page);
-		if (!uaccess_pte_ok(pte, write))
+		if (uaccess_pte_ok(pte, write))
+			break;
+		if (!cur || root != process_pgd(cur))
+		{
+			if (!write || paging_cow_unshare(root, page, 1) != 0 ||
+			    !uaccess_pte_ok(paging_get_pte(root, page), write))
+				return -EFAULT;
+			continue;
+		}
+		result = handle_mm_fault(cur, page, write ? PF_ACCESS_WRITE : 0);
+		if (result != PF_DONE)
+			return result == PF_OOM ? -ENOMEM : -EFAULT;
+		if (fatal_signal_pending(cur))
 			return -EFAULT;
 	}
 	/* As the program's own access would. */
@@ -365,7 +371,8 @@ static int access_vma_ok(const struct mmap_region *vma, unsigned int gup_flags)
 /*
  * The frame of @page in @t for the access (Linux __get_user_pages()):
  * faulted in as @t's own access would be, and a forced write gets a private
- * copy that stays read-only. mmap_lock of @t held.
+ * copy that stays read-only. 1 when reclaim took it meanwhile and it is to be
+ * asked for again; -1. mmap_lock of @t held.
  */
 static int access_resolve_page(process_t *t, const struct mmap_region *vma,
 			       uintptr_t page, int write, uintptr_t *phys)
@@ -398,7 +405,7 @@ static int access_resolve_page(process_t *t, const struct mmap_region *vma,
 		pte = paging_get_pte(root, page);
 	}
 	if (!pte || !pte_user_page(*pte))
-		return -1;
+		return 1;
 	*phys = paging_entry_pfn(*pte);
 	return 0;
 }
@@ -424,11 +431,16 @@ int access_process_vm(process_t *t, uintptr_t addr, void *buf, size_t len,
 		const uint64_t *pte;
 		uintptr_t phys;
 		char *kva;
+		int rc;
 
 		if (chunk > len - done)
 			chunk = len - done;
-		if (!vma || !access_vma_ok(vma, gup_flags) ||
-		    access_resolve_page(t, vma, page, write, &phys) != 0)
+		if (!vma || !access_vma_ok(vma, gup_flags))
+			break;
+		rc = access_resolve_page(t, vma, page, write, &phys);
+		if (rc > 0)
+			continue;
+		if (rc < 0)
 			break;
 		/* As uaccess_page_lock(): the frame stays while it is copied. */
 		mutex_lock(&t->mm->page_table_lock);
