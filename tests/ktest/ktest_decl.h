@@ -142,6 +142,7 @@ void ktest_map_replaced_frame_is_released(void);
 void ktest_map_fixed_aborts_when_split_fails(void);
 void ktest_shmget_metadata_oom_returns_enomem(void);
 void ktest_swap_header_and_area(void);
+void ktest_swapoff_signal_keeps_area(void);
 void ktest_fork_swap_dup_at_ref_limit_keeps_parent_ref(void);
 void ktest_kernel_stack_slot_reused_after_free(void);
 void ktest_fork_rollback_alloc(void);

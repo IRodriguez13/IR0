@@ -200,6 +200,7 @@ static const struct ktest_case ktest_cases[] = {
 	{ ktest_shmget_metadata_oom_returns_enomem,
 	  "shmget_metadata_oom_returns_enomem", 1 },
 	{ ktest_swap_header_and_area, "swap_header_and_area", 0 },
+	{ ktest_swapoff_signal_keeps_area, "swapoff_signal_keeps_area", 1 },
 	{ ktest_kernel_stack_slot_reused_after_free,
 	  "kernel_stack_slot_reused_after_free", 0 },
 	{ ktest_fork_rollback_alloc,

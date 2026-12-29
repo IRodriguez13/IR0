@@ -37,6 +37,13 @@
 /* One kill gives the forks little time to be refused: see two. */
 #define OVERLOAD_FORK_KILLS 2
 #define OVERLOAD_ANSWER_MS 5000L
+/* mm_swapoff_after_kill: tasks, the pages of each in swap, and times. */
+#define KILLED_TASKS 8
+#define KILLED_PAGES 512
+#define KILLED_ROUNDS 20
+/* mm_swapoff_signal: pages to bring back, and when the signal comes. */
+#define SIGNALLED_PAGES 8192
+#define SIGNALLED_US 2000
 #define PR_SET_NAME 15
 #define PG RT_PAGE
 #define SWAP_PAGES 64
@@ -2315,4 +2322,152 @@ int mm_swap_file(void)
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/swap-area", 0), 0);
 	EXPECT(S2(SYS_munmap, page, PG), 0);
 	return result;
+}
+
+/* A task with KILLED_PAGES pages in swap, which says so by @ready. */
+static void swapped_task(long ready)
+{
+	long a = map_anon(KILLED_PAGES, PROT_READ | PROT_WRITE);
+	char c = 1;
+	long i;
+
+	if (a < 0)
+		rt_exit(1);
+	for (i = 0; i < KILLED_PAGES; i++)
+		*(volatile char *)(a + i * PG) = 1;
+	if (S3(SYS_madvise, a, KILLED_PAGES * PG, MADV_PAGEOUT) != 0 ||
+	    S3(SYS_write, ready, &c, 1) != 1)
+		rt_exit(2);
+	for (;;)
+		rt_sleep_ms(1000);
+}
+
+/*
+ * swapoff(2) waits for the tasks that are on their way out: their memory is
+ * of no task any more, but still has pages in swap.
+ */
+int mm_swapoff_after_kill(void)
+{
+	long pids[KILLED_TASKS];
+	const char *area = NULL;
+	long busy = 0;
+	long page;
+	long fd;
+	long rc;
+	int round;
+	int fds[2];
+	int i;
+	char c;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	OK(page, map_anon(1, PROT_READ | PROT_WRITE));
+	fd = pressure_disk(&area, (unsigned char *)page);
+	if (fd < 0)
+		return CONF_TCONF;
+	EXPECT(swap_make(fd, (char *)page, 2 * KILLED_TASKS * KILLED_PAGES), CONF_PASS);
+	EXPECT(S1(SYS_fsync, fd), 0);
+	EXPECT(S2(SYS_pipe2, fds, 0), 0);
+	for (round = 0; round < KILLED_ROUNDS; round++)
+	{
+		EXPECT(S2(SYS_swapon, area, 0), 0);
+		for (i = 0; i < KILLED_TASKS; i++)
+		{
+			pids[i] = rt_fork();
+			if (pids[i] == 0)
+				swapped_task(fds[1]);
+		}
+		for (i = 0; i < KILLED_TASKS; i++)
+			EXPECT(S3(SYS_read, fds[0], &c, 1), 1);
+		for (i = 0; i < KILLED_TASKS; i++)
+			S2(SYS_kill, pids[i], SIGKILL);
+		rc = S1(SYS_swapoff, area);
+		busy += rc != 0;
+		for (i = 0; i < KILLED_TASKS; i++)
+			EXPECT(conf_child_status(pids[i], NULL, WAIT_MS), pids[i]);
+		/* The next round needs it off. */
+		for (i = 0; rc != 0 && i < 100; i++)
+		{
+			rt_sleep_ms(10);
+			rc = S1(SYS_swapoff, area);
+		}
+		EXPECT(rc, 0);
+	}
+	S1(SYS_close, fds[0]);
+	S1(SYS_close, fds[1]);
+	rt_fill((void *)page, 0, PG);
+	EXPECT(S4(SYS_pwrite64, fd, page, PG, 0), PG);
+	EXPECT(S1(SYS_fsync, fd), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	/* How many of KILLED_ROUNDS. */
+	EXPECT(busy, 0);
+	return CONF_PASS;
+}
+
+static volatile int swapoff_alarms;
+
+static void on_swapoff_alarm(int sig)
+{
+	(void)sig;
+	swapoff_alarms++;
+}
+
+/*
+ * A signal ends swapoff(2) while it brings pages back: EINTR, and the area is
+ * used as before; with SA_RESTART the call goes on to its end.
+ */
+int mm_swapoff_signal(void)
+{
+	const struct itimerval soon = { .it_value = { .tv_usec = SIGNALLED_US } };
+	const char *area = NULL;
+	volatile unsigned char *p;
+	long before;
+	long page;
+	long a;
+	long fd;
+	long i;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	OK(page, map_anon(1, PROT_READ | PROT_WRITE));
+	fd = pressure_disk(&area, (unsigned char *)page);
+	if (fd < 0)
+		return CONF_TCONF;
+	EXPECT(swap_make(fd, (char *)page, 2 * SIGNALLED_PAGES), CONF_PASS);
+	EXPECT(S1(SYS_fsync, fd), 0);
+	OK(a, map_anon(SIGNALLED_PAGES, PROT_READ | PROT_WRITE));
+	p = (volatile unsigned char *)a;
+	for (i = 0; i < SIGNALLED_PAGES; i++)
+		p[i * PG] = (unsigned char)(i % 251 + 1);
+	EXPECT(S2(SYS_swapon, area, 0), 0);
+	EXPECT(S3(SYS_madvise, a, SIGNALLED_PAGES * PG, MADV_PAGEOUT), 0);
+
+	EXPECT(rt_sigaction(SIGALRM, on_swapoff_alarm, 0, 0), 0);
+	EXPECT(S3(SYS_setitimer, ITIMER_REAL, &soon, 0), 0);
+	EXPECT_ERR(S1(SYS_swapoff, area), EINTR);
+	EXPECT(swapoff_alarms, 1);
+	CHECK(swaps_has(area));
+	/*
+	 * What came back can go out to it again. The signal may have been there
+	 * before the first page: this brings some.
+	 */
+	for (i = 0; i < SIGNALLED_PAGES / 2; i++)
+		p[i * PG] = (unsigned char)(i % 251 + 1);
+	before = swap_free_kb();
+	EXPECT(S3(SYS_madvise, a, SIGNALLED_PAGES * PG, MADV_PAGEOUT), 0);
+	CHECK(swap_free_kb() < before);
+
+	EXPECT(rt_sigaction(SIGALRM, on_swapoff_alarm, SA_RESTART, 0), 0);
+	EXPECT(S3(SYS_setitimer, ITIMER_REAL, &soon, 0), 0);
+	EXPECT(S1(SYS_swapoff, area), 0);
+	EXPECT(swapoff_alarms, 2);
+	CHECK(!swaps_has(area));
+	for (i = 0; i < SIGNALLED_PAGES; i++)
+		CHECK(p[i * PG] == (unsigned char)(i % 251 + 1));
+
+	EXPECT(S2(SYS_munmap, a, SIGNALLED_PAGES * PG), 0);
+	rt_fill((void *)page, 0, PG);
+	EXPECT(S4(SYS_pwrite64, fd, page, PG, 0), PG);
+	EXPECT(S1(SYS_fsync, fd), 0);
+	return S1(SYS_close, fd) == 0 ? CONF_PASS : CONF_FAIL;
 }

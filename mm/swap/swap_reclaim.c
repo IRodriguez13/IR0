@@ -8,17 +8,25 @@
  */
 
 #include "swap_internal.h"
+#include <ir0/clock_wait.h>
+#include <ir0/errno.h>
 #include <ir0/kmem.h>
+#include <ir0/ktm/klog.h>
 #include <ir0/mm_alloc.h>
 #include <ir0/page.h>
 #include <ir0/paging.h>
 #include <ir0/pmm.h>
 #include <ir0/process.h>
+#include <ir0/signals.h>
 #include <ir0/swap.h>
+#include <ir0/timekeeping.h>
 #include <ir0/vma.h>
 #include <ir0/mutex.h>
 #include <string.h>
 #include <ir0/tlb_sync.h>
+
+/* swapoff(2) that waits this long says so once. */
+#define SWAP_DRAIN_WARN_NS (10ULL * NSEC_PER_SEC)
 
 /* Pages one swap request moves (Linux SWAP_CLUSTER_MAX, and readahead's window). */
 #define SWAP_CLUSTER 32U
@@ -306,7 +314,7 @@ static uint64_t swap_out_mm(mm_struct_t *mm, uintptr_t from, uint64_t target,
 	return done;
 }
 
-/* Bring the pages of [start, end) that area @type holds back. */
+/* Bring the pages of [start, end) that area @type holds back; a signal ends it. */
 static int swap_in_range(mm_struct_t *mm, uintptr_t start, uintptr_t end,
 			 unsigned type, uint64_t map_flags)
 {
@@ -322,7 +330,11 @@ static int swap_in_range(mm_struct_t *mm, uintptr_t start, uintptr_t end,
 		if (!pte || !mm_pte_is_swap(*pte))
 			continue;
 		mm_pte_swap_decode(*pte, &area, &offset);
-		rc = area == type ? ir0_swap_in_page(mm, va, end, map_flags) : 0;
+		if (area != type)
+			continue;
+		if (signal_pending(process_get_current()))
+			return -ERESTARTSYS;
+		rc = ir0_swap_in_page(mm, va, end, map_flags);
 		if (rc != 0)
 			return rc;
 	}
@@ -421,7 +433,8 @@ int ir0_swap_try_reclaim(uint64_t target, uint64_t *reclaimed)
 	return *reclaimed > 0 ? 0 : -ENOSPC;
 }
 
-int ir0_swap_drain_area(unsigned type)
+/* Bring back what area @type holds of every task there is now. */
+static int swap_drain_pass(unsigned type)
 {
 	mm_struct_t *mm;
 	pid_t pid = 0;
@@ -435,9 +448,33 @@ int ir0_swap_drain_area(unsigned type)
 		mmap_write_unlock(mm);
 		mm_put(mm);
 	}
-	if (rc != 0)
-		return rc;
-	return ir0_swap_slot_busy(type) ? -EBUSY : 0;
+	return rc;
+}
+
+/*
+ * Linux try_to_unuse(): the memory of a task that was killed is of no task any
+ * more while its last user gives it back, with its slots, at its own pace. So
+ * a pass can leave some, and there is no limit to how many passes: a slot that
+ * nobody gives back is a leak, that shows in the log and in /proc/swaps.
+ */
+int ir0_swap_drain_area(unsigned type)
+{
+	uint64_t warn_at = ktime_get_ns() + SWAP_DRAIN_WARN_NS;
+	int rc;
+
+	for (;;)
+	{
+		rc = swap_drain_pass(type);
+		if (rc != 0 || !ir0_swap_slot_busy(type))
+			return rc;
+		if (ir0_clock_wait_block_until(ktime_get_ns() + NSEC_PER_MSEC) != 0)
+			return -ERESTARTSYS;
+		if (warn_at && ktime_get_ns() >= warn_at)
+		{
+			klog_warn_fmt("SWAP", "swapoff: area %u still has slots of no task", type);
+			warn_at = 0;
+		}
+	}
 }
 
 #else /* TEST_HOST */

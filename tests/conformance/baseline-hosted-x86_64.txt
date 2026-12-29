@@ -92,6 +92,8 @@ sysfs_devicetree TCONF  # hosted has no firmware tables
 mm_swap_pressure TCONF  # hosted has no blank disk to swap to
 mm_overload_kills_and_answers TCONF  # hosted has no blank disk to swap to
 mm_overload_fork_waits TCONF  # hosted has no blank disk to swap to
+mm_swapoff_after_kill TCONF  # hosted has no blank disk to swap to
+mm_swapoff_signal TCONF  # hosted has no blank disk to swap to
 mm_oom_score_counts_swap TCONF  # hosted has no blank disk to swap to
 mm_cache_uses_free_ram TCONF  # hosted has no blank disk to read
 vdso_clock_gettime_no_syscall FAIL  # the hosted clocksource is the host clock, which the vDSO cannot read: it makes the system call
