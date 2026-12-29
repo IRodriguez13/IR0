@@ -43,7 +43,7 @@ static struct input_dev *kbd_dev;
 /* A status read and the data read it announces are one step (Linux i8042_lock). */
 static ir0_spinlock_t i8042_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_INNER);
 
-void keyboard_poll_ps2(void)
+static void keyboard_poll_ps2(void)
 {
 	static int kbd_poll_tag;
 
@@ -148,6 +148,8 @@ void i8042_irq_init(void)
 {
 	(void)irq_request(1, keyboard_irq, NULL, "i8042-kbd");
 	(void)irq_request(12, i8042_aux_irq, NULL, "i8042-aux");
+	/* A byte from before the interrupt was on raises none, nor any after it. */
+	keyboard_poll_ps2();
 }
 
 static void keyboard_feed_scancode(uint8_t scancode)

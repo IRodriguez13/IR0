@@ -17,7 +17,6 @@
 #include <stdint.h>
 
 void i8042_irq_init(void);
-void keyboard_poll_ps2(void);
 
 void keyboard_init(void);
 /* Hand every byte from i8042 port 2 (AUX) to @feed. */
