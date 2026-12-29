@@ -229,8 +229,27 @@ static const struct attribute dev_attr_uevent = {
 	.name = "uevent", .mode = 0644, .show = uevent_show, .store = uevent_store,
 };
 
+/* Linux has it in kernel/ksysfs.c; the count is only known here. */
+static ssize_t uevent_seqnum_show(struct kobject *kobj, const struct attribute *attr, char *buf)
+{
+	uint64_t last;
+
+	(void)kobj;
+	(void)attr;
+	mutex_lock(&uevent_lock);
+	last = uevent_seqnum;
+	mutex_unlock(&uevent_lock);
+	return snprintf(buf, SYSFS_ATTR_SIZE, "%llu\n", (unsigned long long)last);
+}
+
+static const struct attribute uevent_seqnum_attr = {
+	.name = "uevent_seqnum", .mode = 0444, .show = uevent_seqnum_show,
+};
+
 void driver_init(void)
 {
+	if (sysfs_create_file(kernel_kobj, &uevent_seqnum_attr) != 0)
+		klog_warn("DEVICE", "no /sys/kernel/uevent_seqnum");
 	(void)cpu_dev_init();
 	if (dmi_init() != 0)
 		klog_warn("DMI", "SMBIOS tables unreadable");

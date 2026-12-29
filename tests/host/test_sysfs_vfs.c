@@ -114,10 +114,11 @@ void test_sysfs_vfs(void)
 		ASSERT_EQ(ents[i].type, DT_DIR);
 	}
 	n = ops->i_op->readdir(AT("/sys/kernel"), ents, 16);
-	ASSERT_EQ(n, 11);
+	ASSERT_EQ(n, 12);
 	ASSERT_STR_EQ(ents[0].name, "hostname");
 	ASSERT_EQ(ents[0].type, DT_REG);
 	ASSERT_STR_EQ(ents[10].name, "halt");
+	ASSERT(has_entry("/sys/kernel", "uevent_seqnum", DT_REG));
 	ASSERT(has_entry("/sys/devices/system/cpu", "online", DT_REG));
 	ASSERT(has_entry("/sys/devices/system/cpu", "cpu0", DT_DIR));
 	ASSERT(has_entry("/sys/bus/cpu/devices", "cpu0", DT_LNK));

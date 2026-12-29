@@ -3103,6 +3103,29 @@ int procfs_pid_fdinfo(void)
 }
 
 /*
+ * /sys/kernel/uevent_seqnum is the number of the last event (Linux
+ * uevent_seqnum_show()). Programs also take it as the sign of a sysfs.
+ */
+int sysfs_uevent_seqnum(void)
+{
+	const char *end;
+	long before;
+	long fd;
+
+	ensure_mount("/sys", "/sys/class", "sysfs");
+	CHECK(slurp("/sys/kernel/uevent_seqnum") > 1);
+	before = parse_num(g_buf, &end);
+	CHECK(before >= 0 && *end == '\n');
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/sys/class/input/mice/uevent", O_WRONLY, 0));
+	EXPECT(S3(SYS_write, fd, "change", 6), 6);
+	EXPECT(S1(SYS_close, fd), 0);
+	CHECK(slurp("/sys/kernel/uevent_seqnum") > 1);
+	/* Other devices may have events too. */
+	CHECK(parse_num(g_buf, &end) > before);
+	return CONF_PASS;
+}
+
+/*
  * mousedev in /sys/class/input as udev reads it (Linux mousedev_init(),
  * mousedev_create()): "mice", a virtual device with the dev number of
  * /dev/input/mice (13:63), and a mouseN (13:32+N) below the input device
