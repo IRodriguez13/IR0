@@ -8,6 +8,7 @@
  *              that can be read again, and private ones, that go to swap.
  */
 
+#include <ir0/clock.h>
 #include <ir0/filemap.h>
 #include <ir0/paging.h>
 #include <ir0/mm_struct.h>
@@ -25,6 +26,7 @@
  * next time; in the last none does.
  */
 #define SCAN_TURNS 3U
+#define SCAN_AGE_MS 10U
 /*
  * The share of RAM in pages of files, as 1/n, under which the used ones stay in
  * the last turn too: they are the code that runs, and is read back at once.
@@ -257,6 +259,9 @@ static int vmscan_scan(void *ctx, uint64_t target, uint64_t *reclaimed)
 				if (sc.old_files && !sc.swap)
 					break;
 			}
+			/* All of them were in use: time to use them again. */
+			if (done == 0)
+				(void)clock_sleep(SCAN_AGE_MS);
 			continue;
 		}
 		if (mm->scan_turn != scan_turn)
