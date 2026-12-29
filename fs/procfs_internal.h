@@ -165,6 +165,12 @@ int proc_sys_user_max_user_namespaces_write(const char *buf, size_t count);
 
 int proc_sys_kernel_pid_max_read(char *buf, size_t count);
 int proc_sys_kernel_pid_max_write(const char *buf, size_t count);
+int proc_sys_kernel_sched_rt_period_us_read(char *buf, size_t count);
+int proc_sys_kernel_sched_rt_period_us_write(const char *buf, size_t count);
+int proc_sys_kernel_sched_rt_runtime_us_read(char *buf, size_t count);
+int proc_sys_kernel_sched_rt_runtime_us_write(const char *buf, size_t count);
+int proc_sys_kernel_sched_rr_timeslice_ms_read(char *buf, size_t count);
+int proc_sys_kernel_sched_rr_timeslice_ms_write(const char *buf, size_t count);
 int proc_sys_kernel_tainted_read(char *buf, size_t count);
 int proc_sys_kernel_hostname_read(char *buf, size_t count);
 int proc_sys_kernel_hostname_write(const char *buf, size_t count);

@@ -547,6 +547,8 @@ ptrace_vfork_events 50
 ptrace_wait_smp_stress 5200
 pty_devpts_mount 126
 pty_open_slave_as_ctty 121
+sched_rt_sysctl_files 20
+sched_rt_sysctl_obeyed 2800
 select_pipe_hup_ebadf 25
 sem_info_limits 83
 sem_sleep_ends 138

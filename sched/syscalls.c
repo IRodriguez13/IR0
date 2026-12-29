@@ -13,6 +13,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include "core.h"
 #include <kernel/process/process_syscalls.h>
 #include <errno.h>
 #include <ir0/capability.h>
@@ -25,6 +26,7 @@
 #include <ir0/process.h>
 #include <ir0/sched.h>
 #include <ir0/sysfs.h>
+#include <ir0/timekeeping.h>
 #include <ir0/user_namespace.h>
 #include <linux/sched.h>
 #include <linux/sched/types.h>
@@ -535,6 +537,7 @@ int64_t sys_sched_get_priority_min(int policy)
 int64_t sys_sched_rr_get_interval(pid_t pid, struct timespec *interval)
 {
 	struct timespec ts = { 0 };
+	uint64_t turn = 0;
 	process_t *p __free(put_task) = NULL;
 
 	if (pid < 0)
@@ -542,8 +545,11 @@ int64_t sys_sched_rr_get_interval(pid_t pid, struct timespec *interval)
 	p = sched_get_task(pid);
 	if (!p)
 		return -ESRCH;
-	if (p->sched_policy != SCHED_FIFO)
-		ts.tv_nsec = (p->sched_policy == SCHED_RR ? SCHED_RR_TIMESLICE_MS
-							  : SCHED_QUANTUM_MS) * NSEC_PER_MSEC_L;
+	if (p->sched_policy == SCHED_RR)
+		turn = rr_timeslice() * TICK_NSEC;
+	else if (p->sched_policy != SCHED_FIFO)
+		turn = SCHED_QUANTUM_MS * NSEC_PER_MSEC_L;
+	ts.tv_sec = (time_t)(turn / NSEC_PER_SEC);
+	ts.tv_nsec = (long)(turn % NSEC_PER_SEC);
 	return put_timespec64(&ts, interval) != 0 ? -EFAULT : 0;
 }

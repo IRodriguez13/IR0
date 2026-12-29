@@ -768,6 +768,10 @@ void sched_tick(uint64_t ticks)
 			over = cpu->quantum_ticks >= SCHED_QUANTUM_TICKS;
 			if (over)
 				cpu->quantum_ticks = 0;
+			/* A new period: those that had used their share go on. */
+			if (atomic_read(&rq->rt.highest) &&
+			    !rt_throttled(&rq->rt, clock_get_tick_count()))
+				over = 1;
 		}
 	}
 	if (over)

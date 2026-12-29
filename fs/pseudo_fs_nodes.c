@@ -117,6 +117,15 @@ static const struct proc_sysctl proc_sys_fs_mqueue[] = {
     { proc_sys_fs_mqueue_msgsize_default_read, proc_sys_fs_mqueue_msgsize_default_write },
 };
 
+static const struct proc_sysctl proc_sys_kernel_sched[] = {
+    { proc_sys_kernel_sched_rt_period_us_read,
+      proc_sys_kernel_sched_rt_period_us_write },
+    { proc_sys_kernel_sched_rt_runtime_us_read,
+      proc_sys_kernel_sched_rt_runtime_us_write },
+    { proc_sys_kernel_sched_rr_timeslice_ms_read,
+      proc_sys_kernel_sched_rr_timeslice_ms_write },
+};
+
 static const struct proc_sysctl proc_sys_kernel_core_pattern = {
     proc_sys_kernel_core_pattern_read, proc_sys_kernel_core_pattern_write
 };
@@ -343,6 +352,12 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)(uintptr_t)proc_sys_kernel_ostype_read);
     pseudo_fs_register("/proc", "sys/kernel/pid_max", &proc_sysctl_ops,
                        (void *)&proc_sys_kernel_pid_max);
+    pseudo_fs_register("/proc", "sys/kernel/sched_rt_period_us", &proc_sysctl_ops,
+                       (void *)&proc_sys_kernel_sched[0]);
+    pseudo_fs_register("/proc", "sys/kernel/sched_rt_runtime_us", &proc_sysctl_ops,
+                       (void *)&proc_sys_kernel_sched[1]);
+    pseudo_fs_register("/proc", "sys/kernel/sched_rr_timeslice_ms", &proc_sysctl_ops,
+                       (void *)&proc_sys_kernel_sched[2]);
     pseudo_fs_register("/proc", "sys/user/max_user_namespaces", &proc_sysctl_ops,
                        (void *)&proc_sys_user_max_user_namespaces);
     pseudo_fs_register("/proc", "sys/vm/drop_caches", &proc_sysctl_ops,

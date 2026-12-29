@@ -15,14 +15,58 @@
 
 #include "core.h"
 #include <ir0/clock.h>
+#include <ir0/errno.h>
+#include <ir0/mutex.h>
+#include <ir0/timekeeping.h>
+
+#define TICK_USEC (USEC_PER_SEC / CONFIG_TICK_RATE_HZ)
+#define RT_PERIOD_US 1000000
+#define RT_RUNTIME_US 950000
+/* The turn of an SCHED_RR task (Linux RR_TIMESLICE). */
+#define RR_TIMESLICE_MS 100
 
 /*
- * Of each second, the most a CPU gives real-time tasks while others wait
- * (Linux sched_rt_period_us and sched_rt_runtime_us): one that never sleeps
- * would otherwise take the machine from who could stop it.
+ * /proc/sys/kernel/sched_*. Of each period, the most a CPU gives real-time
+ * tasks while others wait, -1 for no limit: one that never sleeps would
+ * otherwise take the machine from who could stop it. The tick reads them
+ * without the lock, which is for who changes them.
  */
-#define RT_PERIOD_TICKS ((uint64_t)CONFIG_TICK_RATE_HZ)
-#define RT_RUNTIME_TICKS (RT_PERIOD_TICKS * 95 / 100)
+static struct mutex sysctl_lock = MUTEX_INIT;
+static atomic_t sysctl[SCHED_SYSCTLS] = {
+	[SCHED_RT_PERIOD_US] = ATOMIC_INIT(RT_PERIOD_US),
+	[SCHED_RT_RUNTIME_US] = ATOMIC_INIT(RT_RUNTIME_US),
+	[SCHED_RR_TIMESLICE_MS] = ATOMIC_INIT(RR_TIMESLICE_MS),
+};
+
+int sched_sysctl_get(enum sched_sysctl which)
+{
+	return atomic_read(&sysctl[which]);
+}
+
+/* Linux sched_rt_handler() and sched_rr_handler(). */
+int sched_sysctl_set(enum sched_sysctl which, int value)
+{
+	int err = 0;
+
+	mutex_lock(&sysctl_lock);
+	if (which == SCHED_RT_PERIOD_US)
+		err = value < 1 || value < sched_sysctl_get(SCHED_RT_RUNTIME_US);
+	else if (which == SCHED_RT_RUNTIME_US)
+		err = value < -1 || value > sched_sysctl_get(SCHED_RT_PERIOD_US);
+	else if (value <= 0)
+		value = RR_TIMESLICE_MS;
+	if (!err)
+		atomic_set(&sysctl[which], value);
+	mutex_unlock(&sysctl_lock);
+	return err ? -EINVAL : 0;
+}
+
+uint64_t rr_timeslice(void)
+{
+	uint64_t ms = (uint64_t)sched_sysctl_get(SCHED_RR_TIMESLICE_MS);
+
+	return (ms * CONFIG_TICK_RATE_HZ + 999) / 1000;
+}
 
 /*
  * The queued tasks in a red-black tree, the highest priority leftmost and
@@ -102,14 +146,24 @@ process_t *rt_pick_migratable(struct rt_rq *rt, unsigned int cpu)
 	return NULL;
 }
 
+/* Linux sched_rt_runtime_exceeded(): the whole period is no limit either. */
+static int rt_runtime_exceeded(const struct rt_rq *rt)
+{
+	int runtime = sched_sysctl_get(SCHED_RT_RUNTIME_US);
+
+	return runtime >= 0 && runtime < sched_sysctl_get(SCHED_RT_PERIOD_US) &&
+	       rt->time * TICK_USEC >= (uint64_t)runtime;
+}
+
 int rt_throttled(struct rt_rq *rt, uint64_t now)
 {
-	if (now - rt->period_start >= RT_PERIOD_TICKS)
+	if ((now - rt->period_start) * TICK_USEC >=
+	    (uint64_t)sched_sysctl_get(SCHED_RT_PERIOD_US))
 	{
 		rt->period_start = now;
 		rt->time = 0;
 	}
-	return rt->time >= RT_RUNTIME_TICKS;
+	return rt_runtime_exceeded(rt);
 }
 
 int rt_tick(struct rt_rq *rt, process_t *curr, uint64_t ticks)
@@ -120,7 +174,7 @@ int rt_tick(struct rt_rq *rt, process_t *curr, uint64_t ticks)
 	if (curr->sched_policy == SCHED_RR)
 	{
 		curr->rt_slice += (uint32_t)ticks;
-		if (curr->rt_slice >= RT_SLICE_TICKS)
+		if (curr->rt_slice >= rr_timeslice())
 		{
 			curr->rt_slice = 0;
 			rt_dequeue(rt, curr);
@@ -128,7 +182,7 @@ int rt_tick(struct rt_rq *rt, process_t *curr, uint64_t ticks)
 			return 1;
 		}
 	}
-	return throttled || rt->time >= RT_RUNTIME_TICKS;
+	return throttled || rt_runtime_exceeded(rt);
 }
 
 /* Boot selftest on a private queue; nothing here runs. */
@@ -152,12 +206,12 @@ int rt_selftest(void)
 	if (rt_pick_next(&rt) != &task[0] || rt_nr_runnable(&rt) != 2)
 		rc = -1;
 	rt_dequeue(&rt, &task[2]);
-	if (!rt_tick(&rt, &task[0], RT_SLICE_TICKS) || rt_pick_next(&rt) != &task[1])
+	if (!rt_tick(&rt, &task[0], rr_timeslice()) || rt_pick_next(&rt) != &task[1])
 		rc = -1;
 	if (rt_throttled(&rt, rt.period_start) ||
-	    !rt_tick(&rt, &task[1], RT_RUNTIME_TICKS) ||
+	    !rt_tick(&rt, &task[1], RT_RUNTIME_US / TICK_USEC) ||
 	    !rt_throttled(&rt, rt.period_start) ||
-	    rt_throttled(&rt, rt.period_start + RT_PERIOD_TICKS))
+	    rt_throttled(&rt, rt.period_start + RT_PERIOD_US / TICK_USEC))
 		rc = -1;
 	rt_dequeue(&rt, &task[0]);
 	rt_dequeue(&rt, &task[1]);

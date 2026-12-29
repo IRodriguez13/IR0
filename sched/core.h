@@ -30,9 +30,6 @@
 #include <ir0/spinlock.h>
 #include <linux/sched.h>
 
-/* The turn of an SCHED_RR task, in ticks. */
-#define RT_SLICE_TICKS ((uint32_t)(CONFIG_TICK_RATE_HZ * SCHED_RR_TIMESLICE_MS / 1000))
-
 /*
  * Each policy file ends its includes with SCHED_POLICY_LINKED("<name>").
  * If the Makefile links sched/<name>.o while CONFIG_SCHEDULER (the C view
@@ -162,6 +159,8 @@ process_t *rt_pick_migratable(struct rt_rq *rt, unsigned int cpu);
 int rt_throttled(struct rt_rq *rt, uint64_t now);
 /* Charge @ticks to the running @curr; 1 when the CPU must pick again. */
 int rt_tick(struct rt_rq *rt, process_t *curr, uint64_t ticks);
+/* The turn of an SCHED_RR task, in ticks. */
+uint64_t rr_timeslice(void);
 int rt_selftest(void);
 
 /*

@@ -16,6 +16,7 @@
 #include <ir0/mutex.h>
 #include <ir0/random.h>
 #include <ir0/reclaim.h>
+#include <ir0/sched.h>
 #include <ir0/sysfs.h>
 #include <ir0/utsname.h>
 #include <ir0/mnt_namespace.h>
@@ -1140,6 +1141,79 @@ int proc_sys_kernel_pid_max_write(const char *buf, size_t count)
 		return -EINVAL;
 	pid_max = (int)v;
 	return (int)count;
+}
+
+/* One int with an optional sign (Linux proc_dointvec()). */
+static int proc_sys_parse_int(const char *buf, size_t count, int *out)
+{
+	unsigned long v;
+	size_t i = 0;
+	int negative;
+	int err;
+
+	while (i < count && (buf[i] == ' ' || buf[i] == '\t' || buf[i] == '\n'))
+		i++;
+	negative = i < count && buf[i] == '-';
+	i += (size_t)negative;
+	if (i < count && (buf[i] < '0' || buf[i] > '9'))
+		return -EINVAL;
+	err = proc_sys_parse_ulong(buf + i, count - i, &v);
+	if (err)
+		return err;
+	if (v > 0x7fffffffUL + (unsigned long)negative)
+		return -EINVAL;
+	*out = (int)(negative ? -(long)v : (long)v);
+	return 0;
+}
+
+/* /proc/sys/kernel/sched_*: what the scheduler gives real-time tasks. */
+static int proc_sys_kernel_sched_read(enum sched_sysctl which, char *buf,
+				      size_t count)
+{
+	int len = snprintf(buf, count, "%d\n", sched_sysctl_get(which));
+
+	return len >= (int)count ? (int)count - 1 : len;
+}
+
+static int proc_sys_kernel_sched_write(enum sched_sysctl which, const char *buf,
+				       size_t count)
+{
+	int v;
+	int err = proc_sys_parse_int(buf, count, &v);
+
+	if (!err)
+		err = sched_sysctl_set(which, v);
+	return err ? err : (int)count;
+}
+
+int proc_sys_kernel_sched_rt_period_us_read(char *buf, size_t count)
+{
+	return proc_sys_kernel_sched_read(SCHED_RT_PERIOD_US, buf, count);
+}
+
+int proc_sys_kernel_sched_rt_period_us_write(const char *buf, size_t count)
+{
+	return proc_sys_kernel_sched_write(SCHED_RT_PERIOD_US, buf, count);
+}
+
+int proc_sys_kernel_sched_rt_runtime_us_read(char *buf, size_t count)
+{
+	return proc_sys_kernel_sched_read(SCHED_RT_RUNTIME_US, buf, count);
+}
+
+int proc_sys_kernel_sched_rt_runtime_us_write(const char *buf, size_t count)
+{
+	return proc_sys_kernel_sched_write(SCHED_RT_RUNTIME_US, buf, count);
+}
+
+int proc_sys_kernel_sched_rr_timeslice_ms_read(char *buf, size_t count)
+{
+	return proc_sys_kernel_sched_read(SCHED_RR_TIMESLICE_MS, buf, count);
+}
+
+int proc_sys_kernel_sched_rr_timeslice_ms_write(const char *buf, size_t count)
+{
+	return proc_sys_kernel_sched_write(SCHED_RR_TIMESLICE_MS, buf, count);
 }
 
 /*

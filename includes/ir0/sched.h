@@ -19,9 +19,21 @@
 typedef struct process process_t;
 struct task;
 
-/* The turn of an SCHED_RR task (Linux RR_TIMESLICE), and of a fair one. */
-#define SCHED_RR_TIMESLICE_MS 100
+/* The turn of a fair task. */
 #define SCHED_QUANTUM_MS 10
+
+/* The files sched_* of /proc/sys/kernel (Linux kernel/sched/rt.c). */
+enum sched_sysctl
+{
+	SCHED_RT_PERIOD_US,
+	SCHED_RT_RUNTIME_US,
+	SCHED_RR_TIMESLICE_MS,
+	SCHED_SYSCTLS,
+};
+
+int sched_sysctl_get(enum sched_sysctl which);
+/* Set it: 0, or -EINVAL out of its Linux range. */
+int sched_sysctl_set(enum sched_sysctl which, int value);
 
 /* Run the next task the policy picks; returns when this task runs again. */
 void schedule(void);

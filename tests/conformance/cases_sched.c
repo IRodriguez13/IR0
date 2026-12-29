@@ -37,6 +37,9 @@
 #define HOG_MS 2300L
 #define OTHERS_MIN_MS 20L
 #define ALONE_MS 200L
+#define RT_PERIOD "/proc/sys/kernel/sched_rt_period_us"
+#define RT_RUNTIME "/proc/sys/kernel/sched_rt_runtime_us"
+#define RR_SLICE "/proc/sys/kernel/sched_rr_timeslice_ms"
 
 struct attr
 {
@@ -432,4 +435,136 @@ int sched_rt_equal_priority(void)
 	EXPECT(*turns - before, 0);
 	EXPECT(end_child(pid), 1);
 	return CONF_PASS;
+}
+
+static long sysctl_write(const char *path, const char *text)
+{
+	long fd = S3(SYS_openat, AT_FDCWD, path, 1 /* O_WRONLY */);
+	long rc;
+
+	if (fd < 0)
+		return fd;
+	rc = S3(SYS_write, fd, text, rt_strlen(text));
+	S1(SYS_close, fd);
+	return rc < 0 ? rc : 0;
+}
+
+/* The number in the file, -1000 without it. */
+static long sysctl_read(const char *path)
+{
+	char buf[32];
+	long fd = S3(SYS_openat, AT_FDCWD, path, 0);
+	long len;
+
+	if (fd < 0)
+		return -1000;
+	len = S3(SYS_read, fd, buf, sizeof(buf) - 1);
+	S1(SYS_close, fd);
+	if (len <= 1 || buf[len - 1] != '\n')
+		return -1000;
+	buf[len] = '\0';
+	return buf[0] == '-' ? -rt_atol(buf + 1) : rt_atol(buf);
+}
+
+static int sysctl_steps(void)
+{
+	struct timespec ts = { 0 };
+
+	EXPECT(sysctl_read(RT_PERIOD), 1000000);
+	EXPECT(sysctl_read(RT_RUNTIME), 950000);
+	EXPECT(sysctl_read(RR_SLICE), 100);
+
+	EXPECT_ERR(sysctl_write(RT_PERIOD, "0"), EINVAL);
+	EXPECT_ERR(sysctl_write(RT_PERIOD, "-1"), EINVAL);
+	EXPECT_ERR(sysctl_write(RT_PERIOD, "2147483648"), EINVAL);
+	EXPECT_ERR(sysctl_write(RT_PERIOD, "949999"), EINVAL);
+	EXPECT_ERR(sysctl_write(RT_PERIOD, "x"), EINVAL);
+	EXPECT_ERR(sysctl_write(RT_RUNTIME, "-2"), EINVAL);
+	EXPECT_ERR(sysctl_write(RT_RUNTIME, "1000001"), EINVAL);
+	EXPECT(sysctl_read(RT_PERIOD), 1000000);
+	EXPECT(sysctl_read(RT_RUNTIME), 950000);
+	EXPECT(sysctl_write(RT_RUNTIME, "-1\n"), 0);
+	EXPECT(sysctl_read(RT_RUNTIME), -1);
+	EXPECT(sysctl_write(RT_PERIOD, "500000\n"), 0);
+	EXPECT(sysctl_read(RT_PERIOD), 500000);
+	EXPECT_ERR(sysctl_write(RT_RUNTIME, "500001"), EINVAL);
+	EXPECT(sysctl_write(RT_RUNTIME, "500000"), 0);
+
+	EXPECT(sysctl_write(RR_SLICE, "30\n"), 0);
+	EXPECT(sysctl_read(RR_SLICE), 30);
+	EXPECT(set_policy(0, POL_RR, 10), 0);
+	EXPECT(S2(SYS_sched_rr_get_interval, 0, &ts), 0);
+	EXPECT(ts.tv_nsec, 30000000);
+	EXPECT(sysctl_write(RR_SLICE, "-5"), 0);
+	EXPECT(sysctl_read(RR_SLICE), 100);
+	return CONF_PASS;
+}
+
+/* What the machine started with, whatever a case left. */
+static void sysctl_restore(void)
+{
+	sysctl_write(RT_RUNTIME, "-1");
+	sysctl_write(RT_PERIOD, "1000000");
+	sysctl_write(RT_RUNTIME, "950000");
+	sysctl_write(RR_SLICE, "0");
+}
+
+/* /proc/sys/kernel/sched_r{t,r}_*: the values, and those Linux refuses. */
+int sched_rt_sysctl_files(void)
+{
+	int rc = sysctl_steps();
+
+	sysctl_restore();
+	return rc;
+}
+
+static int bandwidth_steps(void)
+{
+	volatile long *turns = shared_counter();
+	long before;
+	long used;
+	long pid;
+
+	EXPECT(turns != 0, 1);
+	EXPECT(pin_here(), 0);
+	EXPECT(set_policy(0, POL_FIFO, 10), 0);
+	OK(pid, start_spinner(POL_NORMAL, 0, turns));
+	rt_sleep_ms(50);
+
+	/* 40 ms of each 100 for others. */
+	EXPECT(sysctl_write(RT_RUNTIME, "60000"), 0);
+	EXPECT(sysctl_write(RT_PERIOD, "100000"), 0);
+	used = cpu_ms(clock_of(pid));
+	spin_ms(1000);
+	used = cpu_ms(clock_of(pid)) - used;
+	rt_diag("ms of 1000 the other task ran", used);
+	EXPECT(used >= 300 && used <= 500, 1);
+
+	/* No limit: at most what it runs while this one waits for a lock. */
+	EXPECT(sysctl_write(RT_RUNTIME, "-1"), 0);
+	used = cpu_ms(clock_of(pid));
+	spin_ms(1500);
+	used = cpu_ms(clock_of(pid)) - used;
+	EXPECT(used <= 10, 1);
+	EXPECT(end_child(pid), 1);
+
+	/* Short turns: both of the same priority run in 100 ms. */
+	EXPECT(sysctl_write(RR_SLICE, "10"), 0);
+	EXPECT(set_policy(0, POL_RR, 10), 0);
+	OK(pid, start_spinner(POL_RR, 10, turns));
+	spin_ms(60);
+	before = *turns;
+	spin_ms(60);
+	EXPECT(*turns > before, 1);
+	EXPECT(end_child(pid), 1);
+	return CONF_PASS;
+}
+
+/* The scheduler obeys what is written there. */
+int sched_rt_sysctl_obeyed(void)
+{
+	int rc = bandwidth_steps();
+
+	sysctl_restore();
+	return rc;
 }
