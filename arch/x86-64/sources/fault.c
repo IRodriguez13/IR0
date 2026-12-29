@@ -96,7 +96,6 @@ static void x86_fault_from_frame(struct ir0_fault *fault, uint64_t vector,
 		break;
 	case X86_TRAP_BP:
 		fault->kind = IR0_FAULT_BREAKPOINT;
-		fault->si_code = TRAP_BRKPT;
 		break;
 	case X86_TRAP_UD:
 		fault->kind = IR0_FAULT_ILLEGAL_INSN;

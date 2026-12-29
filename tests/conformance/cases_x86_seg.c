@@ -1186,6 +1186,29 @@ int x86_seg_trap_flag(void)
 	return CONF_PASS;
 }
 
+static volatile int g_int3_code;
+
+static void on_int3(int sig, siginfo_t *info, void *context)
+{
+	(void)sig;
+	(void)context;
+	g_int3_code = info->si_code;
+}
+
+/* The breakpoint instruction: a debugger knows it by its si_code. */
+int x86_int3_code(void)
+{
+	struct ksigaction old;
+
+	EXPECT(rt_sigaction(SIGTRAP, (void (*)(int))(void *)on_int3, SA_SIGINFO,
+			    &old), 0);
+	g_int3_code = 0;
+	__asm__ volatile("int3");
+	EXPECT(g_int3_code, SI_KERNEL);
+	EXPECT(rt_sigaction(SIGTRAP, old.handler, old.flags, 0), 0);
+	return CONF_PASS;
+}
+
 /* struct user_regs_struct of <sys/user.h>. */
 struct regs64
 {
@@ -1466,6 +1489,7 @@ X86_ONLY(x86_seg_bad_sigreturn)
 X86_ONLY(x86_seg_lenient_ss)
 X86_ONLY(x86_seg_hostile_flags)
 X86_ONLY(x86_seg_trap_flag)
+X86_ONLY(x86_int3_code)
 X86_ONLY(x86_sigreturn_no_iopl)
 X86_ONLY(x86_seg_ptrace)
 X86_ONLY(x86_seg_core_dump)

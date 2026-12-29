@@ -130,3 +130,4 @@ x86_ia32_tracer TCONF  # x86-64 only
 x86_ia32_auxv TCONF  # x86-64 only
 x86_ia32_regset TCONF  # x86-64 only
 x86_ia32_core_dump TCONF  # x86-64 only
+x86_int3_code TCONF  # x86-64 only
