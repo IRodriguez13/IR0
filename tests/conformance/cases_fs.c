@@ -2237,6 +2237,61 @@ static int fifo_roundtrip(const char *wpath, const char *rpath)
 	return CONF_PASS;
 }
 
+/*
+ * The writer waits in open(2), is woken by the reader's and runs first: it
+ * may write and be gone before the reader goes on, whose open(2) returns all
+ * the same (Linux wait_for_partner()).
+ */
+int fs_fifo_writer_gone(void)
+{
+	unsigned long cpu = 1;
+	int prio = 10;
+	int status = 0;
+	int go[2];
+	char buf[8];
+	long pid;
+	long fd;
+	int i;
+
+	EXPECT(S4(SYS_mknodat, AT_FDCWD, "p", S_IFIFO | 0644, 0), 0);
+	EXPECT(S2(SYS_pipe2, go, 0), 0);
+	EXPECT(S3(SYS_sched_setaffinity, 0, sizeof(cpu), &cpu), 0);
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		/* SCHED_FIFO */
+		if (S3(SYS_sched_setscheduler, 0, 1, &prio) != 0)
+			rt_exit(1);
+		for (i = 0; i < 50; i++)
+		{
+			long w;
+
+			if (S3(SYS_read, go[0], buf, 1) != 1)
+				rt_exit(3);
+			w = S4(SYS_openat, AT_FDCWD, "p", O_WRONLY, 0);
+			if (w < 0 || S3(SYS_write, w, "fifo", 4) != 4 ||
+			    S1(SYS_close, w) != 0)
+				rt_exit(2);
+		}
+		rt_exit(0);
+	}
+	CHECK(pid > 0);
+	for (i = 0; i < 50; i++)
+	{
+		/* It runs at once, up to its open(2). */
+		EXPECT(S3(SYS_write, go[1], "g", 1), 1);
+		OK(fd, S4(SYS_openat, AT_FDCWD, "p", O_RDONLY, 0));
+		EXPECT(S3(SYS_read, fd, buf, sizeof(buf)), 4);
+		EXPECT(S1(SYS_close, fd), 0);
+	}
+	EXPECT(conf_child_status(pid, &status, 5000), pid);
+	EXPECT(status, 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "p", 0), 0);
+	(void)S1(SYS_close, go[0]);
+	(void)S1(SYS_close, go[1]);
+	return CONF_PASS;
+}
+
 /* A FIFO made on ext2 is an inode on disk: it is there after a remount. */
 int fs_fifo_ext2(void)
 {

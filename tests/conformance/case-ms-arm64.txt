@@ -114,6 +114,7 @@ fs_fifo_ext2 66
 fs_remount_ro_ext2 60
 fs_mount_ro_attr 10
 fs_fifo_tmpfs 51
+fs_fifo_writer_gone 250
 fs_file_component_enotdir 47
 fs_flock_is_per_file 31
 fs_flock_waits 204

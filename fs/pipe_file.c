@@ -82,6 +82,23 @@ static int pipe_wait(pipe_t *pipe, wait_queue_head_t *wq,
 	return ret;
 }
 
+static int pipe_writer_came(const pipe_t *pipe, size_t seen)
+{
+	return pipe->w_counter != seen;
+}
+
+static int pipe_reader_came(const pipe_t *pipe, size_t seen)
+{
+	return pipe->r_counter != seen;
+}
+
+int pipe_wait_for_partner(pipe_t *pipe, int end, unsigned int seen)
+{
+	if (end == 0)
+		return pipe_wait(pipe, &pipe->rd_wait, pipe_writer_came, seen);
+	return pipe_wait(pipe, &pipe->wr_wait, pipe_reader_came, seen);
+}
+
 void pipe_wake_all(pipe_t *pipe)
 {
 	wake_up(&pipe->rd_wait);

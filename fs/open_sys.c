@@ -85,45 +85,6 @@ int ir0_resolve_path_at(int dirfd, const char *user_path, char *resolved,
 }
 
 /*
- * Linux fifo_open(): a blocking reader waits for a writer and a writer for
- * a reader, one that may have opened and closed already (@seen is the
- * partner count before this open took its end).
- */
-static int fifo_open_wait_peer(pipe_t *pipe, int end, int ir0_flags,
-                               unsigned int seen)
-{
-  int nonblock = (ir0_flags & IR0_O_NONBLOCK) != 0;
-
-  for (;;)
-  {
-    if (pipe_named_peer_is_open(pipe, end) ||
-        pipe_partner_count(pipe, end) != seen)
-      return 0;
-
-    if (nonblock)
-    {
-      /*
-       * Linux fifo(7): O_WRONLY|O_NONBLOCK with no reader → ENXIO.
-       * O_RDONLY|O_NONBLOCK opens immediately (EOF on read until writer).
-       */
-      if (end == 1)
-        return -ENXIO;
-      return 0;
-    }
-
-    if (signal_pending(process_get_current()))
-      return -EINTR;
-
-    {
-      int64_t sleep_ret = syscall_sleep_ms_locked(20);
-
-      if (sleep_ret < 0)
-        return (int)sleep_ret;
-    }
-  }
-}
-
-/*
  * open(2) of FIFO inode @inode: an end of its pipe (Linux fifo_open()).
  * The descriptor appears only once the open is complete, so a task that
  * dies waiting for its partner has no half-made descriptor.
@@ -134,6 +95,7 @@ static int64_t open_fifo_fd(const char *path, struct inode *inode,
   struct file *f;
   pipe_t *pipe;
   unsigned int seen;
+  int met;
   int accmode = ir0_flags & O_ACCMODE;
   int end = accmode == O_WRONLY ? 1 : 0;
   int fd;
@@ -143,12 +105,23 @@ static int64_t open_fifo_fd(const char *path, struct inode *inode,
   pipe = pipe_fifo_get(inode);
   if (!pipe)
     return -ENOMEM;
+  /*
+   * A partner opens before the count, between both, or changes the count: one
+   * that waits for this open may be done with the pipe before it goes on.
+   */
   seen = pipe_partner_count(pipe, end);
+  met = pipe_named_peer_is_open(pipe, end);
   f = pipe_file_alloc(pipe, ir0_flags, path);
   pipe_wait_leave(pipe);
   if (!f)
     return -ENOMEM;
-  fd = fifo_open_wait_peer(pipe, end, ir0_flags, seen);
+  if (met)
+    fd = 0;
+  else if (!(ir0_flags & IR0_O_NONBLOCK))
+    fd = pipe_wait_for_partner(pipe, end, seen);
+  else
+    /* fifo(7): only a writer needs its partner then. */
+    fd = end == 1 && pipe_partner_count(pipe, end) == seen ? -ENXIO : 0;
   if (fd == 0)
     fd = fd_install_file(f, ir0_flags);
   if (fd < 0)

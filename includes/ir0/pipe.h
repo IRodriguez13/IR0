@@ -129,6 +129,11 @@ int pipe_named_peer_is_open(pipe_t *pipe, int end);
 /* Opens so far of the end that partners @end (Linux wait_for_partner()). */
 unsigned int pipe_partner_count(pipe_t *pipe, int end);
 /*
+ * Sleep until the partner of @end opens after the @seen opens it had: one that
+ * closed since counts too. -ERESTARTSYS for a signal.
+ */
+int pipe_wait_for_partner(pipe_t *pipe, int end, unsigned int seen);
+/*
  * The pipe of FIFO @inode (Linux fifo_open()), made at the first open,
  * pinned for the caller until pipe_wait_leave() once it holds its end.
  */
