@@ -19,6 +19,7 @@
 #include <ir0/reclaim.h>
 #include <ir0/sched.h>
 #include <ir0/sysfs.h>
+#include <ir0/user_namespace.h>
 #include <ir0/utsname.h>
 #include <ir0/mnt_namespace.h>
 #include <ir0/mqueue.h>
@@ -1038,6 +1039,15 @@ int proc_sys_kernel_domainname_write(const char *buf, size_t count)
 int proc_sys_kernel_cap_last_cap_read(char *buf, size_t count)
 {
 	return proc_sys_print_ulong(buf, count, CAP_LAST_CAP);
+}
+
+/*
+ * /proc/sys/kernel/overflowuid and overflowgid: the id that programs get for
+ * one that their user namespace has not.
+ */
+int proc_sys_kernel_overflow_id_read(char *buf, size_t count)
+{
+	return proc_sys_print_ulong(buf, count, OVERFLOW_ID);
 }
 
 int proc_sys_kernel_ngroups_max_read(char *buf, size_t count)

@@ -383,6 +383,10 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)&proc_sys_kernel_domainname);
     pseudo_fs_register("/proc", "sys/kernel/cap_last_cap", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_sys_kernel_cap_last_cap_read);
+    pseudo_fs_register("/proc", "sys/kernel/overflowuid", &proc_static_read_ops,
+                       (void *)(uintptr_t)proc_sys_kernel_overflow_id_read);
+    pseudo_fs_register("/proc", "sys/kernel/overflowgid", &proc_static_read_ops,
+                       (void *)(uintptr_t)proc_sys_kernel_overflow_id_read);
     pseudo_fs_register("/proc", "sys/kernel/ngroups_max", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_sys_kernel_ngroups_max_read);
     pseudo_fs_register("/proc", "sys/kernel/threads-max", &proc_static_read_ops,

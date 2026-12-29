@@ -177,6 +177,7 @@ int proc_sys_kernel_hostname_write(const char *buf, size_t count);
 int proc_sys_kernel_domainname_read(char *buf, size_t count);
 int proc_sys_kernel_domainname_write(const char *buf, size_t count);
 int proc_sys_kernel_cap_last_cap_read(char *buf, size_t count);
+int proc_sys_kernel_overflow_id_read(char *buf, size_t count);
 int proc_sys_kernel_ngroups_max_read(char *buf, size_t count);
 int proc_sys_kernel_threads_max_read(char *buf, size_t count);
 int proc_sys_kernel_random_boot_id_read(char *buf, size_t count);

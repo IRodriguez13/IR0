@@ -2805,6 +2805,10 @@ int procfs_sys_values(void)
 	CHECK(!rt_memeq(first, g_buf, 36));
 	CHECK(slurp("/proc/sys/kernel/cap_last_cap") > 0);
 	EXPECT(parse_num(g_buf, NULL), 40);
+	CHECK(slurp("/proc/sys/kernel/overflowuid") > 0);
+	EXPECT(parse_num(g_buf, NULL), 65534);
+	CHECK(slurp("/proc/sys/kernel/overflowgid") > 0);
+	EXPECT(parse_num(g_buf, NULL), 65534);
 	CHECK(slurp("/proc/sys/kernel/ngroups_max") > 0);
 	CHECK(parse_num(g_buf, NULL) > 0);
 	CHECK(slurp("/proc/sys/kernel/threads-max") > 0);
