@@ -33,6 +33,7 @@ void test_x86_syscall_decode_contract(void)
 	ASSERT(x86_test_syscall_decode_number(70) == IR0_SYSCALL_MSGRCV);
 	ASSERT(x86_test_syscall_decode_number(71) == IR0_SYSCALL_MSGCTL);
 	ASSERT(x86_test_syscall_decode_number(101) == IR0_SYSCALL_PTRACE);
+	ASSERT(x86_test_syscall_decode_number(317) == IR0_SYSCALL_SECCOMP);
 	ASSERT(x86_test_syscall_decode_number(237) == IR0_SYSCALL_MBIND);
 	ASSERT(x86_test_syscall_decode_number(279) == IR0_SYSCALL_MOVE_PAGES);
 	ASSERT(x86_test_syscall_decode_number(__NR_signalfd4) ==
@@ -87,6 +88,6 @@ void test_x86_syscall_decode_contract(void)
 	/* Keep the native ABI catalog and its regression test in lockstep.
 	 * 252 plus the twelve x86_64 xattr syscalls exported for POSIX ACLs
 	 * and modify_ldt, which no other ISA has. */
-	ASSERT(decoded == 275);
+	ASSERT(decoded == 276);
 	TEST_END();
 }

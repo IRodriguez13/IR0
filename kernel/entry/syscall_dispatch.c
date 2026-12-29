@@ -116,6 +116,7 @@ WRAP3(sys_mq_getsetattr, int, const void *, void *)
 WRAP5(sys_msgrcv, int, void *, size_t, long, int)
 WRAP3(sys_msgctl, int, int, void *)
 WRAP4(sys_ptrace, long, pid_t, uint64_t, uint64_t)
+WRAP3(sys_seccomp, unsigned int, unsigned int, void *)
 WRAP6(sys_mbind, unsigned long, unsigned long, unsigned long,
       const unsigned long *, unsigned long, unsigned int)
 WRAP3(sys_set_mempolicy, int, const unsigned long *, unsigned long)
@@ -679,6 +680,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_MSGRCV] = wrap_sys_msgrcv;
   syscall_semantic_table[IR0_SYSCALL_MSGCTL] = wrap_sys_msgctl;
   syscall_semantic_table[IR0_SYSCALL_PTRACE] = wrap_sys_ptrace;
+  syscall_semantic_table[IR0_SYSCALL_SECCOMP] = wrap_sys_seccomp;
   syscall_semantic_table[IR0_SYSCALL_MBIND] = wrap_sys_mbind;
   syscall_semantic_table[IR0_SYSCALL_SET_MEMPOLICY] = wrap_sys_set_mempolicy;
   syscall_semantic_table[IR0_SYSCALL_GET_MEMPOLICY] = wrap_sys_get_mempolicy;
@@ -771,6 +773,19 @@ static inline int64_t syscall_invoke(const struct compat_syscall *call,
 				args[1], args[2], args[3], args[4], args[5]);
 }
 
+/*
+ * What the syscall_work of current @p asks for, in the order of Linux: the
+ * stop of a tracer, then seccomp on what it left. Nonzero: the call must not
+ * run, and the frame has its result.
+ */
+static int syscall_trace_enter(process_t *p)
+{
+  if (p->ptrace && ptrace_report_syscall_entry(p))
+    return 1;
+  return (READ_ONCE(p->syscall_work) & SYSCALL_WORK_SECCOMP) &&
+         seccomp_syscall_enter(p);
+}
+
 static inline int64_t do_syscall(const struct compat_syscall_table *compat,
 				 uint64_t syscall_num, uint64_t args[6])
 {
@@ -782,17 +797,17 @@ static inline int64_t do_syscall(const struct compat_syscall_table *compat,
     return -ENOSYS;
 
   /*
-   * A tracer stops every call at its entry, an unknown number too (Linux
-   * reports it, then fails it with ENOSYS), and may change it: the number
-   * and arguments are read again from the frame, number -1 skips it.
+   * A tracer and a seccomp filter see every call at its entry, an unknown
+   * number too (Linux reports it, then fails it with ENOSYS). A tracer may
+   * change it: the number and arguments are read again from the frame.
    */
   if (process_get_current() && process_get_current()->mode == USER_MODE &&
-      process_get_current()->ptrace)
+      READ_ONCE(process_get_current()->syscall_work))
   {
     arch_syscall_frame_t *sf = &process_get_current()->syscall_frame;
     unsigned i;
 
-    if (ptrace_report_syscall_entry(process_get_current()))
+    if (syscall_trace_enter(process_get_current()))
       return exit_to_user_mode(process_get_current(), call.id,
 			       (int64_t)syscall_frame_return(sf));
     syscall_num = syscall_frame_nr(sf);

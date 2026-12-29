@@ -1,0 +1,469 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * IR0 Kernel — Conformance suite
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * File: cases_seccomp.c
+ * Description: seccomp(2) as Linux runs it: strict mode, what a filter sees
+ *              of a system call, what each action does, which programs and
+ *              callers are refused, and who has a filter after fork(2) and
+ *              execve(2).
+ */
+
+#include "conf.h"
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <sched.h>
+#include <signal.h>
+#include <stddef.h>
+#include <sys/prctl.h>
+#include <sys/ucontext.h>
+
+#define WAIT_MS 10000L
+#define ARG_A 0x1122334455667788UL
+#define ARG_B 0xfffffffffffffffeUL
+#define NOBODY 65534
+#define DATA_ERRNO 77
+/* What a system call may have to run: 32768 instructions, 4 per filter. */
+#define FULL_FILTERS 7
+#define SI_CODE_SECCOMP 1
+/* Between those of KILL_THREAD and TRAP there is none. */
+#define UNKNOWN_ACTION 0x00010000U
+
+#if defined(__x86_64__)
+#define NATIVE_ARCH AUDIT_ARCH_X86_64
+#else
+#define NATIVE_ARCH AUDIT_ARCH_AARCH64
+#endif
+
+#define COUNT_OF(a) (sizeof(a) / sizeof((a)[0]))
+#define DATA_AT(field) ((uint32_t)offsetof(struct seccomp_data, field))
+#define LOAD(field) BPF_STMT(BPF_LD | BPF_W | BPF_ABS, DATA_AT(field))
+#define LOAD_AT(at) BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (at))
+#define RETURN(k) BPF_STMT(BPF_RET | BPF_K, (k))
+/* The next instruction runs only when A is k. */
+#define ONLY_IF(k) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)(k), 0, 1)
+/* Go on when A is k; if not, to the last of the @n instructions left. */
+#define UNLESS(k, n) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)(k), 0, (n))
+
+static struct
+{
+	siginfo_t info;
+	int count;
+} trapped;
+
+static char full_stack[16384] __attribute__((aligned(16)));
+
+static long seccomp(unsigned int op, unsigned int flags, const void *args)
+{
+	return S3(SYS_seccomp, op, flags, args);
+}
+
+static long filter_of(unsigned int flags, struct sock_filter *insns,
+		      unsigned short len)
+{
+	struct sock_fprog prog = { len, insns };
+
+	return seccomp(SECCOMP_SET_MODE_FILTER, flags, &prog);
+}
+
+static long no_new_privs(void)
+{
+	return S5(SYS_prctl, PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+}
+
+/* From now on system call @nr has @action; the others are allowed. */
+static long filter_nr(long nr, uint32_t action)
+{
+	struct sock_filter f[] = {
+		LOAD(nr), ONLY_IF(nr), RETURN(action),
+		RETURN(SECCOMP_RET_ALLOW),
+	};
+
+	return filter_of(0, f, COUNT_OF(f));
+}
+
+/* The wait status of a child that runs @fn and exits with what it returns. */
+static long child_status(int (*fn)(void))
+{
+	int status = 0;
+	long pid = rt_fork();
+	long r;
+
+	if (pid == 0)
+		rt_exit(fn());
+	if (pid < 0)
+		return pid;
+	r = conf_child_status(pid, &status, WAIT_MS);
+	return r < 0 ? r : status;
+}
+
+/* A number of /proc/self/status, or -1. */
+static long status_field(const char *name)
+{
+	static char buf[4096];
+	long fd = S4(SYS_openat, AT_FDCWD, "/proc/self/status", 0, 0);
+	size_t len = rt_strlen(name);
+	long n;
+	long i;
+
+	if (fd < 0)
+		return -1;
+	n = S3(SYS_read, fd, buf, sizeof(buf) - 1);
+	S1(SYS_close, fd);
+	if (n <= 0)
+		return -1;
+	buf[n] = 0;
+	for (i = 0; i + (long)len < n; i++)
+	{
+		if ((i == 0 || buf[i - 1] == '\n') &&
+		    rt_memeq(buf + i, name, len))
+			return rt_atol(buf + i + len + 1);
+	}
+	return -1;
+}
+
+static int strict_allowed(void)
+{
+	char c = 'x';
+	int fds[2];
+
+	if (S2(SYS_pipe2, fds, 0) != 0 ||
+	    S2(SYS_prctl, PR_SET_SECCOMP, SECCOMP_MODE_STRICT) != 0)
+		return 1;
+	if (S3(SYS_write, fds[1], &c, 1) != 1 ||
+	    S3(SYS_read, fds[0], &c, 1) != 1)
+		S1(SYS_exit, 2);
+	S1(SYS_exit, 42);
+	return 3;
+}
+
+static int strict_getpid(void)
+{
+	if (seccomp(SECCOMP_SET_MODE_STRICT, 0, 0) != 0)
+		return 1;
+	S0(SYS_getpid);
+	S1(SYS_exit, 2);
+	return 3;
+}
+
+/* Not even the end of the whole process, only of the thread. */
+static int strict_exit_group(void)
+{
+	if (S2(SYS_prctl, PR_SET_SECCOMP, SECCOMP_MODE_STRICT) != 0)
+		return 1;
+	S1(SYS_exit_group, 2);
+	return 3;
+}
+
+/* Strict mode has read, write, exit and sigreturn; another call is SIGKILL. */
+int seccomp_strict(void)
+{
+	EXPECT_ERR(seccomp(SECCOMP_SET_MODE_STRICT, 1, 0), EINVAL);
+	EXPECT_ERR(seccomp(SECCOMP_SET_MODE_STRICT, 0, full_stack), EINVAL);
+	EXPECT(S1(SYS_prctl, PR_GET_SECCOMP), SECCOMP_MODE_DISABLED);
+	EXPECT_ERR(S2(SYS_prctl, PR_SET_SECCOMP, 3), EINVAL);
+	EXPECT(child_status(strict_allowed), 42 << 8);
+	EXPECT(child_status(strict_getpid), SIGKILL);
+	EXPECT(child_status(strict_exit_group), SIGKILL);
+	return CONF_PASS;
+}
+
+static int filter_then_strict(void)
+{
+	EXPECT(no_new_privs(), 0);
+	EXPECT(filter_nr(SYS_getppid, SECCOMP_RET_ERRNO | 7), 0);
+	EXPECT_ERR(S0(SYS_getppid), 7);
+	EXPECT(S1(SYS_prctl, PR_GET_SECCOMP), SECCOMP_MODE_FILTER);
+	/* From one mode there is no way to the other. */
+	EXPECT_ERR(seccomp(SECCOMP_SET_MODE_STRICT, 0, 0), EINVAL);
+	/* An error may be 0, and is 4095 at most. */
+	EXPECT(filter_nr(SYS_getuid, SECCOMP_RET_ERRNO), 0);
+	EXPECT(filter_nr(SYS_getgid, SECCOMP_RET_ERRNO | 0xffff), 0);
+	EXPECT(S0(SYS_getuid), 0);
+	EXPECT_ERR(S0(SYS_getgid), 4095);
+	/* All filters run. Of equal actions, the last installed gives data. */
+	EXPECT(filter_nr(SYS_getppid, SECCOMP_RET_ALLOW), 0);
+	EXPECT_ERR(S0(SYS_getppid), 7);
+	EXPECT(filter_nr(SYS_getppid, SECCOMP_RET_ERRNO | 9), 0);
+	EXPECT_ERR(S0(SYS_getppid), 9);
+	/* LOG is less than ERRNO, and lets the call run. */
+	EXPECT(filter_nr(SYS_getppid, SECCOMP_RET_LOG), 0);
+	EXPECT_ERR(S0(SYS_getppid), 9);
+	EXPECT(filter_nr(SYS_gettid, SECCOMP_RET_LOG), 0);
+	CHECK(S0(SYS_gettid) == S0(SYS_getpid));
+	/* A number that no system call has goes through the filters too. */
+	EXPECT(filter_nr(0x7ffffff, SECCOMP_RET_ERRNO | 11), 0);
+	EXPECT_ERR(S0(0x7ffffff), 11);
+	EXPECT_ERR(S0(0x7fffffe), ENOSYS);
+	return 0;
+}
+
+int seccomp_filter_errno(void)
+{
+	EXPECT(child_status(filter_then_strict), 0);
+	return CONF_PASS;
+}
+
+/* A filter sees number, architecture and the six arguments, 64 bits each. */
+int seccomp_filter_data(void)
+{
+	struct sock_filter f[] = {
+		LOAD(nr), UNLESS(SYS_getppid, 14),
+		LOAD(arch), UNLESS(NATIVE_ARCH, 12),
+		LOAD(args[0]), UNLESS(0x55667788, 10),
+		LOAD_AT(DATA_AT(args[0]) + 4), UNLESS(0x11223344, 8),
+		LOAD(args[5]), UNLESS(0xfffffffe, 6),
+		LOAD_AT(DATA_AT(args[5]) + 4), UNLESS(0xffffffff, 4),
+		BPF_STMT(BPF_LD | BPF_W | BPF_LEN, 0), UNLESS(64, 2),
+		BPF_STMT(BPF_ALU | BPF_ADD | BPF_K, 13),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | DATA_ERRNO),
+		RETURN(SECCOMP_RET_ALLOW),
+	};
+
+	EXPECT(no_new_privs(), 0);
+	EXPECT(filter_of(0, f, COUNT_OF(f)), 0);
+	EXPECT_ERR(S6(SYS_getppid, ARG_A, 0, 0, 0, 0, ARG_B), DATA_ERRNO);
+	CHECK(S6(SYS_getppid, ARG_A + 1, 0, 0, 0, 0, ARG_B) > 0);
+	CHECK(S6(SYS_getppid, ARG_A ^ 1UL << 63, 0, 0, 0, 0, ARG_B) > 0);
+	CHECK(S6(SYS_getppid, ARG_A, 0, 0, 0, 0, 0xfffffffeUL) > 0);
+	return CONF_PASS;
+}
+
+/* Install @f: the result. What Linux has no use for in a filter is EINVAL. */
+#define REFUSED(...)                                                         \
+	do                                                                   \
+	{                                                                    \
+		struct sock_filter f_[] = { __VA_ARGS__ };                   \
+									     \
+		EXPECT_ERR(filter_of(0, f_, COUNT_OF(f_)), EINVAL);          \
+	} while (0)
+
+int seccomp_filter_refused(void)
+{
+	static struct sock_filter big[BPF_MAXINSNS + 1];
+	struct sock_filter ok[] = { RETURN(SECCOMP_RET_ALLOW) };
+	struct sock_fprog prog = { 1, (struct sock_filter *)8 };
+	uint32_t action = SECCOMP_RET_ERRNO;
+	unsigned int i;
+
+	EXPECT_ERR(seccomp(99, 0, 0), EINVAL);
+	EXPECT_ERR(seccomp(SECCOMP_SET_MODE_FILTER, 0x8000, 0), EINVAL);
+	EXPECT(no_new_privs(), 0);
+	EXPECT_ERR(seccomp(SECCOMP_SET_MODE_FILTER, 0, 0), EFAULT);
+	EXPECT_ERR(seccomp(SECCOMP_SET_MODE_FILTER, 0, &prog), EFAULT);
+	prog.filter = (struct sock_filter *)0xffffffff80000000UL;
+	EXPECT_ERR(seccomp(SECCOMP_SET_MODE_FILTER, 0, &prog), EFAULT);
+	EXPECT_ERR(filter_of(0, ok, 0), EINVAL);
+	for (i = 0; i < COUNT_OF(big); i++)
+		big[i] = ok[0];
+	EXPECT_ERR(filter_of(0, big, BPF_MAXINSNS + 1), EINVAL);
+
+	/* Loads: a word, aligned, that is there. */
+	REFUSED(LOAD_AT(64), RETURN(0));
+	REFUSED(LOAD_AT(2), RETURN(0));
+	REFUSED(LOAD_AT(0xfffff000U), RETURN(0));
+	REFUSED(LOAD_AT(0xffffffffU), RETURN(0));
+	REFUSED(BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 0), RETURN(0));
+	REFUSED(BPF_STMT(BPF_LD | BPF_B | BPF_ABS, 0), RETURN(0));
+	REFUSED(BPF_STMT(BPF_LD | BPF_W | BPF_IND, 0), RETURN(0));
+	REFUSED(BPF_STMT(BPF_LDX | BPF_B | BPF_MSH, 0), RETURN(0));
+	REFUSED(BPF_STMT(BPF_ALU | BPF_MOD | BPF_K, 3), RETURN(0));
+	/* And what no classic program may do. */
+	REFUSED(BPF_STMT(BPF_ALU | BPF_DIV | BPF_K, 0), RETURN(0));
+	REFUSED(BPF_STMT(BPF_ALU | BPF_LSH | BPF_K, 32), RETURN(0));
+	REFUSED(BPF_STMT(BPF_LD | BPF_MEM, 1), RETURN(0));
+	REFUSED(BPF_STMT(BPF_ST, 16), RETURN(0));
+	REFUSED(BPF_STMT(BPF_JMP | BPF_JA, 0xffffffffU), RETURN(0));
+	REFUSED(BPF_STMT(BPF_JMP | BPF_JA, 1), RETURN(0));
+	REFUSED(LOAD(nr));
+	REFUSED(BPF_STMT(0xffff, 0), RETURN(0));
+	EXPECT(S1(SYS_prctl, PR_GET_SECCOMP), SECCOMP_MODE_DISABLED);
+
+	EXPECT(seccomp(SECCOMP_GET_ACTION_AVAIL, 0, &action), 0);
+	action = UNKNOWN_ACTION;
+	EXPECT_ERR(seccomp(SECCOMP_GET_ACTION_AVAIL, 0, &action), EOPNOTSUPP);
+	EXPECT_ERR(seccomp(SECCOMP_GET_ACTION_AVAIL, 1, &action), EINVAL);
+	EXPECT_ERR(seccomp(SECCOMP_GET_ACTION_AVAIL, 0, 0), EFAULT);
+
+	/* The limit is of all the filters together. */
+	for (i = 0; i < FULL_FILTERS; i++)
+		EXPECT(filter_of(0, big, BPF_MAXINSNS), 0);
+	EXPECT_ERR(filter_of(0, big, BPF_MAXINSNS), ENOMEM);
+	EXPECT(filter_of(SECCOMP_FILTER_FLAG_LOG |
+			 SECCOMP_FILTER_FLAG_SPEC_ALLOW, ok, 1), 0);
+	return CONF_PASS;
+}
+
+static int filter_as_nobody(void)
+{
+	struct sock_filter ok[] = { RETURN(SECCOMP_RET_ALLOW) };
+
+	/* root may without; a task without privileges must give them up. */
+	EXPECT(filter_of(0, ok, 1), 0);
+	EXPECT(S3(SYS_setresuid, NOBODY, NOBODY, NOBODY), 0);
+	EXPECT_ERR(filter_of(0, ok, 1), EACCES);
+	/* Its length and its address come first, its instructions last. */
+	EXPECT_ERR(filter_of(0, ok, 0), EINVAL);
+	EXPECT_ERR(seccomp(SECCOMP_SET_MODE_FILTER, 0, 0), EFAULT);
+	EXPECT_ERR(filter_of(0, (struct sock_filter *)8, 1), EACCES);
+	EXPECT(no_new_privs(), 0);
+	EXPECT(filter_of(0, ok, 1), 0);
+	return 0;
+}
+
+int seccomp_needs_no_new_privs(void)
+{
+	if (S0(SYS_getuid) != 0)
+		return CONF_TCONF;
+	EXPECT(child_status(filter_as_nobody), 0);
+	return CONF_PASS;
+}
+
+static void on_sigsys(int sig, siginfo_t *info, void *context)
+{
+	(void)context;
+	trapped.info = *info;
+	trapped.count += sig == SIGSYS;
+}
+
+static int trap_blocked(void)
+{
+	unsigned long mask = 1UL << (SIGSYS - 1);
+
+	if (rt_sigaction(SIGSYS, (void (*)(int))(void *)on_sigsys, SA_SIGINFO, 0) != 0 ||
+	    S4(SYS_rt_sigprocmask, SIG_BLOCK, &mask, 0, 8) != 0 ||
+	    filter_nr(SYS_getppid, SECCOMP_RET_TRAP) != 0)
+		return 1;
+	S0(SYS_getppid);
+	return 2;
+}
+
+/* SIGSYS tells the call; the registers are those of before it. */
+int seccomp_trap(void)
+{
+	int status;
+	long r;
+
+	EXPECT(no_new_privs(), 0);
+	EXPECT(rt_sigaction(SIGSYS, (void (*)(int))(void *)on_sigsys, SA_SIGINFO, 0), 0);
+	EXPECT(filter_nr(SYS_getppid, SECCOMP_RET_TRAP | 0x1234), 0);
+	r = S1(SYS_getppid, 0x4321);
+	EXPECT(trapped.count, 1);
+	EXPECT(trapped.info.si_signo, SIGSYS);
+	EXPECT(trapped.info.si_code, SI_CODE_SECCOMP);
+	EXPECT(trapped.info.si_errno, 0x1234);
+	EXPECT(trapped.info.si_syscall, SYS_getppid);
+	EXPECT(trapped.info.si_arch, NATIVE_ARCH);
+	CHECK(trapped.info.si_call_addr != 0);
+	/* The register of the result: x86 has the number there, arm64 x0. */
+#if defined(__x86_64__)
+	EXPECT(r, SYS_getppid);
+#else
+	EXPECT(r, 0x4321);
+#endif
+	/* A fault does not wait: blocked, it ends the process. */
+	status = (int)child_status(trap_blocked);
+	CHECK(RT_SIGNALED(status));
+	EXPECT(RT_TERMSIG(status), SIGSYS);
+	return CONF_PASS;
+}
+
+static uint32_t kill_action;
+
+static int kill_self(void)
+{
+	if (filter_nr(SYS_getppid, kill_action) != 0)
+		return 1;
+	S0(SYS_getppid);
+	return 2;
+}
+
+static volatile int peer_died;
+
+static int peer_killed(void *arg)
+{
+	(void)arg;
+	/* Only this thread has the filter: threads do not share them. */
+	if (filter_nr(SYS_getppid, kill_action) != 0)
+		return 1;
+	peer_died = 1;
+	S0(SYS_getppid);
+	peer_died = 2;
+	return 0;
+}
+
+static int kill_in_thread(void)
+{
+	int i;
+
+	if (rt_clone_fn(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND |
+				CLONE_THREAD | CLONE_SYSVSEM,
+			full_stack + sizeof(full_stack), peer_killed, 0) < 0)
+		return 3;
+	for (i = 0; i < 100 && !peer_died; i++)
+		rt_sleep_ms(10);
+	rt_sleep_ms(100);
+	/* This one may still make the call. */
+	return peer_died == 1 && S0(SYS_getppid) > 0 ? 40 : 4;
+}
+
+/* How each action ends the process, or only the thread of the call. */
+int seccomp_kill(void)
+{
+	/* The last of them is none, and then the strictest counts. */
+	static const uint32_t actions[] = {
+		SECCOMP_RET_KILL_PROCESS, SECCOMP_RET_KILL_THREAD,
+		SECCOMP_RET_KILL_THREAD | 0xffff, UNKNOWN_ACTION,
+	};
+	unsigned int i;
+	long status;
+
+	EXPECT(no_new_privs(), 0);
+	for (i = 0; i < COUNT_OF(actions); i++)
+	{
+		kill_action = actions[i];
+		status = child_status(kill_self);
+		CHECK(RT_SIGNALED(status));
+		EXPECT(RT_TERMSIG(status), SIGSYS);
+	}
+	kill_action = SECCOMP_RET_KILL_THREAD;
+	EXPECT(child_status(kill_in_thread), 40 << 8);
+	kill_action = SECCOMP_RET_KILL_PROCESS;
+	status = child_status(kill_in_thread);
+	CHECK(RT_SIGNALED(status));
+	EXPECT(RT_TERMSIG(status), SIGSYS);
+	return CONF_PASS;
+}
+
+/* The probe "seccomp", a new program: 0 when the filters are still there. */
+int seccomp_exec_probe(void)
+{
+	return S0(SYS_getppid) == -DATA_ERRNO &&
+	       S1(SYS_prctl, PR_GET_SECCOMP) == SECCOMP_MODE_FILTER &&
+	       status_field("Seccomp:") == SECCOMP_MODE_FILTER &&
+	       status_field("Seccomp_filters:") == 2 ? 0 : 1;
+}
+
+static int filters_after_exec(void)
+{
+	char *argv[] = { (char *)conf_self, (char *)"--probe",
+			 (char *)"seccomp", (char *)"0", 0 };
+
+	if (S0(SYS_getppid) != -DATA_ERRNO || status_field("Seccomp:") != 2)
+		return 3;
+	return (int)-S3(SYS_execve, conf_self, argv, 0);
+}
+
+/* fork(2) copies the filters and execve(2) keeps them: nothing sheds one. */
+int seccomp_inherited(void)
+{
+	EXPECT(status_field("Seccomp:"), 0);
+	EXPECT(status_field("Seccomp_filters:"), 0);
+	EXPECT(no_new_privs(), 0);
+	EXPECT(filter_nr(SYS_getppid, SECCOMP_RET_ERRNO | DATA_ERRNO), 0);
+	EXPECT(filter_nr(SYS_getsid, SECCOMP_RET_ERRNO | 1), 0);
+	EXPECT(child_status(filters_after_exec), 0);
+	return CONF_PASS;
+}

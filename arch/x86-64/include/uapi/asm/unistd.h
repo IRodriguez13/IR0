@@ -271,6 +271,7 @@
 #define __NR_getcpu          309
 #define __NR_sched_setattr   314
 #define __NR_sched_getattr   315
+#define __NR_seccomp         317
 #define __NR_getrandom       318
 #define __NR_memfd_create    319
 #define __NR_execveat        322

@@ -6,6 +6,9 @@
 
 #include "ia32.h"
 #include <asm/ldt.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 
 #define EFAULT_		14
 #define EINVAL_		22
@@ -156,6 +159,75 @@ static void run_ldt(void)
 	CHECK(SC3(__NR_modify_ldt, 1, BAD, sizeof(d)) == -EFAULT_);
 }
 
+#define LOAD(at) BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (at))
+#define UNLESS(k, n) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (k), 0, (n))
+#define RETURN(k) BPF_STMT(BPF_RET | BPF_K, (k))
+
+/*
+ * seccomp(2) with the struct sock_fprog of i386: a length and a pointer of 4
+ * bytes. The filter sees the numbers of i386, and arguments of 32 bits.
+ */
+static void run_seccomp(void)
+{
+	static struct sock_filter filter[] = {
+		LOAD(4), UNLESS(AUDIT_ARCH_I386, 9),
+		LOAD(0), UNLESS(__NR_getppid, 7),
+		LOAD(16), UNLESS(0xffffff00U, 5),
+		LOAD(20), UNLESS(0, 3),
+		LOAD(12), UNLESS(0, 1),
+		RETURN(SECCOMP_RET_ERRNO | 77),
+		RETURN(SECCOMP_RET_ALLOW),
+	};
+	struct
+	{
+		struct sock_fprog prog;
+		uint32_t guard;
+	} f = { { 12, filter }, BAD };
+	long pid;
+	int status = 0;
+
+	CHECK(sizeof(f.prog) == 8);
+	CHECK(SC(__NR_prctl, 38, 1, 0, 0, 0, 0) == 0);
+	CHECK(SC3(__NR_seccomp, 1, 0, BAD + 4) == -EFAULT_);
+	CHECK(SC(__NR_prctl, 22, 2, BAD, 0, 0, 0) == -EFAULT_);
+	CHECK(SC3(__NR_seccomp, 1, 0, &f) == 0);
+	CHECK(SC3(__NR_getppid, 0xffffff00U, 0, 0) == -77);
+	CHECK(SC3(__NR_getppid, 0, 0, 0) > 0);
+	CHECK(SC(__NR_prctl, 22, 2, &f.prog, 0, 0, 0) == 0);
+
+	pid = SC3(__NR_fork, 0, 0, 0);
+	if (pid == 0)
+	{
+		CHECK(SC3(__NR_getppid, 0xffffff00U, 0, 0) == -77);
+		quit(9);
+	}
+	CHECK(SC3(__NR_waitpid, pid, &status, 0) == pid && status == 9 << 8);
+}
+
+/* Strict mode has the four calls of i386, not the numbers of x86-64. */
+static void run_strict(void)
+{
+	long pid = SC3(__NR_fork, 0, 0, 0);
+	int status = 0;
+
+	if (pid == 0)
+	{
+		CHECK(SC(__NR_prctl, 22, 1, 0, 0, 0, 0) == 0);
+		CHECK(SC3(__NR_write, 1, "# strict\n", 9) == 9);
+		SC3(__NR_exit, 5, 0, 0);
+	}
+	CHECK(SC3(__NR_waitpid, pid, &status, 0) == pid && status == 5 << 8);
+	pid = SC3(__NR_fork, 0, 0, 0);
+	if (pid == 0)
+	{
+		CHECK(SC(__NR_prctl, 22, 1, 0, 0, 0, 0) == 0);
+		/* exit(2) of x86-64, umask(2) here. */
+		SC3(60, 5, 0, 0);
+		SC3(__NR_exit, 6, 0, 0);
+	}
+	CHECK(SC3(__NR_waitpid, pid, &status, 0) == pid && status == 9);
+}
+
 static __attribute__((used, noreturn)) void start_c(uint32_t *sp)
 {
 	const char *what = sp[0] > 1 ? (const char *)sp[2] : "";
@@ -166,6 +238,10 @@ static __attribute__((used, noreturn)) void start_c(uint32_t *sp)
 		run_files();
 	else if (same(what, "ldt"))
 		run_ldt();
+	else if (same(what, "seccomp"))
+		run_seccomp();
+	else if (same(what, "strict"))
+		run_strict();
 	else
 		fail(__FILE__, __LINE__);
 	SC3(__NR_write, 1, "# ia32misc ok\n", length("# ia32misc ok\n"));

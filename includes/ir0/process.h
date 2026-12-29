@@ -37,6 +37,7 @@ struct scm_rights;
 #include <ir0/mm_struct.h>
 #include <ir0/percpu.h>
 #include <ir0/refcount.h>
+#include <ir0/seccomp.h>
 #include <ir0/spinlock.h>
 #include <ir0/vma.h>
 #include <ir0/wait.h>
@@ -144,6 +145,10 @@ struct task_usage
 	uint64_t syscr;
 	uint64_t syscw;
 };
+
+/* process_t.syscall_work: @ptrace is set; there is a seccomp mode. */
+#define SYSCALL_WORK_PTRACE 0x1U
+#define SYSCALL_WORK_SECCOMP 0x2U
 
 /* Process execution mode */
 typedef enum
@@ -341,6 +346,13 @@ typedef struct process
 	struct sem_undo_list *sysvsem;
 	/* ptrace(2): set while a tracer holds this task. */
 	struct ptrace_state *ptrace;
+	/*
+	 * What a system call of this task has to do before it runs, or 0 (Linux
+	 * syscall_work): SYSCALL_WORK_*. Written with the registry lock held,
+	 * by other tasks too; the task reads it without.
+	 */
+	uint32_t syscall_work;
+	struct seccomp seccomp;
 	/* set_mempolicy(2); clone(2) copies it, execve(2) keeps it. */
 	struct mempolicy_spec mempolicy;
 	

@@ -55,6 +55,7 @@ pub mod pci;
 pub mod procfs;
 pub mod random;
 pub mod rtc;
+pub mod seccomp;
 pub mod serial;
 #[cfg(ir0_net)]
 pub mod socket;
@@ -135,10 +136,13 @@ mod ata_piix;
 #[path = "../../drivers/storage/ata/ahci.rs"]
 mod ahci;
 
-#[cfg(ir0_net)]
 #[deny(unsafe_code)]
 #[path = "../../lib/cbpf.rs"]
 mod cbpf;
+
+#[deny(unsafe_code)]
+#[path = "../../kernel/process/seccomp_bpf.rs"]
+mod seccomp_bpf;
 
 #[deny(unsafe_code)]
 #[path = "../../kernel/cgroup/cgroup.rs"]

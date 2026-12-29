@@ -92,6 +92,8 @@ long conf_ping_range(const char *range);
 
 /* The probe "x86-segments": 0 when exec(2) left clean segments. */
 int x86_seg_exec_probe(void);
+/* The probe "seccomp": 0 when execve(2) kept two filters. */
+int seccomp_exec_probe(void);
 
 /* The case list; red selftests build the same runner with their own list. */
 #ifndef CONF_CASE_LIST

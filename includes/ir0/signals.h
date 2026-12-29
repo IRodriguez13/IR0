@@ -154,6 +154,8 @@ _Static_assert(offsetof(struct sigaltstack, ss_size) == 16, "ss_size");
 #define TRAP_BRKPT    1
 #define TRAP_TRACE    2
 #define TRAP_HWBKPT   4
+/* Linux uapi si_code of SIGSYS: a seccomp filter gave SECCOMP_RET_TRAP. */
+#define SYS_SECCOMP   1
 /* Linux uapi si_code of SIGCHLD (asm-generic/siginfo.h). */
 #define CLD_EXITED    1
 #define CLD_KILLED    2
@@ -218,6 +220,12 @@ typedef struct
 			int64_t si_band;
 			int32_t si_fd;
 		} _sigpoll;
+		struct
+		{
+			void *si_call_addr; /* after the instruction */
+			int32_t si_syscall;
+			uint32_t si_arch; /* AUDIT_ARCH_* */
+		} _sigsys;
 	} _sifields;
 } siginfo_t;
 

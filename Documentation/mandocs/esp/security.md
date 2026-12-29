@@ -92,6 +92,24 @@ Mapa ASCII:
   identidad, exec set-id, `/proc/[pid]/stat` y comprobación de permisos.
 - Sin PAM ni capabilities.
 
+## 5a. seccomp
+
+`kernel/process/seccomp.c` (Linux `kernel/seccomp.c`): `seccomp(2)`, y
+`prctl(2)` con `PR_SET_SECCOMP`. Un modo es para siempre: fork y clone lo
+copian y execve lo conserva. Los programas BPF clásicos vienen de espacio de
+usuario, así que los verifica y ejecuta Rust: `lib/cbpf.rs`, que también usan
+los filtros de sockets, y `kernel/process/seccomp_bpf.rs` para lo que un filtro
+puede cargar.
+
+- Una tarea sin filtro no paga nada: `do_syscall()` tiene una sola prueba de
+  `process_t.syscall_work`, la misma para un trazador y para seccomp.
+- Se ejecutan todos los filtros de la tarea y cuenta la acción menos permisiva.
+  El número y los argumentos son los del marco, tras la parada del trazador, y
+  `arch` distingue las llamadas i386 de un programa de 64 bits.
+- Instalar uno requiere `no_new_privs`, o `CAP_SYS_ADMIN` en el espacio de
+  nombres de usuario de la tarea. Si no, se podría engañar a un programa
+  set-user-ID.
+
 ## 6. Relación con otros subsistemas
 
 | Vecino | Interacción |

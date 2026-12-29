@@ -209,6 +209,10 @@ impl Program {
         Ok(Program { insns })
     }
 
+    pub fn insns(&self) -> &[Insn] {
+        &self.insns
+    }
+
     /// Linux bpf_prog_run() on a classic program: what it returns, or 0
     /// for a load that `data` has not or a division by zero.
     pub fn run(&self, data: &impl Data) -> u32 {

@@ -64,6 +64,8 @@ _Static_assert(offsetof(siginfo_t, _sifields) == 16,
 #define PR_GET_NAME 16
 #define PR_SET_CHILD_SUBREAPER 36
 #define PR_GET_CHILD_SUBREAPER 37
+#define PR_GET_SECCOMP 21
+#define PR_SET_SECCOMP 22
 #define PR_SET_NO_NEW_PRIVS 38
 #define PR_GET_NO_NEW_PRIVS 39
 
@@ -1176,7 +1178,7 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 
 /*
  * sys_prctl — Linux prctl(2): pdeathsig, dumpable, name, timer slack,
- * child subreaper and no_new_privs; cap_task_prctl() serves the
+ * child subreaper, seccomp and no_new_privs; cap_task_prctl() serves the
  * capability options.
  * PR_SET_NO_NEW_PRIVS is one-way: once set it cannot be cleared, and it makes
  * every later execve ignore set-user-ID / set-group-ID bits.
@@ -1247,6 +1249,10 @@ int64_t sys_prctl(int option, unsigned long arg2, unsigned long arg3,
         return -EFAULT;
     }
     return 0;
+  case PR_GET_SECCOMP:
+    return prctl_get_seccomp();
+  case PR_SET_SECCOMP:
+    return prctl_set_seccomp(arg2, (void *)(uintptr_t)arg3);
   case PR_SET_NO_NEW_PRIVS:
     if (arg2 != 1 || arg3 || arg4 || arg5)
       return -EINVAL;

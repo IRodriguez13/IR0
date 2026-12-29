@@ -592,6 +592,8 @@ static int probe(int argc, char **argv)
 #ifdef CONF_SUITE_PROBES
 	if (rt_streq(argv[2], "x86-segments"))
 		return x86_seg_exec_probe();
+	if (rt_streq(argv[2], "seccomp"))
+		return seccomp_exec_probe();
 #endif
 	if (rt_streq(argv[2], "heap"))
 		return large_heap();

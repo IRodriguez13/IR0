@@ -499,6 +499,7 @@ KERNEL_OBJS = \
     kernel/process/wait.o \
     kernel/process/ptrace.o \
     kernel/process/regset.o \
+    kernel/process/seccomp.o \
     kernel/process/usage.o \
     kernel/process/wait_audit.o \
     kernel/process/wait_state.o \

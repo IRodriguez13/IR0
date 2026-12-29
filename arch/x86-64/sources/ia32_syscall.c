@@ -605,6 +605,7 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_setns] = NATIVE(SETNS),
 	[__NR_sched_setattr] = NATIVE(SCHED_SETATTR),
 	[__NR_sched_getattr] = NATIVE(SCHED_GETATTR),
+	[__NR_seccomp] = NATIVE(SECCOMP),
 	[__NR_getrandom] = NATIVE(GETRANDOM),
 	[__NR_memfd_create] = NATIVE(MEMFD_CREATE),
 	[__NR_execveat] = NATIVE(EXECVEAT),
@@ -741,6 +742,12 @@ void compat_redirect_irq_frame(uint64_t *frame,
 			       const struct arch_syscall_frame *regs)
 {
 	ia32_frame_restore(regs, frame);
+}
+
+int compat_seccomp_strict(uint64_t nr)
+{
+	return nr == __NR_read || nr == __NR_write || nr == __NR_exit ||
+	       nr == __NR_sigreturn;
 }
 
 void ia32_syscall(uint64_t *stack)

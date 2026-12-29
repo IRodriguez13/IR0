@@ -252,6 +252,7 @@
 #define __NR_sched_setattr           274
 #define __NR_sched_getattr           275
 #define __NR_renameat2               276
+#define __NR_seccomp                 277
 #define __NR_getrandom               278
 #define __NR_memfd_create            279
 #define __NR_execveat                281

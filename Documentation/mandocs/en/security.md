@@ -92,6 +92,22 @@ ASCII:
   `/proc/[pid]/stat` and file permission checks.
 - No PAM and no capabilities.
 
+## 5a. seccomp
+
+`kernel/process/seccomp.c` (Linux `kernel/seccomp.c`): `seccomp(2)`, and
+`prctl(2)` with `PR_SET_SECCOMP`. A mode is for ever, copied by fork and clone
+and kept by execve. The classic BPF programs come from user space, so what
+checks and runs them is Rust: `lib/cbpf.rs`, which socket filters use too, and
+`kernel/process/seccomp_bpf.rs` for what a filter may load.
+
+- A task without a filter pays nothing: `do_syscall()` has one test of
+  `process_t.syscall_work`, the same for a tracer and for seccomp.
+- Every filter of the task runs and the least permissive action counts. The
+  number and the arguments are those of the frame, after the stop of a tracer,
+  and `arch` tells the i386 calls of a 64-bit program.
+- To install one needs `no_new_privs`, or `CAP_SYS_ADMIN` in the user
+  namespace of the task. Without, a set-user-ID program could be lied to.
+
 ## 6. Relations to other subsystems
 
 | Neighbor | Interaction |

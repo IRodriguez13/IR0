@@ -197,6 +197,12 @@ static inline uint32_t syscall_get_arch(const arch_syscall_frame_t *sf)
 	return 0xC00000B7U;
 }
 
+/* The registers as the call found them (Linux syscall_rollback()). */
+static inline void syscall_frame_rollback(arch_syscall_frame_t *sf)
+{
+	sf->x0 = sf->orig_x0;
+}
+
 static inline void syscall_frame_set_nr(arch_syscall_frame_t *sf, uint64_t nr)
 {
 	sf->syscallno = nr;

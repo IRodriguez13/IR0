@@ -10,8 +10,11 @@
 #ifdef __x86_64__
 
 #include <elf.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/uio.h>
 #include <ucontext.h>
@@ -22,6 +25,7 @@
 #define NR32_FORK		2
 #define NR32_READ		3
 #define NR32_WRITE		4
+#define NR32_GETPPID		64
 #define NR32_WRITEV		146
 #define NR32_MMAP2		192
 #define NR32_STAT64		195
@@ -502,6 +506,14 @@ int x86_ia32_misc_ldt(void)
 	return CONF_PASS;
 }
 
+int x86_ia32_seccomp(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32misc, "seccomp"), 0);
+	EXPECT(PART_OF(ia32misc, "strict"), 0);
+	return CONF_PASS;
+}
+
 /* No mapping and no buffer past 4 GiB, by the calls of either ABI. */
 int x86_ia32_address_limit(void)
 {
@@ -681,6 +693,37 @@ static long int80_junk(unsigned long nr, unsigned long a, unsigned long b,
 			 (char *)&after + sizeof(after.ax),
 			 sizeof(before) - sizeof(before.ax));
 	return (long)after.ax;
+}
+
+/*
+ * A filter tells the int $0x80 of 64-bit code by its architecture, with the
+ * halves the kernel uses: there is no number that goes round it.
+ */
+int x86_int80_seccomp(void)
+{
+	static struct sock_filter f[] = {
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 4),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_I386, 0, 7),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 0),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, NR32_GETPPID, 0, 5),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 16),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x7777, 0, 3),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 20),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | 77),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+	};
+	struct sock_fprog prog = { sizeof(f) / sizeof(f[0]), f };
+	int kept = 0;
+
+	EXPECT(ia32_supported(), 0);
+	EXPECT(S5(SYS_prctl, PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+	EXPECT(S3(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog), 0);
+	EXPECT(int80_junk(NR32_GETPPID, 0x7777, 0, 0, &kept), -77);
+	CHECK(kept);
+	CHECK(int80_junk(NR32_GETPPID, 0x7778, 0, 0, &kept) > 0);
+	CHECK(S1(SYS_getppid, 0x7777) > 0);
+	return CONF_PASS;
 }
 
 /*
@@ -1326,6 +1369,8 @@ X86_ONLY(x86_ia32_core_dump)
 X86_ONLY(x86_ia32_misc_task)
 X86_ONLY(x86_ia32_misc_files)
 X86_ONLY(x86_ia32_misc_ldt)
+X86_ONLY(x86_ia32_seccomp)
+X86_ONLY(x86_int80_seccomp)
 X86_ONLY(x86_ia32_sysv_sem)
 X86_ONLY(x86_ia32_sysv_msg)
 X86_ONLY(x86_ia32_sysv_shm)

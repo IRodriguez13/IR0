@@ -91,6 +91,13 @@ static void signalfd_fill(struct signalfd_siginfo *ssi, const siginfo_t *info)
 		ssi->ssi_band = (uint32_t)info->_sifields._sigpoll.si_band;
 		ssi->ssi_fd = info->_sifields._sigpoll.si_fd;
 	}
+	else if (sig == SIGSYS && code == SYS_SECCOMP)
+	{
+		ssi->ssi_call_addr =
+			(uint64_t)(uintptr_t)info->_sifields._sigsys.si_call_addr;
+		ssi->ssi_syscall = info->_sifields._sigsys.si_syscall;
+		ssi->ssi_arch = info->_sifields._sigsys.si_arch;
+	}
 	else
 	{
 		ssi->ssi_pid = (uint32_t)info->_sifields._kill.si_pid;

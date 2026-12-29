@@ -51,6 +51,8 @@ typedef struct proc_fs_snap
 	struct task_usage usage;
 	uint64_t cpus_allowed;
 	int no_new_privs;
+	int seccomp_mode;
+	int seccomp_filters;
 	pid_t tracer;		/* TracerPid */
 	/* CapInh, CapPrm, CapEff, CapBnd, CapAmb. */
 	uint64_t caps[5];
@@ -161,6 +163,8 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 	snap->sc_sp = syscall_frame_sp(&proc->syscall_frame);
 	snap->sc_ip = syscall_frame_ip(&proc->syscall_frame);
 	snap->no_new_privs = (int)proc->no_new_privs;
+	snap->seccomp_mode = proc->seccomp.mode;
+	snap->seccomp_filters = proc->seccomp.filter_count;
 	snap->caps[0] = proc->cap_inheritable;
 	snap->caps[1] = proc->cap_permitted;
 	snap->caps[2] = proc->cap_effective;
@@ -876,6 +880,8 @@ int proc_status_read(char *buf, size_t count, pid_t pid)
 		       "CapBnd:\t%016llx\n"
 		       "CapAmb:\t%016llx\n"
 		       "NoNewPrivs:\t%d\n"
+		       "Seccomp:\t%d\n"
+		       "Seccomp_filters:\t%d\n"
 		       "Cpus_allowed:\t%llx\n"
 		       "voluntary_ctxt_switches:\t%llu\n"
 		       "nonvoluntary_ctxt_switches:\t%llu\n",
@@ -916,6 +922,8 @@ int proc_status_read(char *buf, size_t count, pid_t pid)
 		       (unsigned long long)snap.caps[3],
 		       (unsigned long long)snap.caps[4],
 		       snap.no_new_privs,
+		       snap.seccomp_mode,
+		       snap.seccomp_filters,
 		       (unsigned long long)(snap.cpus_allowed &
 					    cpu_online_mask()),
 		       (unsigned long long)snap.usage.nvcsw,

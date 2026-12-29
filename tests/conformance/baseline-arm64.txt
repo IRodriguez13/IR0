@@ -127,6 +127,8 @@ x86_ia32_limits TCONF  # x86-64 only
 x86_ia32_misc_task TCONF  # x86-64 only
 x86_ia32_misc_files TCONF  # x86-64 only
 x86_ia32_misc_ldt TCONF  # x86-64 only
+x86_ia32_seccomp TCONF  # x86-64 only
+x86_int80_seccomp TCONF  # x86-64 only
 x86_ia32_tracer TCONF  # x86-64 only
 x86_ia32_auxv TCONF  # x86-64 only
 x86_ia32_regset TCONF  # x86-64 only

@@ -49,6 +49,17 @@ impl<T> HeapArray<T> {
 }
 
 impl<T> HeapArray<T> {
+    /// The array of `len` elements at `ptr` again, which its owner gave to C.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` is where a HeapArray of `len` elements kept them, it was not
+    /// dropped, and nothing else uses it any more.
+    pub unsafe fn from_raw(ptr: *mut T, len: usize) -> Self {
+        // SAFETY: not null, by the contract.
+        Self { ptr: unsafe { NonNull::new_unchecked(ptr) }, len }
+    }
+
     /// The array in `slot`, made on first use: a table that needs no init
     /// call. None while it cannot be allocated.
     pub fn lazy(

@@ -78,6 +78,15 @@ void ptrace_stop_collected(process_t *child)
 	child->ptrace->reported = 1;
 }
 
+/* The trace of @t is @ps, or none. Registry lock held. */
+static void ptrace_set(process_t *t, struct ptrace_state *ps)
+{
+	t->ptrace = ps;
+	WRITE_ONCE(t->syscall_work,
+		   ps ? t->syscall_work | SYSCALL_WORK_PTRACE :
+			t->syscall_work & ~SYSCALL_WORK_PTRACE);
+}
+
 /* Free the state of current @p once no tracer holds it. */
 static void ptrace_release(process_t *p)
 {
@@ -87,7 +96,7 @@ static void ptrace_release(process_t *p)
 	if (p->ptrace && !p->ptrace->tracer)
 	{
 		ps = p->ptrace;
-		p->ptrace = NULL;
+		ptrace_set(p, NULL);
 	}
 	process_registry_unlock(flags);
 	if (ps)
@@ -458,7 +467,7 @@ int ptrace_init_task(process_t *child, process_t *parent,
 		ps->resume = PTRACE_RESUME_CONT;
 		ps->clone_event = (pps->options & (1UL << event)) ? event : 0;
 		ps->new_task = 1;
-		child->ptrace = ps;
+		ptrace_set(child, ps);
 		ps = NULL;
 	}
 	process_registry_unlock(flags);
@@ -588,7 +597,7 @@ void exit_ptrace(process_t *p)
 	uint64_t flags = process_registry_lock();
 
 	own = p->ptrace;
-	p->ptrace = NULL;
+	ptrace_set(p, NULL);
 	if (ptrace_last_of_group(p))
 	{
 		for (t = process_list; t; t = t->next)
@@ -671,7 +680,7 @@ static int ptrace_link(process_t *t, pid_t tracer, int seized,
 	{
 		ps = *spare;
 		*spare = NULL;
-		t->ptrace = ps;
+		ptrace_set(t, ps);
 	}
 	memset(ps, 0, sizeof(*ps));
 	ps->tracer = tracer;

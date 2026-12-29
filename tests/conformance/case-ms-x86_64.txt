@@ -939,3 +939,13 @@ mm_swapoff_after_kill 1500
 mm_swapoff_signal 500
 sock_filter_checks 60
 ptrace_change_call 10
+seccomp_strict 20
+seccomp_filter_errno 20
+seccomp_filter_data 5
+seccomp_filter_refused 20
+seccomp_needs_no_new_privs 20
+seccomp_trap 20
+seccomp_kill 700
+seccomp_inherited 30
+x86_ia32_seccomp 30
+x86_int80_seccomp 5

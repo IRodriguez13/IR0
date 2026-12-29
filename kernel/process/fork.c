@@ -263,6 +263,7 @@ static int fork_link_child(process_t *child, process_t *parent)
 			child->sid = parent->sid;
 			signal_inherit_delayed(child, parent->fork_delayed);
 		}
+		copy_seccomp(child, parent);
 		process_link(child);
 	}
 	parent->fork_pid = 0;

@@ -56,6 +56,7 @@ void process_resources_release_on_exit(process_t *dying)
 	exit_sem(dying);
 	/* Linux exit_ptrace(): no longer traced, and tracees let go. */
 	exit_ptrace(dying);
+	seccomp_filter_release(dying);
 	if (dying->fork_pending_child)
 		process_fork_abort_pending_on_exit(dying);
 	process_mm_release_on_exit(dying);
@@ -82,6 +83,7 @@ void process_destroy(process_t *process)
 
 	exit_sem(process);
 	exit_ptrace(process);
+	seccomp_filter_release(process);
 	exit_files(process);
 	exit_fs(process);
 	put_user_ns(process->user_ns);
