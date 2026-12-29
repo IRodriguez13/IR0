@@ -2315,6 +2315,46 @@ int fs_remount_ro_ext2(void)
 	return CONF_PASS;
 }
 
+/*
+ * Nothing about a file changes through a read-only mount, and one does not
+ * turn read-only while a file is open for writing through it; the mount next
+ * to it goes on (Linux mnt_want_write()).
+ */
+int fs_mount_ro_attr(void)
+{
+	long fd;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "u", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "t", "tmpfs", 0, 0), 0);
+	OK(fd, conf_creat("t/f", hello));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S5(SYS_mount, "t", "u", 0, CONF_MS_BIND, 0), 0);
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "u/f", O_RDWR, 0));
+	EXPECT_ERR(S5(SYS_mount, "", "u", 0, CONF_MS_BIND | MS_REMOUNT | MS_RDONLY, 0), EBUSY);
+	EXPECT(S4(SYS_pwrite64, fd, "x", 1, 0), 1);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S5(SYS_mount, "", "u", 0, CONF_MS_BIND | MS_REMOUNT | MS_RDONLY, 0), 0);
+
+	EXPECT_ERR(S3(SYS_fchmodat, AT_FDCWD, "u/f", 0600), EROFS);
+	EXPECT_ERR(S5(SYS_fchownat, AT_FDCWD, "u/f", 1, 1, 0), EROFS);
+	EXPECT_ERR(S4(SYS_utimensat, AT_FDCWD, "u/f", 0, 0), EROFS);
+	EXPECT_ERR(S5(SYS_setxattr, "u/f", "user.a", "b", 1, 0), EROFS);
+	EXPECT_ERR(S2(SYS_removexattr, "u/f", "user.a"), EROFS);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "u/f", O_RDONLY, 0));
+	EXPECT_ERR(S2(SYS_fchmod, fd, 0600), EROFS);
+	EXPECT_ERR(S3(SYS_fchown, fd, 1, 1), EROFS);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "t/f", 0600), 0);
+	EXPECT(S5(SYS_mount, "", "u", 0, CONF_MS_BIND | MS_REMOUNT, 0), 0);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "u/f", 0640), 0);
+	EXPECT(S2(SYS_umount2, "u", 0), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return CONF_PASS;
+}
+
 /* A tmpfs FIFO is one inode under every name: link and rename keep it. */
 int fs_fifo_tmpfs(void)
 {

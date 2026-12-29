@@ -215,6 +215,7 @@ struct vfs_name
 	bool made;		/* a new name, to be told of at the unlock */
 	struct fsnotify_obj gone; /* the same for one removed */
 	int slash;		/* written "name/": a directory is meant */
+	struct vfs_mount *writes; /* vfs_name_want_write() */
 };
 
 /*
@@ -230,10 +231,12 @@ void vfs_name_put(struct vfs_name *n);
  * until the unlock. -ENOENT for a directory that was removed.
  */
 int vfs_name_lock(struct vfs_name *n);
+/* mnt_want_write() for the directory of @n, until vfs_name_put(). */
+int vfs_name_want_write(struct vfs_name *n);
 /* Then who watches the directory hears of what was done. */
 void vfs_name_unlock(struct vfs_name *n);
 /* The next ones want @n locked. May the caller make @n (Linux filename_create(), may_create())? */
-int vfs_name_may_make(const struct vfs_name *n);
+int vfs_name_may_make(struct vfs_name *n);
 /*
  * Make @n, of the type and permissions in @mode, a symlink to @target or the
  * node @rdev; the caller did the checks. @n then refers to the new file.
@@ -266,9 +269,18 @@ void fs_struct_remap_mounts(struct fs_struct *fs, struct vfs_mount *from,
 struct vfs_mount *mntget(struct vfs_mount *m);
 void mntput(struct vfs_mount *m);
 /*
+ * Linux mnt_want_write(): the caller changes something through @m, which
+ * stays, and does not turn read-only, until mnt_drop_write(). -EROFS when it
+ * is read-only already. It never sleeps.
+ */
+int mnt_want_write(struct vfs_mount *m);
+void mnt_drop_write(struct vfs_mount *m);
+/* vfs_lookup_inode() to change what @path names, and mnt_want_write(). */
+int vfs_lookup_inode_write(const char *path, struct inode **out,
+			   struct vfs_mount **mnt);
+/*
  * The mount that holds @path, or the one mounted exactly there: with a
  * reference (mntput()), or NULL.
  */
 struct vfs_mount *vfs_find_mount(const char *path);
 struct vfs_mount *lookup_mnt(const char *path);
-int vfs_mount_is_readonly(const char *path);

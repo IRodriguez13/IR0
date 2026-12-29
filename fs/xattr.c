@@ -54,7 +54,7 @@ static int path_resolve(const char *upath, int follow, char *resolved)
 	return 0;
 }
 
-static int xattr_may_write(const char *path, const char *name)
+static int xattr_may_write(struct inode *inode, const char *name)
 {
 	const struct ir0_task_cred *cred = ir0_current_cred();
 	stat_t st;
@@ -62,7 +62,7 @@ static int xattr_may_write(const char *path, const char *name)
 
 	if (!cred)
 		return -ESRCH;
-	ret = vfs_stat(path, &st);
+	ret = inode_stat(inode, &st);
 	if (ret != 0)
 		return ret;
 	if (!strncmp(name, XATTR_SYSTEM_PREFIX, XATTR_SYSTEM_PREFIX_LEN) ||
@@ -71,7 +71,7 @@ static int xattr_may_write(const char *path, const char *name)
 	if (!strncmp(name, XATTR_TRUSTED_PREFIX, XATTR_TRUSTED_PREFIX_LEN))
 		return capable(CAP_SYS_ADMIN) ? 0 : -EPERM;
 	if (!inode_owner_or_capable(cred, st.st_uid) &&
-	    vfs_permission(path, ACCESS_WRITE, cred) != 0)
+	    inode_permission(inode, cred, &st, ACCESS_WRITE) != 0)
 		return -EACCES;
 	return 0;
 }
@@ -133,6 +133,7 @@ static int64_t do_setxattr_path(const char *path, const char *uname,
 				const void *uvalue, size_t size, int flags)
 {
 	char kname[XATTR_NAME_MAX + 1];
+	struct vfs_mount *mnt;
 	struct inode *inode;
 	void *kvalue = NULL;
 	int ret;
@@ -160,13 +161,16 @@ static int64_t do_setxattr_path(const char *path, const char *uname,
 	ret = xattr_is_acl(kname) ? posix_acl_map_ids(kvalue, size, acl_uid_in,
 						      acl_gid_in) : 0;
 	if (ret == 0)
-		ret = xattr_may_write(path, kname);
-	if (ret == 0)
-		ret = vfs_lookup_inode(path, &inode);
+		ret = vfs_lookup_inode_write(path, &inode, &mnt);
 	if (ret == 0)
 	{
-		ret = inode_setxattr(inode, kname, kvalue, size, flags);
+		inode_lock(inode);
+		ret = xattr_may_write(inode, kname);
+		if (ret == 0)
+			ret = inode_setxattr(inode, kname, kvalue, size, flags);
+		inode_unlock(inode);
 		iput(inode);
+		mnt_drop_write(mnt);
 	}
 	kfree(kvalue);
 	return ret;
@@ -251,20 +255,23 @@ static int64_t do_listxattr_path(const char *path, char *ulist, size_t size)
 static int64_t do_removexattr_path(const char *path, const char *uname)
 {
 	char kname[XATTR_NAME_MAX + 1];
+	struct vfs_mount *mnt;
 	struct inode *inode;
 	int ret;
 
 	ret = name_copy(uname, kname);
 	if (ret != 0)
 		return ret;
-	ret = xattr_may_write(path, kname);
+	ret = vfs_lookup_inode_write(path, &inode, &mnt);
 	if (ret != 0)
 		return ret;
-	ret = vfs_lookup_inode(path, &inode);
-	if (ret != 0)
-		return ret;
-	ret = inode_removexattr(inode, kname);
+	inode_lock(inode);
+	ret = xattr_may_write(inode, kname);
+	if (ret == 0)
+		ret = inode_removexattr(inode, kname);
+	inode_unlock(inode);
 	iput(inode);
+	mnt_drop_write(mnt);
 	return ret;
 }
 

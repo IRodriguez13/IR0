@@ -28,6 +28,8 @@
 #include <string.h>
 #include <termios.h>
 
+#define MS_RDONLY 1
+#define MS_REMOUNT 32
 #define WAIT_MS 20000L
 #define PG 4096L
 /* Linux uapi/linux/sched.h: VM, FS, FILES, SIGHAND, THREAD. */
@@ -2766,6 +2768,99 @@ int smp_mount_storm(void)
 	}
 	CHECK(mounts > 10);
 	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* One change below @dir, a name made and one removed: 0, or an errno but EROFS. */
+static long remount_storm_change(const char *dir, const char *file)
+{
+	long ret = S4(SYS_openat, AT_FDCWD, file, O_CREAT | O_RDWR, 0600);
+
+	if (ret >= 0)
+	{
+		(void)S4(SYS_pwrite64, ret, file, 4, 0);
+		(void)S1(SYS_close, ret);
+		ret = S3(SYS_unlinkat, AT_FDCWD, file, 0);
+	}
+	if (ret == 0)
+		ret = S3(SYS_fchmodat, AT_FDCWD, dir, 0700);
+	return ret == -EROFS || ret == -ENOENT || ret == -EEXIST ? 0 : ret;
+}
+
+/*
+ * A filesystem turns read-only and back while other CPUs change it: that is
+ * EBUSY or done, and once done nothing changes any more, not even by a call
+ * that began before.
+ */
+int smp_remount_storm(void)
+{
+	static const char *const dirs[3] = { "storm/a", "storm/b", "storm/c" };
+	static const char *const files[3] = { "storm/a/f", "storm/b/f", "storm/c/f" };
+	volatile int *stop;
+	long pids[3];
+	long turns = 0;
+	long late = 0;
+	long page;
+	long end;
+	int cpu[2];
+	int i;
+
+	if (!two_cpus(&cpu[0], &cpu[1]))
+		return CONF_TCONF;
+	OK(page, S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+	stop = (volatile int *)page;
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "storm", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "storm", "tmpfs", 0, 0), 0);
+	for (i = 0; i < 3; i++)
+	{
+		EXPECT(S3(SYS_mkdirat, AT_FDCWD, dirs[i], 0700), 0);
+		OK(pids[i], rt_fork());
+		if (pids[i] == 0)
+		{
+			while (!*stop)
+			{
+				if (remount_storm_change(dirs[i], files[i]) != 0)
+					rt_exit(1);
+			}
+			rt_exit(0);
+		}
+	}
+	end = rt_now_ms() + STORM_MS;
+	while (rt_now_ms() < end)
+	{
+		struct stat was[3];
+		struct stat now;
+		long ret = S5(SYS_mount, "", "storm", "", MS_REMOUNT | MS_RDONLY, 0);
+
+		if (ret == -EBUSY)
+			continue;
+		EXPECT(ret, 0);
+		for (i = 0; i < 3; i++)
+			EXPECT(S4(SYS_newfstatat, AT_FDCWD, dirs[i], &was[i], 0), 0);
+		for (i = 0; i < 300; i++)
+		{
+			const struct stat *w = &was[i % 3];
+
+			EXPECT(S4(SYS_newfstatat, AT_FDCWD, dirs[i % 3], &now, 0), 0);
+			late += now.st_mtim.tv_sec != w->st_mtim.tv_sec ||
+				now.st_mtim.tv_nsec != w->st_mtim.tv_nsec ||
+				now.st_ctim.tv_nsec != w->st_ctim.tv_nsec;
+		}
+		EXPECT(S5(SYS_mount, "", "storm", "", MS_REMOUNT, 0), 0);
+		turns++;
+	}
+	*stop = 1;
+	rt_diag("turns=", turns);
+	for (i = 0; i < 3; i++)
+	{
+		int status = 0;
+
+		EXPECT(conf_child_status(pids[i], &status, WAIT_MS), pids[i]);
+		EXPECT(status, 0);
+	}
+	EXPECT(late, 0);
+	CHECK(turns > 10);
+	EXPECT(S2(SYS_umount2, "storm", 0), 0);
 	return CONF_PASS;
 }
 

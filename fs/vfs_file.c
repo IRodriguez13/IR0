@@ -101,6 +101,7 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
     const struct super_block *sb = NULL;
     struct inode *dir = NULL;
     struct inode *inode = NULL;
+    struct vfs_mount *mnt = NULL;
     struct vfs_file *f;
     struct nameidata nd;
     stat_t st;
@@ -122,8 +123,10 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
         ret = S_ISDIR(dir->i_mode) ? inode_stat(dir, &st) : -ENOTDIR;
     }
     /* Linux do_tmpfile(): mnt_want_write(), then vfs_tmpfile(). */
-    if (ret == 0 && vfs_mnt_is_readonly(nd.mnt))
-        ret = -EROFS;
+    if (ret == 0)
+        ret = mnt_want_write(nd.mnt);
+    if (ret == 0)
+        mnt = nd.mnt;
     if (ret == 0 && generic_permission(cred, &st,
                                        ACCESS_WRITE | ACCESS_EXEC) != 0)
         ret = -EACCES;
@@ -157,15 +160,17 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
     }
     vfs_path_release(&nd);
     vfs_fs_op_release();
-    if (ret != 0)
-        return ret;
-    f = vfs_file_alloc(name, flags);
+    f = ret == 0 ? vfs_file_alloc(name, flags) : NULL;
     if (!f)
     {
         iput(inode);
-        return -ENOMEM;
+        mnt_drop_write(mnt);
+        return ret != 0 ? ret : -ENOMEM;
     }
     f->inode = inode;
+    /* O_TMPFILE is always open to write. */
+    f->f_mnt = mntget(mnt);
+    f->mnt_writer = 1;
     if ((flags & IR0_O_ACCMODE) != IR0_O_RDONLY)
         (void)vfs_file_claim(f, 1); /* nobody runs a new file */
     fsnotify_change(f->path, f->inode, IN_OPEN);
@@ -242,6 +247,25 @@ static int open_create(struct vfs_name *n, int flags, mode_t mode)
     return ret;
 }
 
+/*
+ * @f is an open of @inode through @mnt, which stays writable while @f is open
+ * to write.
+ */
+static int vfs_file_bind(struct vfs_file *f, struct vfs_mount *mnt,
+                         struct inode *inode)
+{
+    int ret = 0;
+
+    f->f_mnt = mntget(mnt);
+    if ((f->flags & IR0_O_ACCMODE) != IR0_O_RDONLY &&
+        !(f->flags & IR0_O_PATH))
+    {
+        ret = mnt_want_write(mnt);
+        f->mnt_writer = ret == 0;
+    }
+    return ret != 0 ? ret : vfs_file_bind_inode(inode, f);
+}
+
 /* vfs_open() but for the pages mapped past the end. *@truncated: a mapped file it emptied. */
 static int vfs_open_file(const char *path, int flags, mode_t mode,
                          struct vfs_file **out, struct inode **truncated)
@@ -261,6 +285,12 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
     else if (ret == 0)
         ret = (flags & IR0_O_CREAT) ? open_create(&n, flags, mode) : -ENOENT;
     inode = ret == 0 ? n.dentry->d_inode : NULL;
+    if (ret == 0)
+    {
+        f = vfs_file_alloc(n.path, flags);
+        ret = f ? vfs_file_bind(f, n.mounted ? n.mounted : n.nd.mnt, inode)
+                : -ENOMEM;
+    }
     if (ret == 0 && (flags & IR0_O_TRUNC) && S_ISREG(inode->i_mode) &&
         (flags & IR0_O_ACCMODE) != IR0_O_RDONLY && !(flags & IR0_O_PATH))
     {
@@ -270,11 +300,6 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
             ihold(inode);
             *truncated = inode;
         }
-    }
-    if (ret == 0)
-    {
-        f = vfs_file_alloc(n.path, flags);
-        ret = f ? vfs_file_bind_inode(inode, f) : -ENOMEM;
     }
     vfs_name_put(&n);
     if (ret == 0)
@@ -318,6 +343,7 @@ int vfs_open_exec(const char *path, struct vfs_file **out)
 	}
 	if (ret == 0)
 	{
+		f->f_mnt = mntget(nd.mnt);
 		f->inode = nd.dentry->d_inode;
 		ihold(f->inode);
 		ret = vfs_file_claim(f, -1);
@@ -432,8 +458,6 @@ int vfs_write(struct vfs_file *f, const char *buf, size_t count)
     if (!buf) return -EFAULT;
     if ((f->flags & IR0_O_ACCMODE) == IR0_O_RDONLY)
         return -EBADF;
-    if (vfs_mount_is_readonly(f->path))
-        return -EROFS;
 
     /*
      * O_APPEND: move to end before every write.
@@ -493,8 +517,6 @@ int vfs_pwrite(struct vfs_file *f, const char *buf, size_t count, off_t offset)
         return -EINVAL;
     if ((f->flags & IR0_O_ACCMODE) == IR0_O_RDONLY)
         return -EBADF;
-    if (vfs_mount_is_readonly(f->path))
-        return -EROFS;
 
     /*
      * pwrite(2) BUGS: on an O_APPEND file Linux appends whatever the
@@ -531,6 +553,9 @@ int vfs_close(struct vfs_file *f)
 	iput(f->inode);
 	kfree(f->dirents);
 	ns_cred_put(&f->f_cred);
+	if (f->mnt_writer)
+		mnt_drop_write(f->f_mnt);
+	mntput(f->f_mnt);
 	kfree(f);
 	return 0;
 }

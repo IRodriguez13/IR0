@@ -47,6 +47,7 @@ struct super_block
 	struct user_namespace *s_user_ns;
 	/* One rename between directories at a time: the tree stays one. */
 	struct mutex s_vfs_rename_mutex;
+	atomic_t s_writers; /* through any mount, as vfs_mount.mnt_writers */
 	int s_detached; /* a mount of it left the tables (fs-op lock) */
 	ino_t s_root_ino; /* the root directory; 0 for one without a number */
 	/* Generated files: the path of the root, NULL for "" (<ir0/libfs.h>). */

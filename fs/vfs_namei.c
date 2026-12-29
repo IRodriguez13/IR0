@@ -681,6 +681,27 @@ int vfs_lookup_inode(const char *path, struct inode **out)
     return ret;
 }
 
+int vfs_lookup_inode_write(const char *path, struct inode **out,
+                           struct vfs_mount **mnt)
+{
+    struct nameidata nd;
+    int ret = vfs_validate_path(path);
+
+    if (ret != 0)
+        return ret;
+    ret = vfs_path_walk(path, 0, &nd);
+    if (ret == 0)
+        ret = mnt_want_write(nd.mnt);
+    if (ret == 0)
+    {
+        *mnt = nd.mnt;
+        *out = nd.dentry->d_inode;
+        ihold(*out);
+    }
+    vfs_path_release(&nd);
+    return ret;
+}
+
 int vfs_permission(const char *path, int access,
                    const struct ir0_task_cred *cred)
 {
@@ -804,7 +825,18 @@ void vfs_name_put(struct vfs_name *n)
     n->dentry = NULL;
     mntput(n->mounted);
     n->mounted = NULL;
+    mnt_drop_write(n->writes);
+    n->writes = NULL;
     vfs_path_release(&n->nd);
+}
+
+int vfs_name_want_write(struct vfs_name *n)
+{
+    int ret = n->writes ? 0 : mnt_want_write(n->nd.mnt);
+
+    if (ret == 0)
+        n->writes = n->nd.mnt;
+    return ret;
 }
 
 /* A new name, or one less, changes the directory: write and search on it. */
@@ -819,15 +851,15 @@ static int name_dir_writable(const struct vfs_name *n, stat_t *dir)
            != 0 ? -EACCES : 0;
 }
 
-int vfs_name_may_make(const struct vfs_name *n)
+int vfs_name_may_make(struct vfs_name *n)
 {
     stat_t dir;
+    int ret;
 
     if (n->dentry->d_inode)
         return -EEXIST;
-    if (vfs_mnt_is_readonly(n->nd.mnt))
-        return -EROFS;
-    return name_dir_writable(n, &dir);
+    ret = vfs_name_want_write(n);
+    return ret != 0 ? ret : name_dir_writable(n, &dir);
 }
 
 /* The cache forgets what @n was, and @n is what the filesystem has now. */
@@ -995,8 +1027,8 @@ int vfs_unlink(const char *path)
         ret = -EISDIR;
     if (ret == 0)
         ret = vfs_name_lock(&n);
-    if (ret == 0 && vfs_mnt_is_readonly(n.nd.mnt))
-        ret = -EROFS;
+    if (ret == 0)
+        ret = vfs_name_want_write(&n);
     if (ret == 0 && !n.dentry->d_inode)
         ret = -ENOENT;
     /* "name/" is a directory or ENOTDIR; unlink never removes one. */
@@ -1010,8 +1042,12 @@ int vfs_unlink(const char *path)
     return ret;
 }
 
-/* The inode @path names, a symlink itself, with a reference. */
-static int inode_at(const char *path, struct inode **out)
+/*
+ * The inode @path names, a symlink itself, with a reference; with @writes, to
+ * change it, the mount for mnt_drop_write().
+ */
+static int inode_at(const char *path, struct inode **out,
+                    struct vfs_mount **writes)
 {
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
     int ret;
@@ -1024,7 +1060,8 @@ static int inode_at(const char *path, struct inode **out)
     if (ret != 0)
         return ret;
     vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
-    return vfs_lookup_inode(rpath, out);
+    return writes ? vfs_lookup_inode_write(rpath, out, writes)
+                  : vfs_lookup_inode(rpath, out);
 }
 
 int vfs_link(const char *oldpath, const char *newpath)
@@ -1035,7 +1072,7 @@ int vfs_link(const char *oldpath, const char *newpath)
 
     if (!ir0_current_cred())
         return -ESRCH;
-    ret = inode_at(oldpath, &inode);
+    ret = inode_at(oldpath, &inode, NULL);
     if (ret != 0)
         return ret;
     ret = inode_stat(inode, &st);
@@ -1200,7 +1237,7 @@ static int dir_has_entries(struct inode *dir)
 }
 
 /* May @old become @new, which may exist (Linux vfs_rename())? */
-static int may_rename(const struct vfs_name *old, const struct vfs_name *new)
+static int may_rename(const struct vfs_name *old, struct vfs_name *new)
 {
     struct inode *inode = old->dentry->d_inode;
     struct inode *victim = new->dentry->d_inode;
@@ -1326,9 +1363,9 @@ static int rename_locked(struct vfs_name *old, struct vfs_name *new)
 
     if (!old->dentry->d_inode)
         return -ENOENT;
-    if (vfs_mnt_is_readonly(old->nd.mnt))
-        return -EROFS;
-    ret = may_rename(old, new);
+    ret = vfs_name_want_write(old);
+    if (ret == 0)
+        ret = may_rename(old, new);
     if (ret != 0)
         return ret;
     if (!old->nd.dentry->d_sb->i_op->rename)
@@ -1393,8 +1430,8 @@ int vfs_rmdir(const char *path)
         ret = -EBUSY;
     if (ret == 0)
         ret = vfs_name_lock(&n);
-    if (ret == 0 && vfs_mnt_is_readonly(n.nd.mnt))
-        ret = -EROFS;
+    if (ret == 0)
+        ret = vfs_name_want_write(&n);
     if (ret == 0 && !n.dentry->d_inode)
         ret = -ENOENT;
     if (ret == 0)
@@ -1586,13 +1623,15 @@ static int chmod_inode(struct inode *inode, mode_t mode)
 
 int vfs_chown(const char *path, uid_t owner, gid_t group)
 {
+    struct vfs_mount *mnt;
     struct inode *inode;
-    int ret = inode_at(path, &inode);
+    int ret = inode_at(path, &inode, &mnt);
 
     if (ret != 0)
         return ret;
     ret = chown_inode(inode, owner, group);
     iput(inode);
+    mnt_drop_write(mnt);
     if (ret == 0)
         fsnotify_change(path, NULL, IN_ATTRIB);
     return ret;
@@ -1600,13 +1639,15 @@ int vfs_chown(const char *path, uid_t owner, gid_t group)
 
 int vfs_chmod(const char *path, mode_t mode)
 {
+    struct vfs_mount *mnt;
     struct inode *inode;
-    int ret = inode_at(path, &inode);
+    int ret = inode_at(path, &inode, &mnt);
 
     if (ret != 0)
         return ret;
     ret = chmod_inode(inode, mode);
     iput(inode);
+    mnt_drop_write(mnt);
     if (ret == 0)
         fsnotify_change(path, NULL, IN_ATTRIB);
     return ret;
@@ -1614,19 +1655,34 @@ int vfs_chmod(const char *path, mode_t mode)
 
 int vfs_fchown(struct vfs_file *f, uid_t owner, gid_t group)
 {
+    int ret;
 
     if (!f)
         return -EBADF;
-    return f->inode ? chown_inode(f->inode, owner, group)
-                    : vfs_chown(f->path, owner, group);
+    if (!f->inode)
+        return vfs_chown(f->path, owner, group);
+    ret = mnt_want_write(f->f_mnt);
+    if (ret != 0)
+        return ret;
+    ret = chown_inode(f->inode, owner, group);
+    mnt_drop_write(f->f_mnt);
+    return ret;
 }
 
 int vfs_fchmod(struct vfs_file *f, mode_t mode)
 {
+    int ret;
 
     if (!f)
         return -EBADF;
-    return f->inode ? chmod_inode(f->inode, mode) : vfs_chmod(f->path, mode);
+    if (!f->inode)
+        return vfs_chmod(f->path, mode);
+    ret = mnt_want_write(f->f_mnt);
+    if (ret != 0)
+        return ret;
+    ret = chmod_inode(f->inode, mode);
+    mnt_drop_write(f->f_mnt);
+    return ret;
 }
 
 int vfs_truncate_inode(const char *path, struct inode *inode, size_t length)
@@ -1649,6 +1705,7 @@ int vfs_truncate_inode(const char *path, struct inode *inode, size_t length)
 /* truncate(2) but for the pages mapped past the end, which want no lock. */
 static int truncate_file(const char *path, size_t length, struct inode **inode)
 {
+    struct vfs_mount *writes = NULL;
     struct nameidata nd;
     stat_t st;
     int ret = vfs_validate_path(path);
@@ -1665,15 +1722,19 @@ static int truncate_file(const char *path, size_t length, struct inode **inode)
     if (ret == 0 && inode_permission(nd.dentry->d_inode, ir0_current_cred(),
                                      &st, ACCESS_WRITE) != 0)
         ret = -EACCES;
-    if (ret == 0 && vfs_mnt_is_readonly(nd.mnt))
-        ret = -EROFS;
     if (ret == 0)
+        ret = mnt_want_write(nd.mnt);
+    if (ret == 0)
+    {
+        writes = nd.mnt;
         ret = vfs_truncate_inode(nd.path, nd.dentry->d_inode, length);
+    }
     if (ret == 0)
     {
         *inode = nd.dentry->d_inode;
         ihold(*inode);
     }
+    mnt_drop_write(writes);
     vfs_path_release(&nd);
     return ret;
 }
@@ -1737,6 +1798,7 @@ int vfs_utimens(const char *path, const struct timespec times[2])
 {
     const struct ir0_task_cred *cred = ir0_current_cred();
     struct iattr ia = { 0 };
+    struct vfs_mount *mnt;
     struct inode *inode;
     stat_t st;
     bool now;
@@ -1744,7 +1806,7 @@ int vfs_utimens(const char *path, const struct timespec times[2])
 
     if (!cred)
         return -ESRCH;
-    ret = inode_at(path, &inode);
+    ret = inode_at(path, &inode, &mnt);
     if (ret != 0)
         return ret;
     ret = utimens_attr(times, &ia, &now);
@@ -1762,5 +1824,6 @@ int vfs_utimens(const char *path, const struct timespec times[2])
             fsnotify_change(path, NULL, IN_ATTRIB);
     }
     iput(inode);
+    mnt_drop_write(mnt);
     return ret;
 }

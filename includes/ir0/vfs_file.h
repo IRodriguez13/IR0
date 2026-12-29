@@ -41,6 +41,8 @@ struct vfs_file
 	int flags;
 	struct inode *inode;
 	struct ns_cred f_cred; /* who opened it (Linux file->f_cred) */
+	struct vfs_mount *f_mnt; /* it was opened through, referenced */
+	int mnt_writer;		 /* and holds writable: mnt_want_write() */
 	int write_access; /* 1: it writes @inode, -1: it runs it, 0: neither */
 	/* mountinfo: the namespace event this open last reported (Linux seq_file.poll_event). */
 	unsigned long poll_event;

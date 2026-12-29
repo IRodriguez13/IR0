@@ -126,6 +126,7 @@ struct vfs_mount {
      * a walk in progress): while there is one, umount is EBUSY.
      */
     refcount_t mnt_count;
+    atomic_t mnt_writers; /* mnt_want_write(), or MNT_WRITE_HOLD */
     /*
      * Propagation (mount --make-shared and friends): its peer group, the
      * group it is a slave of (0: none) and MS_UNBINDABLE. The mounts of a

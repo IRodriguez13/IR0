@@ -40,6 +40,9 @@
 #include <string.h>
 #include "vfs_internal.h"
 
+/* No writer, and none may begin: a remount is at it. */
+#define MNT_WRITE_HOLD (-1)
+
 /* ------------------------------------------------------------------ */
 /*  Global state                                                       */
 /* ------------------------------------------------------------------ */
@@ -417,13 +420,58 @@ int vfs_mnt_is_readonly(const struct vfs_mount *m)
     return (m->flags & IR0_MS_RDONLY) || (m->sb && (m->sb->s_flags & SB_RDONLY));
 }
 
-int vfs_mount_is_readonly(const char *path)
+/* One more writer in @writers, unless a remount holds them off. */
+static int writers_get(atomic_t *writers)
 {
-    struct vfs_mount *m = vfs_find_mount(path);
-    int ret = m && vfs_mnt_is_readonly(m);
+    int n = atomic_read(writers);
 
+    while (n != MNT_WRITE_HOLD)
+    {
+        int seen = atomic_cmpxchg(writers, n, n + 1);
+
+        if (seen == n)
+            return 0;
+        n = seen;
+    }
+    return -EROFS;
+}
+
+/* Nobody writes, and nobody begins to until atomic_set(@writers, 0). */
+static int writers_hold(atomic_t *writers)
+{
+    return atomic_cmpxchg(writers, 0, MNT_WRITE_HOLD) == 0 ? 0 : -EBUSY;
+}
+
+int mnt_want_write(struct vfs_mount *m)
+{
+    int ret = writers_get(&m->mnt_writers);
+
+    if (ret != 0)
+        return ret;
+    ret = m->sb ? writers_get(&m->sb->s_writers) : 0;
+    if (ret != 0)
+    {
+        (void)atomic_add_return(-1, &m->mnt_writers);
+        return ret;
+    }
+    mntget(m);
+    /* The flags change only while a remount holds writers off. */
+    if (vfs_mnt_is_readonly(m))
+    {
+        mnt_drop_write(m);
+        return -EROFS;
+    }
+    return 0;
+}
+
+void mnt_drop_write(struct vfs_mount *m)
+{
+    if (!m)
+        return;
+    if (m->sb)
+        (void)atomic_add_return(-1, &m->sb->s_writers);
+    (void)atomic_add_return(-1, &m->mnt_writers);
     mntput(m);
-    return ret;
 }
 
 /*
@@ -877,11 +925,13 @@ static int vfs_mount_locked(const char *dev, const char *path,
     m->sb->s_flags = (ft->fs_flags & FS_NO_DCACHE) ? SB_NOCACHE : 0;
     m->sb->s_count = 1;
     mutex_init(&m->sb->s_vfs_rename_mutex);
+    atomic_set(&m->sb->s_writers, 0);
     m->sb->s_user_ns = get_user_ns(mount_user_ns(ft));
     m->sb->s_dev = vfs_new_sb_dev(ft, dev);
     m->mnt_id = vfs_new_mount_id();
     m->mnt_root = NULL;
     refcount_set(&m->mnt_count, 0);
+    atomic_set(&m->mnt_writers, 0);
 
     strncpy(m->path, mount_path, sizeof(m->path) - 1);
     m->path[sizeof(m->path) - 1] = '\0';
@@ -1131,6 +1181,7 @@ static int vfs_bind_alloc(const char *target, struct vfs_mount **out)
      */
     b->mnt_id = vfs_new_mount_id();
     refcount_set(&b->mnt_count, 0);
+    atomic_set(&b->mnt_writers, 0);
     *out = b;
     return 0;
 }
@@ -1260,6 +1311,7 @@ int vfs_remount(const char *path, unsigned long flags)
         return -ENOMEM;
     struct vfs_mount *m;
     unsigned long new_flags;
+    atomic_t *hold = NULL;
     int ret;
 
     if (!path)
@@ -1281,18 +1333,27 @@ int vfs_remount(const char *path, unsigned long flags)
                 vfs_default_mount_flags(m->fs);
     if (!can_change_locked_flags(m, new_flags))
         return -EPERM;
-    /* With MS_BIND only this mount changes, not its filesystem (Linux). */
-    if (!(flags & IR0_MS_BIND))
+    if (!(flags & IR0_MS_BIND) && !sb_admin(m->sb))
+        return -EPERM;
+    /* What is read-only already has no writers to wait for. */
+    if ((flags & IR0_MS_RDONLY) && !vfs_mnt_is_readonly(m))
     {
-        if (!sb_admin(m->sb))
-            return -EPERM;
-        ret = remount_super(m, !!(flags & IR0_MS_RDONLY));
+        hold = (flags & IR0_MS_BIND) || !m->sb ? &m->mnt_writers
+                                               : &m->sb->s_writers;
+        ret = writers_hold(hold);
         if (ret != 0)
             return ret;
     }
-
+    /* With MS_BIND only this mount changes, not its filesystem (Linux). */
+    ret = (flags & IR0_MS_BIND) ? 0
+                                : remount_super(m, !!(flags & IR0_MS_RDONLY));
     /* The bits IR0 acts on; what the type starts with stays. */
-    m->flags = new_flags;
+    if (ret == 0)
+        m->flags = new_flags;
+    if (hold)
+        atomic_set_release(hold, 0);
+    if (ret != 0)
+        return ret;
     vfs_mnt_ns_changed();
     /* As umount(2): the disk is complete when mount(2) returns. */
     if (flags & IR0_MS_RDONLY)
@@ -1902,6 +1963,7 @@ struct vfs_mount *vfs_mount_copy(const struct vfs_mount *m)
     /* Linux clone_mnt(): a copy is a mount of its own, with its own id. */
     c->mnt_id = vfs_new_mount_id();
     refcount_set(&c->mnt_count, 0);
+    atomic_set(&c->mnt_writers, 0);
     if (c->sb)
         c->sb->s_count++;
     c->mnt_root = dget(m->mnt_root);
