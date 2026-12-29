@@ -75,11 +75,12 @@ void files_count(struct process *p, uint64_t *open, uint64_t *pipes);
  */
 int files_grow(files_struct_t *f, int min_span, int limit);
 
-/* CLONE_FILES: share parent's table (same memory). Returns 0 or -errno. */
-int process_files_share(struct process *child, struct process *parent);
-
-/* fork: duplicate table into child's private files_struct. Returns 0 or -errno. */
-int process_files_clone(struct process *child, struct process *parent);
+/*
+ * The table of a new task (Linux copy_files()): @parent's own with CLONE_FILES
+ * in @clone_flags, else one that names the same open files. 0 or -errno.
+ */
+int copy_files(unsigned long clone_flags, struct process *child,
+	       struct process *parent);
 
 /*
  * Give @p a table of its own when another task shares it (Linux

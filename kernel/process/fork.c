@@ -445,7 +445,7 @@ pid_t fork_with_stack(void *child_stack, unsigned long clone_flags)
 	}
 
 	if (KTM_FAULT_HIT("process.fork_files") ||
-	    process_files_clone(child, parent) != 0)
+	    copy_files(clone_flags, child, parent) != 0)
 	{
 		fork_rollback(child, child_pid, 0);
 		return -ENOMEM;
@@ -680,7 +680,7 @@ pid_t vfork_process(void *child_stack, unsigned long clone_flags,
 		return -ENOMEM;
 	}
 
-	if (process_files_clone(child, parent) != 0)
+	if (copy_files(clone_flags, child, parent) != 0)
 	{
 		fork_rollback(child, child_pid, 0);
 		return -ENOMEM;
@@ -787,15 +787,7 @@ pid_t clone_thread(unsigned long flags, void *stack, int *parent_tid,
 
 	process_tls_set(child, process_tls_get(parent));
 
-	if (flags & CLONE_FILES)
-	{
-		if (process_files_share(child, parent) != 0)
-		{
-			fork_rollback(child, child_pid, 0);
-			return -ENOMEM;
-		}
-	}
-	else if (process_files_clone(child, parent) != 0)
+	if (copy_files(flags, child, parent) != 0)
 	{
 		fork_rollback(child, child_pid, 0);
 		return -ENOMEM;

@@ -644,6 +644,7 @@ CONF_CASE(fs_stat_link_needs_search)
 CONF_CASE(fs_rmdir_what_is_no_name)
 CONF_CASE(fs_rename_replaces)
 CONF_CASE(netns_bind)
+CONF_CASE(proc_clone_files)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.

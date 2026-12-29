@@ -20,6 +20,8 @@
 #include <sys/utsname.h>
 #include <time.h>
 
+/* include/uapi/linux/sched.h */
+#define CONF_CLONE_FILES 0x00000400UL
 #define WAIT_MS 5000L
 #define FAR_PID 0x3ffffff0L
 /* Linux uapi/linux/sched.h: VM, FS, FILES, SIGHAND, THREAD. */
@@ -1769,5 +1771,42 @@ int proc_simd_state_preserved(void)
 		CHECK(g_simd_xstate);
 #endif
 	CHECK(rt_memeq(got, want, (size_t)width));
+	return CONF_PASS;
+}
+
+/* A child of clone(2) with @flags that opens, and closes, a descriptor. */
+static long clone_files_child(unsigned long flags, long close_fd)
+{
+	long pid = S5(SYS_clone, flags | SIGCHLD, 0, 0, 0, 0);
+	int status = 0;
+	long fd;
+
+	if (pid == 0)
+	{
+		S1(SYS_close, close_fd);
+		fd = S4(SYS_openat, AT_FDCWD, "/", O_RDONLY, 0);
+		rt_exit(fd < 0 ? 0 : (int)fd);
+	}
+	if (pid < 0)
+		return pid;
+	if (conf_child_status(pid, &status, 5000) != pid)
+		return -ECHILD;
+	return RT_EXITED(status) ? RT_EXITCODE(status) : -EIO;
+}
+
+/* CLONE_FILES without CLONE_THREAD: two processes, one descriptor table. */
+int proc_clone_files(void)
+{
+	int p[2];
+	long fd;
+
+	EXPECT(S2(SYS_pipe2, p, 0), 0);
+	/* The lowest free number is the one just closed: p[0]. */
+	OK(fd, clone_files_child(0, p[0]));
+	EXPECT(fd, p[0]);
+	EXPECT_ERR(S3(SYS_lseek, p[0], 0, SEEK_CUR), ESPIPE);
+	OK(fd, clone_files_child(CONF_CLONE_FILES, p[0]));
+	EXPECT(fd, p[0]);
+	EXPECT(S3(SYS_lseek, p[0], 0, SEEK_CUR), 0);
 	return CONF_PASS;
 }

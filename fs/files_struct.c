@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/devfs.h>
+#include <ir0/clone.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/files_struct.h>
@@ -224,16 +225,6 @@ int32_t files_async_owner(process_t *p, uint32_t device_id)
 	return owner;
 }
 
-int process_files_share(process_t *child, process_t *parent)
-{
-	files_struct_t *f = files_get(parent->files);
-
-	if (!f)
-		return -EINVAL;
-	process_files_bind(child, f);
-	return 0;
-}
-
 /*
  * Linux dup_fd(): a table that names the same open files. One reserved by a
  * thread that is still opening it is closed in the copy.
@@ -269,13 +260,14 @@ static files_struct_t *dup_fd(files_struct_t *old)
 	return f;
 }
 
-int process_files_clone(process_t *child, process_t *parent)
+int copy_files(unsigned long clone_flags, process_t *child, process_t *parent)
 {
 	files_struct_t *f;
 
 	if (!files_struct_live(parent->files))
 		return -EINVAL;
-	f = dup_fd(parent->files);
+	f = clone_flags & CLONE_FILES ? files_get(parent->files) :
+					dup_fd(parent->files);
 	if (!f)
 		return -ENOMEM;
 	process_files_bind(child, f);
