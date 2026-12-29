@@ -121,12 +121,13 @@ int vfs_readdir(const char *path, struct vfs_dirent *entries, int max)
 }
 
 int vfs_open(const struct path *dir, const char *path, int flags, mode_t mode,
-	     struct vfs_file **out)
+	     struct vfs_file **out, struct vfs_special *special)
 {
 	stat_t st;
 	int ret = vfs_stat(path, &st);
 
 	(void)mode;
+	(void)special;
 	if (ret != 0)
 		return ret;
 	if ((flags & IR0_O_ACCMODE) != IR0_O_RDONLY)

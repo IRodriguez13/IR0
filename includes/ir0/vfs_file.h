@@ -42,7 +42,7 @@ struct vfs_file
 	off_t pos;
 	int flags;
 	struct inode *inode;
-	/* Its place in the tree, referenced; with @f_mnt a path. NULL: O_TMPFILE. */
+	/* Its place in the tree, referenced; with @f_mnt a path. */
 	struct dentry *f_dentry;
 	struct ns_cred f_cred; /* who opened it (Linux file->f_cred) */
 	struct vfs_mount *f_mnt; /* it was opened through, referenced */

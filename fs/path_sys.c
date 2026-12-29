@@ -108,44 +108,33 @@ static int mount_copy_data(const void *udata, char **out)
 static int64_t mount_bind(const char *source, const char *target,
                           unsigned long flags)
 {
-  char *name __free(putname) = __getname();
-  struct path src;
+  struct nameidata src;
   struct path dst;
-  struct inode *ns;
+  bool isdir;
   int rc;
 
-  if (!name)
-    return -ENOMEM;
   if (!may_mount())
     return -EPERM;
   rc = filename_lookup(TASK_PATH, target, LOOKUP_FOLLOW | LOOKUP_PERM, &dst);
   if (rc != 0)
     return rc;
-  rc = filename_lookup(TASK_PATH, source, LOOKUP_PERM, &src);
-  if (rc == 0 && S_ISLNK(src.dentry->d_inode->i_mode))
+  isdir = S_ISDIR(dst.dentry->d_inode->i_mode);
+  path_put(&dst);
+  rc = vfs_path_walk(TASK_PATH, source, LOOKUP_FOLLOW | LOOKUP_PERM, &src);
+  /* Of the files that are nowhere in the tree only a namespace mounts. */
+  if (rc == 0 && src.file)
   {
-    /* A magic link: what it names is no path. None is too deep for a name. */
-    rc = d_absolute_path(&src, name, VFS_PATH_MAX) < 0
-             ? 1 : proc_ns_link_inode(name, &ns);
-    if (rc == 0)
-    {
-      rc = S_ISDIR(dst.dentry->d_inode->i_mode) ? -ENOTDIR
-                                                : ns_bind_mount(ns, target);
-      iput(ns);
-      path_put(&src);
-      path_put(&dst);
-      return rc;
-    }
-    path_put(&src);
-    if (rc == 1)
-      rc = filename_lookup(TASK_PATH, source, LOOKUP_FOLLOW | LOOKUP_PERM, &src);
+    if (!ns_of_file(src.file))
+      rc = -EINVAL;
+    else
+      rc = isdir ? -ENOTDIR : ns_bind_mount(src.file->private_data, target);
+    vfs_path_release(&src);
+    return rc;
   }
   /* Linux graft_tree(): a directory only on a directory. */
-  if (rc == 0 && S_ISDIR(src.dentry->d_inode->i_mode) !=
-                     S_ISDIR(dst.dentry->d_inode->i_mode))
+  if (rc == 0 && S_ISDIR(src.dentry->d_inode->i_mode) != isdir)
     rc = -ENOTDIR;
-  path_put(&src);
-  path_put(&dst);
+  vfs_path_release(&src);
   return rc != 0 ? rc : vfs_bind_mount(source, target, flags & IR0_MS_REC);
 }
 
@@ -360,15 +349,14 @@ int64_t sys_lchown(const char *path, uid_t owner, gid_t group)
 #define LINKAT_AT_EMPTY_PATH 0x1000
 
 /*
- * linkat(2) of the caller's open file @fd (AT_EMPTY_PATH, or a followed
- * /proc/<pid>/fd/<n> magic link): the file itself gets the name @new, even one
- * with no name left (an O_TMPFILE file).
+ * linkat(2) of the caller's open file @fd (AT_EMPTY_PATH): the file itself gets
+ * the name @new, even one with no name left (an O_TMPFILE file).
  */
 static int64_t linkat_open_file(int fd, const struct user_name *new)
 {
   struct file *file __free(fput) = NULL;
-  struct inode *inode;
-  struct vfs_file *f;
+  struct path path;
+  int rc;
 
   if (fd == IR0_AT_FDCWD)
     return -EPERM; /* the cwd: a directory */
@@ -376,27 +364,11 @@ static int64_t linkat_open_file(int fd, const struct user_name *new)
   if (!file)
     return -EBADF;
   /* Pipes, sockets and the other anonymous files live on no mount here. */
-  f = file_vfs(file);
-  if (!f)
+  if (file_get_path(file, &path) != 0)
     return -EXDEV;
-  inode = f->inode || !f->f_dentry ? f->inode : f->f_dentry->d_inode;
-  return vfs_link_inode(inode, new->dir, new->name);
-}
-
-/* The caller's descriptor that the magic link @link stands for, or -1. */
-static int magic_link_fd(const struct path *link)
-{
-  char *name __free(putname) = __getname();
-  pid_t pid;
-  int fd;
-
-  /* Linux proc_fd_link(): the magic link is the open file. */
-  if (!name || !S_ISLNK(link->dentry->d_inode->i_mode) ||
-      d_absolute_path(link, name, VFS_PATH_MAX) < 0 ||
-      proc_fd_link_parse(name, &pid, &fd) != 0 ||
-      (pid > 0 && pid != process_get_current()->tgid))
-    return -1;
-  return fd;
+  rc = vfs_link_inode(path.dentry->d_inode, new->dir, new->name);
+  path_put(&path);
+  return rc;
 }
 
 /*
@@ -412,9 +384,8 @@ int64_t sys_linkat(int olddirfd, const char *oldpath, int newdirfd,
   const int empty = flags & LINKAT_AT_EMPTY_PATH ? IR0_AT_EMPTY_PATH : 0;
   struct user_name old;
   struct user_name new = { 0 };
-  struct path file = { 0 };
+  struct nameidata file = { 0 };
   int64_t rc;
-  int fd = -1;
 
   if (!process_get_current())
     return -ESRCH;
@@ -433,24 +404,19 @@ int64_t sys_linkat(int olddirfd, const char *oldpath, int newdirfd,
     return rc;
   }
   if (rc == 0)
-    rc = filename_lookup(old.dir, old.name, LOOKUP_PERM, &file);
-  if (rc == 0 && (flags & LINKAT_AT_SYMLINK_FOLLOW))
-  {
-    fd = magic_link_fd(&file);
-    path_put(&file);
-    if (fd < 0)
-      rc = filename_lookup(old.dir, old.name, LOOKUP_PERM | LOOKUP_FOLLOW,
-                           &file);
-  }
+    rc = vfs_path_walk(old.dir, old.name,
+                       LOOKUP_PERM | ((flags & LINKAT_AT_SYMLINK_FOLLOW)
+                                          ? LOOKUP_FOLLOW : 0), &file);
   if (rc == 0)
     rc = user_name_get(newdirfd, newpath, 0, &new);
-  if (rc == 0 && fd >= 0)
-    rc = linkat_open_file(fd, &new);
-  else if (rc == 0)
+  /* Pipes, sockets and the other anonymous files live on no mount here. */
+  if (rc == 0 && file.file)
+    rc = -EXDEV;
+  if (rc == 0)
     rc = vfs_link_inode(file.dentry->d_inode, new.dir, new.name);
-  if (rc == 0 && fd < 0)
+  if (rc == 0)
     fsnotify_dentry(file.dentry, IN_ATTRIB);
-  path_put(&file);
+  vfs_path_release(&file);
   user_name_put(&new);
   user_name_put(&old);
   return rc;

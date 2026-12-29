@@ -595,7 +595,7 @@ void ktest_mount_tmpfs_contract(void)
 	sys_close((int)file_fd);
 	struct vfs_file *probe;
 	char probe_byte = 0;
-	KASSERT_EQ(vfs_open(NULL, "/mntkt/mount_probe.txt", IR0_O_RDWR, 0, &probe), 0);
+	KASSERT_EQ(vfs_open(NULL, "/mntkt/mount_probe.txt", IR0_O_RDWR, 0, &probe, NULL), 0);
 	KASSERT_EQ(vfs_pread(probe, &probe_byte, 1, (off_t)-1), -EINVAL);
 	KASSERT_EQ(vfs_pwrite(probe, &probe_byte, 0, 4096), 0);
 	vfs_close(probe);

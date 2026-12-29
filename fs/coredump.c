@@ -701,7 +701,7 @@ static struct vfs_file *core_open(const process_t *p, int sig)
 	/* Linux coredump_file(): replace an old core, create it exclusively. */
 	(void)vfs_unlink(TASK_PATH, name);
 	if (vfs_open(TASK_PATH, name, IR0_O_CREAT | IR0_O_EXCL | IR0_O_WRONLY, mode,
-		     &f) != 0)
+		     &f, NULL) != 0)
 		return NULL;
 	return f;
 }

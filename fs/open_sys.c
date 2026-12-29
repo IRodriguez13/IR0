@@ -22,18 +22,14 @@
 
 int file_name_now(const struct file *f, char *buf, size_t size)
 {
-  const struct vfs_file *vf = file_vfs(f);
   const char *name = file_path(f);
   struct path path;
   int len;
 
-  if (vf && vf->f_dentry)
+  if (file_get_path(f, &path) == 0)
   {
-    if (d_is_dead(vf->f_dentry))
-      return -ENOENT;
-    path.mnt = vf->f_mnt;
-    path.dentry = vf->f_dentry;
-    len = d_absolute_path(&path, buf, size);
+    len = d_is_dead(path.dentry) ? -ENOENT : d_absolute_path(&path, buf, size);
+    path_put(&path);
     return len < 0 ? len : 0;
   }
   if (strlen(name) >= size)
@@ -43,11 +39,11 @@ int file_name_now(const struct file *f, char *buf, size_t size)
 }
 
 /*
- * open(2) of FIFO inode @inode: an end of its pipe (Linux fifo_open()).
+ * open(2) of the FIFO at @file, called @name: an end of its pipe (Linux fifo_open()).
  * The descriptor appears only once the open is complete, so a task that
  * dies waiting for its partner has no half-made descriptor.
  */
-static int64_t open_fifo_fd(const char *path, struct inode *inode,
+static int64_t open_fifo_fd(const char *name, const struct path *file,
                             int ir0_flags)
 {
   struct file *f;
@@ -60,7 +56,7 @@ static int64_t open_fifo_fd(const char *path, struct inode *inode,
 
   if (accmode != O_WRONLY && accmode != O_RDONLY && accmode != O_RDWR)
     return -EINVAL;
-  pipe = pipe_fifo_get(inode);
+  pipe = pipe_fifo_get(file->dentry->d_inode);
   if (!pipe)
     return -ENOMEM;
   /*
@@ -69,10 +65,11 @@ static int64_t open_fifo_fd(const char *path, struct inode *inode,
    */
   seen = pipe_partner_count(pipe, end);
   met = pipe_named_peer_is_open(pipe, end);
-  f = pipe_file_alloc(pipe, ir0_flags, path);
+  f = pipe_file_alloc(pipe, ir0_flags, name);
   pipe_wait_leave(pipe);
   if (IS_ERR(f))
     return PTR_ERR(f);
+  file_set_path(f, file);
   if (met)
     fd = 0;
   else if (!(ir0_flags & IR0_O_NONBLOCK))
@@ -87,180 +84,87 @@ static int64_t open_fifo_fd(const char *path, struct inode *inode,
   return fd;
 }
 
-/* The permissions open(2) with @flags needs (Linux ACC_MODE()). */
-static int open_access_mask(int flags)
+/* open(2) of the device node at @file, called @name. */
+static int64_t open_device_fd(const char *name, const struct path *file,
+                              int ir0_flags)
 {
-  int accmode = flags & O_ACCMODE;
-  int access = 0;
-
-  if (accmode == O_RDONLY || accmode == O_RDWR)
-    access |= ACCESS_READ;
-  if (accmode == O_WRONLY || accmode == O_RDWR)
-    access |= ACCESS_WRITE;
-  return access;
-}
-
-/* open(2) of device @node under the name @path. */
-static int64_t open_devfs_node_fd(const char *path, devfs_node_t *node,
-                                  int ir0_flags)
-{
+  devfs_node_t *node;
   struct file *f;
-  int fd;
+  stat_t st;
   int ret;
 
-  ret = devfs_file_open(path, node, ir0_flags, &f);
+  ret = inode_stat(file->dentry->d_inode, &st);
+  if (ret != 0)
+    return ret;
+  node = devfs_find_node_by_rdev((uint32_t)st.st_rdev, st.st_mode);
+  if (!node)
+    return -ENXIO;
+  ret = devfs_file_open(name, node, ir0_flags, &f);
   if (ret < 0)
     return ret;
-  fd = fd_install_file(f, ir0_flags);
+  file_set_path(f, file);
+  ret = fd_install_file(f, ir0_flags);
+  if (ret < 0)
+    fput(f);
+  return ret;
+}
+
+/*
+ * One more open of @target, which is nowhere in the tree, by its link in
+ * /proc/<pid>/fd or ns: a new end of a pipe, the memory of a memfd in the mode
+ * asked for, the same namespace. A socket or another anonymous file has no
+ * open(2).
+ */
+static int64_t reopen_fd(struct file *target, int ir0_flags)
+{
+  struct file *f;
+  int fd = 0;
+
+  switch (file_type(target))
+  {
+  case FILE_PIPE:
+    f = pipe_file_alloc(target->private_data, ir0_flags, file_path(target));
+    break;
+  case FILE_SHMEM:
+    f = shmem_file_reopen(target, ir0_flags);
+    if (!IS_ERR(f) && (ir0_flags & IR0_O_TRUNC) &&
+        (ir0_flags & IR0_O_ACCMODE) != IR0_O_RDONLY)
+      fd = shmem_truncate(f, 0);
+    break;
+  case FILE_NSFS:
+    return ns_open_inode(target->private_data, ir0_flags);
+  default:
+    return -ENXIO;
+  }
+  if (IS_ERR(f))
+    return PTR_ERR(f);
+  if (fd == 0)
+    fd = fd_install_file(f, ir0_flags);
   if (fd < 0)
     fput(f);
   return fd;
 }
 
-/*
- * open(2) of /proc/<pid>/fd/<n> (Linux proc_fd_link(), a magic link): the
- * open file itself, not the name its link shows. A pipe or FIFO gets a new
- * end of the same pipe (fifo_open() on the pipe inode), a device a new open
- * of the same driver, a memfd a new open file of its memory; a socket or
- * another anonymous file is ENXIO. A file with a name returns 1: the
- * caller follows the name, which reaches the same inode. Who may use
- * another task's links is proc_access_path()'s (ptrace_may_access()), as for
- * readlink.
- */
-static int64_t open_proc_fd_link(const char *path, int ir0_flags)
+/* open(2) of @special, which the caller may open. */
+static int64_t open_special(const struct vfs_special *special, int ir0_flags)
 {
-  process_t *proc __free(put_task) = NULL;
-  struct file *target __free(fput) = NULL;
-  devfs_node_t *node;
-  struct file *f;
-  pid_t pid;
-  int fd;
-  int n;
+  const struct path *file = &special->path;
+  char *name __free(putname) = NULL;
+  struct inode *inode;
 
-  if (proc_fd_link_parse(path, &pid, &n) != 0)
-    return 1;
-  if (proc_access_path(path) != 0)
-    return -EACCES;
-  if (pid > 0)
-  {
-    proc = find_get_task_by_pid(pid);
-    target = proc ? fget_task(proc, n) : NULL;
-  }
-  else
-    target = fget(n);
-  if (!target)
-    return -ENOENT;
-
-  switch (file_type(target))
-  {
-  case FILE_VFS:
-  case FILE_NSFS: /* proc_ns_link_open() */
-    return 1;
-  case FILE_PIPE:
-    f = pipe_file_alloc(target->private_data, ir0_flags, file_path(target));
-    if (IS_ERR(f))
-      return PTR_ERR(f);
-    fd = fd_install_file(f, ir0_flags);
-    if (fd < 0)
-      fput(f);
-    return fd;
-  case FILE_SHMEM:
-    /* A memfd: the same memory, in the mode asked for (O_TRUNC empties it). */
-    f = shmem_file_reopen(target, ir0_flags);
-    if (IS_ERR(f))
-      return PTR_ERR(f);
-    if ((ir0_flags & IR0_O_TRUNC) && (ir0_flags & IR0_O_ACCMODE) != IR0_O_RDONLY)
-    {
-      int rc = shmem_truncate(f, 0);
-
-      if (rc != 0)
-      {
-        fput(f);
-        return rc;
-      }
-    }
-    fd = fd_install_file(f, ir0_flags);
-    if (fd < 0)
-      fput(f);
-    return fd;
-  case FILE_DEVFS:
-    node = target->dev_node;
-    break;
-  default:
-    return -ENXIO;
-  }
-  if (!node)
-    return 1;
-  {
-    char *dpath __free(putname) = __getname();
-    if (!dpath)
-      return -ENOMEM;
-
-    /* The permissions of the device node, as open(2) of /dev checks. */
-    struct path dev;
-    int rc;
-
-    snprintf(dpath, VFS_PATH_MAX, "/dev/%s", node->entry.name);
-    rc = kern_path(dpath, &dev);
-    if (rc == 0)
-      rc = vfs_permission(&dev, open_access_mask(ir0_flags), ir0_current_cred());
-    path_put(&dev);
-    if (rc == -EACCES)
-      return -EACCES;
-    return open_devfs_node_fd(dpath, node, ir0_flags);
-  }
-}
-
-/*
- * Follow the symlinks of @path one at a time, the last one included, so a
- * magic link on the way (/dev/stdin -> /proc/self/fd/0) opens its file.
- * Returns 1 with @path resolved when none is magic, a descriptor, or an
- * error.
- */
-static int64_t open_follow_links(char *path, size_t size, int ir0_flags)
-{
-  char *target __free(putname) = __getname();
-  if (!target)
+  if (special->file)
+    return reopen_fd(special->file, ir0_flags);
+  inode = file->dentry->d_inode;
+  if (inode->i_sb->io_op->open_fd)
+    return inode->i_sb->io_op->open_fd(inode, ir0_flags);
+  name = __getname();
+  if (!name)
     return -ENOMEM;
-  char *dir __free(putname) = __getname();
-  if (!dir)
-    return -ENOMEM;
-  int hops;
-
-  for (hops = 0; hops <= VFS_MAXSYMLINKS; hops++)
-  {
-    struct path link;
-    int64_t ret;
-    int len;
-
-    ret = open_proc_fd_link(path, ir0_flags);
-    if (ret == 1)
-      ret = proc_ns_link_open(path, ir0_flags);
-    if (ret != 1)
-      return ret;
-    if (filename_lookup(NULL, path, 0, &link) != 0)
-      return 1;
-    len = S_ISLNK(link.dentry->d_inode->i_mode)
-              ? vfs_readlink(&link, target, VFS_PATH_MAX) : 0;
-    path_put(&link);
-    if (len == 0)
-      return 1;
-    if (len < 0)
-      return len;
-    if ((size_t)len >= VFS_PATH_MAX)
-      return -ENAMETOOLONG;
-    target[len] = '\0';
-    if (get_parent_path(path, dir, VFS_PATH_MAX) != 0)
-      return -ENAMETOOLONG;
-    ret = kern_path(dir, &link);
-    if (ret == 0)
-      ret = vfs_resolve_dirs(target[0] == '/' ? TASK_PATH : &link, target, path,
-                             size);
-    path_put(&link);
-    if (ret != 0)
-      return ret;
-  }
-  return -ELOOP;
+  /* To be shown only. */
+  if (d_absolute_path(file, name, VFS_PATH_MAX) < 0)
+    name[0] = '\0';
+  return S_ISFIFO(inode->i_mode) ? open_fifo_fd(name, file, ir0_flags)
+                                 : open_device_fd(name, file, ir0_flags);
 }
 
 /* A descriptor and a file for open(2), before it looks for the name. */
@@ -322,153 +226,28 @@ static int64_t open_tmpfile_fd(const struct path *dir, const char *name,
   return open_vfs_install(fd, f, ret, vfs_file);
 }
 
-/* open(2) of @name as a file or directory; ESTALE when it is neither. */
-static int64_t open_plain(const struct path *dir, const char *name,
-                          int ir0_flags, mode_t mode)
-{
-  struct vfs_file *vfs_file = NULL;
-  struct file *f;
-  int fd = open_vfs_prepare(ir0_flags, &f);
-  int ret;
-
-  if (fd < 0)
-    return fd;
-  ret = vfs_open(dir, name, ir0_flags, mode, &vfs_file);
-  return open_vfs_install(fd, f, ret, vfs_file);
-}
-
-/*
- * open(2) of what open_plain() found to be a link or a special file, by its
- * global name, the directories resolved; ESTALE when it changed type meanwhile.
- */
-static int64_t open_special(char *path_to_use, int ir0_flags, mode_t mode)
-{
-  int64_t open_ret;
-  int path_rc;
-
-  /*
-   * open(2) O_NOFOLLOW: a symlink as the last component is ELOOP, unless
-   * O_PATH names the link itself (Linux do_o_path()).
-   */
-  if (ir0_flags & IR0_O_NOFOLLOW)
-  {
-    stat_t lst;
-
-    if (!(ir0_flags & IR0_O_PATH) && vfs_stat(path_to_use, &lst) == 0 &&
-        S_ISLNK(lst.st_mode))
-      return -ELOOP;
-  }
-  else
-  {
-    open_ret = open_follow_links(path_to_use, VFS_PATH_MAX, ir0_flags);
-    if (open_ret != 1)
-      return open_ret;
-    path_rc = vfs_follow_symlinks(path_to_use, VFS_PATH_MAX);
-    if (path_rc != 0)
-      return path_rc;
-  }
-
-  /*
-   * A special file is an inode of its filesystem (Linux init_special_inode):
-   * a FIFO opens an end of its pipe, a device node the devfs node owning
-   * its (major,minor), so the fd behaves exactly like the one from /dev,
-   * and a socket cannot be opened. A file with an open of its own (nsfs)
-   * gives its descriptor. O_PATH opens none of them, only names.
-   */
-  {
-    struct inode *node = NULL;
-    stat_t sst;
-
-    if (!(ir0_flags & IR0_O_PATH) &&
-        vfs_lookup_inode(path_to_use, &node) == 0 && node &&
-        ((!S_ISREG(node->i_mode) && !S_ISDIR(node->i_mode)) ||
-         node->i_sb->io_op->open_fd))
-    {
-      int64_t drc = inode_stat(node, &sst);
-
-      /*
-       * Linux do_open(): O_DIRECTORY on a non-directory is ENOTDIR from
-       * the lookup, before a FIFO open waits for its other end.
-       */
-      if (drc == 0 && (ir0_flags & IR0_O_DIRECTORY))
-        drc = -ENOTDIR;
-      if (drc == 0 && (ir0_flags & IR0_O_CREAT) && (ir0_flags & IR0_O_EXCL))
-        drc = -EEXIST;
-      if (drc == 0 && S_ISSOCK(sst.st_mode))
-        drc = -ENXIO;
-      if (drc == 0)
-        drc = inode_permission(node, ir0_current_cred(), &sst,
-                               open_access_mask(ir0_flags));
-      if (drc == 0 && node->i_sb->io_op->open_fd)
-      {
-        drc = node->i_sb->io_op->open_fd(node, ir0_flags);
-        iput(node);
-        return drc;
-      }
-      if (drc == 0 && S_ISFIFO(sst.st_mode))
-      {
-        drc = open_fifo_fd(path_to_use, node, ir0_flags);
-        iput(node);
-        return drc;
-      }
-      iput(node);
-      if (drc != 0)
-        return drc;
-      if (S_ISCHR(sst.st_mode) || S_ISBLK(sst.st_mode))
-      {
-        devfs_node_t *dn = devfs_find_node_by_rdev((uint32_t)sst.st_rdev,
-                                                   sst.st_mode);
-
-        if (!dn)
-          return -ENXIO;
-        return open_devfs_node_fd(path_to_use, dn, ir0_flags);
-      }
-    }
-    else
-    {
-      iput(node);
-    }
-  }
-
-  return open_plain(NULL, path_to_use, ir0_flags, mode);
-}
-
 /* open(2) of @name from @dir on. */
 static int64_t open_name(const struct path *dir, const char *name,
                          int ir0_flags, mode_t mode)
 {
-  char *path __free(putname) = NULL;
-  size_t len = strlen(name);
+  struct vfs_special special = { 0 };
+  struct vfs_file *vfs_file = NULL;
+  struct file *f;
   int64_t ret;
-  int tries = 0;
+  int fd;
 
-  /* "name/" opens a directory: ENOTDIR for anything else, EISDIR to create. */
-  if (len > 1 && name[len - 1] == '/')
-  {
-    struct path file;
-
-    if (ir0_flags & IR0_O_CREAT)
-      return -EISDIR;
-    ret = filename_lookup(dir, name, LOOKUP_PERM, &file);
-    path_put(&file);
-    if (ret != 0)
-      return ret;
-  }
   if (ir0_flags & IR0_O_TMPFILE)
     return open_tmpfile_fd(dir, name, ir0_flags, mode);
-  /* Most names are files: one walk. */
-  ret = open_plain(dir, name, ir0_flags, mode);
-  if (ret != -ESTALE)
-    return ret;
-  path = __getname();
-  if (!path)
-    return -ENOMEM;
-  while (ret == -ESTALE && tries++ < VFS_MAXSYMLINKS)
-  {
-    ret = vfs_resolve_dirs(dir, name, path, VFS_PATH_MAX);
-    if (ret == 0)
-      ret = open_special(path, ir0_flags, mode);
-  }
+  fd = open_vfs_prepare(ir0_flags, &f);
+  if (fd < 0)
+    return fd;
+  ret = vfs_open(dir, name, ir0_flags, mode, &vfs_file, &special);
+  ret = open_vfs_install(fd, f, (int)ret, vfs_file);
+  if (ret == 1 && !vfs_file)
+    ret = open_special(&special, ir0_flags);
+  path_put(&special.path);
+  if (special.file)
+    fput(special.file);
   return ret;
 }
 

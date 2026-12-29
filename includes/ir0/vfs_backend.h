@@ -26,6 +26,7 @@
 
 struct file;
 struct inode;
+struct path;
 struct ns_cred;
 struct ir0_statfs;
 struct super_block;
@@ -132,6 +133,12 @@ struct inode_operations {
 	int (*tmpfile)(struct inode *dir, mode_t mode, stat_t *st);
 	/* The target of the symlink. Without it: EINVAL. */
 	int (*readlink)(struct inode *inode, char *buf, size_t buflen);
+	/*
+	 * A magic link (Linux nd_jump_link()) leads to a file, whatever its text
+	 * says: 0 with a reference in @to, or in *@file to an open file that is
+	 * nowhere in the tree. 1: @link goes by its text. Under no lock.
+	 */
+	int (*jump_link)(struct inode *link, struct path *to, struct file **file);
 	/* Extended attributes. Without them: EOPNOTSUPP. */
 	int (*setxattr)(struct inode *inode, const char *name,
 			const void *value, size_t size, int flags);

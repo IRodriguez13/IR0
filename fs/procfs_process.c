@@ -16,6 +16,7 @@
 #include <ir0/file.h>
 #include <ir0/fs_struct.h>
 #include <ir0/inode.h>
+#include <ir0/path_user.h>
 #include <ir0/vma.h>
 #include <ir0/ptrace.h>
 #include <ir0/user_namespace.h>
@@ -1531,82 +1532,66 @@ int proc_fd_link_parse(const char *path, pid_t *pid_out, int *fd_out)
 	return e && e->read_fd == proc_pid_fd_link_target_read ? 0 : -ENOENT;
 }
 
-/*
- * The task and the kind of namespace of the ns link @path, the task
- * referenced: 0, -errno, or 1 when @path is no ns link.
- */
-static int proc_ns_link_task(const char *path, process_t **task,
-			     const struct proc_ns_operations **ops)
+/* proc_jump_link() of fd/@fd of @task: where its file is, or that itself. */
+static int proc_fd_jump(process_t *task, int fd, struct path *to,
+			struct file **file)
 {
+	struct file *f = fget_task(task, fd);
+	int ret = f ? file_get_path(f, to) : -ENOENT;
+
+	if (ret == -EBADF)
+	{
+		*file = f;
+		return 0;
+	}
+	if (f)
+		fput(f);
+	return ret;
+}
+
+static int proc_exe_jump(pid_t pid, struct path *to)
+{
+	proc_fs_snap_t snap;
+	int ret;
+
+	if (proc_fs_snap_acquire(pid, &snap) != 0)
+		return -ENOENT;
+	/* A kernel thread runs no file (Linux proc_exe_link()). */
+	ret = snap.mm && snap.mm->exe_file ?
+		      file_get_path(snap.mm->exe_file, to) : -ENOENT;
+	proc_fs_snap_release(&snap);
+	return ret;
+}
+
+int proc_jump_link(const char *path, struct path *to, struct file **file)
+{
+	process_t *task __free(put_task) = NULL;
 	const char *kind;
 	pid_t pid;
-
-	kind = proc_parse_path(path, &pid);
-	if (!kind || strcmp(kind, proc_ns_link_entry.kind) != 0)
-		return 1;
-	if (proc_access_path(path) != 0)
-		return -EACCES;
-	*task = proc_get_task(pid);
-	if (!*task)
-		return -ENOENT;
-	*ops = proc_ns_kind(strrchr(path, '/') + 1);
-	return 0;
-}
-
-/* The nsfs inode of the open file that the link @path names, or 1. */
-static int proc_fd_link_ns(const char *path, struct inode **out)
-{
-	process_t *task __free(put_task) = NULL;
-	struct file *f __free(fput) = NULL;
-	pid_t pid;
+	int ret;
 	int fd;
 
-	if (proc_fd_link_parse(path, &pid, &fd) != 0)
+	kind = proc_parse_path(path, &pid);
+	if (!kind || (strcmp(kind, "exe_link") && strcmp(kind, "cwd_link") &&
+		      strcmp(kind, "root_link") && strcmp(kind, "ns_link") &&
+		      proc_fd_link_parse(path, &pid, &fd) != 0))
 		return 1;
-	if (proc_access_path(path) != 0)
-		return -EACCES;
+	ret = proc_access_path(path);
+	if (ret != 0)
+		return ret;
 	task = proc_get_task(pid);
-	f = task ? fget_task(task, fd) : NULL;
-	if (!ns_of_file(f))
-		return 1;
-	*out = f->private_data;
-	ihold(*out);
-	return 0;
-}
-
-int proc_ns_link_inode(const char *path, struct inode **out)
-{
-	process_t *task __free(put_task) = NULL;
-	const struct proc_ns_operations *ops;
-	int ret = proc_ns_link_task(path, &task, &ops);
-
-	if (ret == 1)
-		return proc_fd_link_ns(path, out);
-	return ret != 0 ? ret : ns_task_inode(task, ops, out);
-}
-
-int proc_ns_link_open(const char *path, int flags)
-{
-	struct inode *inode;
-	int ret = proc_ns_link_inode(path, &inode);
-
-	if (ret != 0)
-		return ret;
-	ret = ns_open_inode(inode, flags);
-	iput(inode);
-	return ret;
-}
-
-int proc_ns_link_stat(const char *path, stat_t *st)
-{
-	struct inode *inode;
-	int ret = proc_ns_link_inode(path, &inode);
-
-	if (ret != 0)
-		return ret;
-	ret = inode_stat(inode, st);
-	iput(inode);
-	return ret;
+	if (!task)
+		return -ENOENT;
+	if (strcmp(kind, "ns_link") == 0)
+		return ns_task_file(task, proc_ns_kind(strrchr(path, '/') + 1),
+				    file);
+	if (strcmp(kind, "exe_link") == 0)
+		return proc_exe_jump(pid, to);
+	if (strcmp(kind, "cwd_link") && strcmp(kind, "root_link"))
+		return proc_fd_jump(task, fd, to, file);
+	ret = kind[0] == 'c' ? get_fs_pwd(task, to) : get_fs_root(task, to);
+	/* A place with no dentry is "/" from before anybody moved. */
+	return ret == 0 && !to->dentry ? 1 : ret;
 }
 
 int proc_pid_fd_link_target_read(char *buf, size_t count, pid_t pid, int fd_num)
@@ -1637,7 +1622,7 @@ int proc_pid_fdinfo_read(char *buf, size_t count, pid_t pid, int fd)
 	process_t *proc __free(put_task) = proc_get_task(pid);
 	files_struct_t *files = proc ? get_files_struct(proc) : NULL;
 	struct file *f __free(fput) = files ? fget_task(proc, fd) : NULL;
-	struct vfs_mount *m;
+	struct path path;
 	int cloexec = files ? files_fd_cloexec(files, fd) : -EBADF;
 	stat_t st;
 	off_t pos;
@@ -1649,18 +1634,16 @@ int proc_pid_fdinfo_read(char *buf, size_t count, pid_t pid, int fd)
 		return -ENOENT;
 	/* Linux reads f_pos without its lock: a read in progress may move it. */
 	pos = file_vfs(f) ? file_vfs(f)->pos : (off_t)f->offset;
-	if (file_vfs(f) && file_vfs(f)->f_mnt)
-		m = mntget(file_vfs(f)->f_mnt);
-	else
-		m = file_path(f)[0] ? vfs_find_mount(file_path(f)) : NULL;
+	(void)file_get_path(f, &path);
 	if (file_getattr(f, &st) != 0)
 		st.st_ino = 0;
 	(void)proc_append(buf, count, &off,
 			  "pos:\t%lld\nflags:\t0%o\nmnt_id:\t%d\nino:\t%llu\n",
 			  (long long)pos,
 			  (unsigned int)(f->flags | (cloexec ? O_CLOEXEC : 0)),
-			  m ? m->mnt_id : 0, (unsigned long long)st.st_ino);
-	mntput(m);
+			  path.mnt ? path.mnt->mnt_id : 0,
+			  (unsigned long long)st.st_ino);
+	path_put(&path);
 	if (f->op->show_fdinfo && off + 1 < count)
 	{
 		int n = f->op->show_fdinfo(f, buf + off, count - off);

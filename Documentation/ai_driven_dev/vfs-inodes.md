@@ -98,13 +98,16 @@ proc, sysfs, cgroup, mqueue and heart number no files: their inodes keep
 the backend path (`simple_name_*()`, `fs/libfs.c`) and their `stat` reports
 `st_ino` 0, so `iget()` makes a fresh, uncached inode per lookup (Linux
 `new_inode()` for proc's pid entries), numbered by a hash of the path.
-They are `FS_NO_DCACHE`. `/proc/self` and `/proc/<pid>/fd/<n>` are ordinary
-symlinks to the walk.
+They are `FS_NO_DCACHE`. `/proc/self` is an ordinary symlink to the walk.
+`/proc/<pid>/fd/<n>`, `exe`, `cwd`, `root` and `ns/*` are magic links: their
+`i_op->jump_link()` gives the place or the open file itself (Linux
+`nd_jump_link()`), and the text of the link is only to be read.
 
-The syscall layer joins a relative name to the current directory (or
-an absolute one to the process root) as given and resolves it with
-`vfs_resolve_dirs()`: `..` is the parent of the directory the walk
-reached, never a lexical cut of the name.
+A relative name is walked from the current directory or the one of a dirfd, as
+given: `..` is the parent of the directory the walk reached, never a lexical
+cut of the name. An open(2) walks once: `vfs_open()` finds the file, and one
+that opens its own way (a device, a FIFO, what a magic link led to) comes back
+in `struct vfs_special`.
 
 ## Walk without references
 

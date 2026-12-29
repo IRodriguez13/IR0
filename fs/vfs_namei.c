@@ -469,14 +469,46 @@ static int nd_step(struct nameidata *nd, const char *name, size_t len,
     return 0;
 }
 
+/*
+ * Where the magic link @link leads, with @rest still to walk; 1 for one that
+ * goes by its text (Linux nd_jump_link()).
+ */
+static int nd_jump_link(struct nameidata *nd, struct inode *link,
+                        const char *rest)
+{
+    const struct inode_operations *op = link->i_sb->i_op;
+    struct path to = { 0 };
+    int ret = op->jump_link ? op->jump_link(link, &to, &nd->file) : 1;
+
+    if (ret != 0)
+        return ret;
+    /* What is nowhere in the tree is no directory. */
+    if (*rest && (nd->file || !S_ISDIR(to.dentry->d_inode->i_mode)))
+    {
+        path_put(&to);
+        return -ENOTDIR;
+    }
+    memmove(nd->w->todo, rest, strlen(rest) + 1);
+    if (!nd->file)
+        nd_enter(nd, to.dentry, to.mnt);
+    return 0;
+}
+
 /* Read the link @link and go on with what it says and @rest. It lets go of it. */
 static int nd_follow(struct nameidata *nd, struct dentry *link,
                      struct vfs_mount *m, const char *rest)
 {
     int ret = ++nd->links > VFS_MAXSYMLINKS ? -ELOOP :
-              inode_readlink(link->d_inode, nd->w->target, VFS_PATH_MAX);
+              nd_jump_link(nd, link->d_inode, rest);
+    const bool text = ret == 1;
 
+    nd->last_type = LAST_ROOT;
+    nd->last[0] = '\0';
+    if (text)
+        ret = inode_readlink(link->d_inode, nd->w->target, VFS_PATH_MAX);
     nd_put(nd, link, m);
+    if (!text)
+        return ret;
     if (ret < 0)
         return ret;
     return ret >= VFS_PATH_MAX ? -ENAMETOOLONG : nd_splice(nd, rest);
@@ -541,6 +573,7 @@ static int nd_walk_names(struct nameidata *nd)
         {
             memcpy(nd->last, name, len);
             nd->last[len] = '\0';
+            nd->last_slash = *end == '/';
             nd->last_type = LAST_NORM;
             return 0;
         }
@@ -563,7 +596,7 @@ static int nd_walk_names(struct nameidata *nd)
         {
             /* The target keeps the trailing slash: it too is a directory. */
             ret = nd_follow(nd, child, m, slash ? end : p);
-            if (ret != 0)
+            if (ret != 0 || nd->file)
                 return ret;
             p = nd->w->todo;
             continue;
@@ -613,6 +646,7 @@ static int path_walk(const struct path *dir, const char *name,
         /* An error: is it one of names and mounts that go together? */
         int stale = ret != 0 && nd_stale(nd);
 
+        /* Who goes on from here (vfs_name_follow()) asks for it again. */
         nd->root.mnt = NULL;
         nd->root.dentry = NULL;
         if (ret == 0)
@@ -629,7 +663,6 @@ static int path_walk(const struct path *dir, const char *name,
         if (stale)
             ret = -ECHILD;
     }
-    path_put(&nd->root);
     /* A free name is a result too, for who makes it. */
     if (ret == 0)
         return nd->dentry->d_inode ? 0 : -ENOENT;
@@ -657,6 +690,10 @@ void vfs_path_release(struct nameidata *nd)
     nd->dentry = NULL;
     mntput(nd->mnt);
     nd->mnt = NULL;
+    path_put(&nd->root);
+    if (nd->file)
+        fput(nd->file);
+    nd->file = NULL;
     nd_walk_put(nd->w);
     nd->w = NULL;
 }
@@ -669,7 +706,11 @@ int filename_lookup(const struct path *dir, const char *name,
 
     out->mnt = NULL;
     out->dentry = NULL;
-    if (ret == 0)
+    if (ret == 0 && nd.file)
+    {
+        ret = -ENOENT;
+    }
+    else if (ret == 0)
     {
         out->dentry = nd.dentry;
         out->mnt = nd.mnt;
@@ -683,37 +724,6 @@ int filename_lookup(const struct path *dir, const char *name,
 int kern_path(const char *path, struct path *out)
 {
     return filename_lookup(NULL, path, LOOKUP_FOLLOW, out);
-}
-
-int vfs_resolve_dirs(const struct path *dir, const char *name, char *out,
-                     size_t out_sz)
-{
-    struct vfs_name n;
-    const char *path;
-    int ret = vfs_name_get(dir, name, LOOKUP_PERM | LOOKUP_LOCK, &n);
-
-    path = ret == 0 ? vfs_name_path(&n) : ERR_PTR(ret);
-    if (IS_ERR(path))
-        ret = (int)PTR_ERR(path);
-    else if (strlen(path) >= out_sz)
-        ret = -ENAMETOOLONG;
-    else
-        strcpy(out, path);
-    vfs_name_put(&n);
-    return ret;
-}
-
-int vfs_follow_symlinks(char *path, size_t size)
-{
-    struct path file;
-    int ret = kern_path(path, &file);
-
-    if (ret == 0)
-        ret = d_absolute_path(&file, path, size);
-    else if (ret == -ENOENT)
-        ret = 0;
-    path_put(&file);
-    return ret < 0 ? ret : 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -735,17 +745,6 @@ int vfs_stat(const char *path, stat_t *buf)
     return ret;
 }
 
-int vfs_lookup_inode(const char *path, struct inode **out)
-{
-    struct path file;
-    int ret = filename_lookup(NULL, path, 0, &file);
-
-    *out = ret == 0 ? file.dentry->d_inode : NULL;
-    ihold(*out);
-    path_put(&file);
-    return ret;
-}
-
 int vfs_permission(const struct path *file, int access,
                    const struct ir0_task_cred *cred)
 {
@@ -762,30 +761,19 @@ int vfs_permission(const struct path *file, int access,
     return ret;
 }
 
-int vfs_name_get(const struct path *dir, const char *name, unsigned int flags,
-                 struct vfs_name *n)
+/* What @n is, its directory found. */
+static int name_find(struct vfs_name *n)
 {
-    size_t len;
-    int ret;
+    int ret = 0;
 
-    memset(n, 0, sizeof(*n));
-    if (!name)
-        return -EINVAL;
-    if (!ir0_current_cred())
-        return -ESRCH;
-    len = strlen(name);
-    n->slash = len > 1 && name[len - 1] == '/';
-    ret = vfs_path_walk(dir, name, LOOKUP_PARENT | (flags & LOOKUP_PERM),
-                        &n->nd);
-    if (ret != 0)
-        return ret;
     if (n->nd.last_type != LAST_NORM)
     {
         n->dentry = dget(n->nd.dentry);
         return 0;
     }
+    n->slash |= n->nd.last_slash;
     /* What has a mount on it is cached, where anything is. */
-    if ((flags & LOOKUP_LOCK) && !(n->nd.dentry->d_sb->s_flags & SB_NOCACHE))
+    if ((n->nd.flags & LOOKUP_LOCK) && !(n->nd.dentry->d_sb->s_flags & SB_NOCACHE))
         n->dentry = d_lookup(n->nd.dentry, n->nd.last, strlen(n->nd.last));
     else
         ret = lookup_child(n->nd.dentry, n->nd.last, strlen(n->nd.last), 0,
@@ -799,6 +787,37 @@ int vfs_name_get(const struct path *dir, const char *name, unsigned int flags,
         n->dentry = dget(n->mounted->mnt_root);
     }
     return 0;
+}
+
+int vfs_name_get(const struct path *dir, const char *name, unsigned int flags,
+                 struct vfs_name *n)
+{
+    int ret;
+
+    memset(n, 0, sizeof(*n));
+    if (!name)
+        return -EINVAL;
+    if (!ir0_current_cred())
+        return -ESRCH;
+    ret = vfs_path_walk(dir, name, flags | LOOKUP_PARENT, &n->nd);
+    return ret != 0 ? ret : name_find(n);
+}
+
+int vfs_name_follow(struct vfs_name *n)
+{
+    struct dentry *link = n->dentry;
+    struct vfs_mount *m = n->mounted;
+    int ret;
+
+    n->dentry = NULL;
+    n->mounted = NULL;
+    if (!n->nd.root.dentry)
+        (void)get_fs_root(process_get_current(), &n->nd.root);
+    ret = nd_follow(&n->nd, link, m, "");
+    if (ret != 0 || n->nd.file)
+        return ret;
+    ret = nd_walk_names(&n->nd);
+    return ret != 0 ? ret : name_find(n);
 }
 
 const char *vfs_name_path(const struct vfs_name *n)

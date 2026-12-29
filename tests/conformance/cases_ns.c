@@ -34,6 +34,7 @@
 #define CLONE_ARGS_SIZE_VER0 64
 /* include/uapi/linux/mount.h */
 #define CONF_MNT_DETACH 2
+#define CONF_DEV_NULL 0x103 /* 1:3 */
 #define CONF_MS_BIND 4096UL
 #define CONF_MS_REC 16384UL
 #define CONF_MS_UNBINDABLE (1UL << 17)
@@ -739,7 +740,18 @@ int fs_at_directory_without_name(void)
 	EXPECT(S1(SYS_close, fd), 0);
 	EXPECT(S3(SYS_symlinkat, "f", dir, "l"), 0);
 	EXPECT(S4(SYS_newfstatat, dir, "l", &st, 0), 0);
+	OK(fd, S4(SYS_openat, dir, "l", O_RDONLY, 0));
+	EXPECT(S1(SYS_close, fd), 0);
 	EXPECT(S3(SYS_unlinkat, dir, "l", 0), 0);
+	EXPECT(S4(SYS_mknodat, dir, "fifo", S_IFIFO | 0600, 0), 0);
+	OK(fd, S4(SYS_openat, dir, "fifo", O_RDWR, 0));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, dir, "fifo", 0), 0);
+	EXPECT(S4(SYS_mknodat, dir, "null", S_IFCHR | 0600, CONF_DEV_NULL), 0);
+	OK(fd, S4(SYS_openat, dir, "null", O_RDWR, 0));
+	EXPECT(S3(SYS_write, fd, "x", 1), 1);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, dir, "null", 0), 0);
 	OK(fd, S4(SYS_openat, dir, ".", O_RDONLY | O_DIRECTORY, 0));
 	CHECK(S3(SYS_getdents64, fd, ents, sizeof(ents)) > 0);
 	EXPECT(S1(SYS_close, fd), 0);
@@ -749,6 +761,85 @@ int fs_at_directory_without_name(void)
 	EXPECT(S3(SYS_unlinkat, dir, "g", 0), 0);
 	EXPECT(S1(SYS_close, dir), 0);
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "p", AT_REMOVEDIR), 0);
+	return CONF_PASS;
+}
+
+/* /proc/self/fd/@fd, then @rest. */
+static const char *fd_link(long fd, const char *rest)
+{
+	static char name[64];
+
+	name[0] = '\0';
+	rt_cat(name, sizeof(name), "/proc/self/fd/");
+	rt_catn(name, sizeof(name), fd);
+	return rt_cat(name, sizeof(name), rest);
+}
+
+/*
+ * A magic link leads to the open file itself (Linux nd_jump_link()): one that
+ * was removed or never had a name opens again, a directory shows what is in it
+ * wherever it is, and stat(2) of a pipe is the pipe's.
+ */
+int proc_magic_links_jump(void)
+{
+	struct stat st;
+	int pipefd[2];
+	char c = 0;
+	long again;
+	long dir;
+	long fd;
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "gone", O_CREAT | O_EXCL | O_RDWR, 0600));
+	EXPECT(S3(SYS_write, fd, "g", 1), 1);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "gone", 0), 0);
+	OK(again, S4(SYS_openat, AT_FDCWD, fd_link(fd, ""), O_RDONLY, 0));
+	EXPECT(S3(SYS_read, again, &c, 1), 1);
+	EXPECT(c, 'g');
+	EXPECT(S1(SYS_close, again), 0);
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, fd_link(fd, "/"), O_RDONLY, 0), ENOTDIR);
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, fd_link(fd, ""), O_RDONLY | O_NOFOLLOW, 0), ELOOP);
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, fd_link(fd, ""),
+		      O_RDONLY | O_NOFOLLOW | O_DIRECTORY, 0), ENOTDIR);
+	EXPECT_ERR(S5(SYS_linkat, AT_FDCWD, fd_link(fd, ""), AT_FDCWD, "back",
+		      AT_SYMLINK_FOLLOW), ENOENT);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, ".", O_TMPFILE | O_RDWR, 0600));
+	EXPECT(S3(SYS_write, fd, "t", 1), 1);
+	OK(again, S4(SYS_openat, AT_FDCWD, fd_link(fd, ""), O_RDONLY, 0));
+	EXPECT(S3(SYS_read, again, &c, 1), 1);
+	EXPECT(c, 't');
+	EXPECT(S1(SYS_close, again), 0);
+	EXPECT(S5(SYS_linkat, AT_FDCWD, fd_link(fd, ""), AT_FDCWD, "named",
+		  AT_SYMLINK_FOLLOW), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "named", 0), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	EXPECT(S4(SYS_mknodat, AT_FDCWD, "null", S_IFCHR | 0600, CONF_DEV_NULL), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "null", O_RDWR, 0));
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "null", 0), 0);
+	OK(again, S4(SYS_openat, AT_FDCWD, fd_link(fd, ""), O_WRONLY, 0));
+	EXPECT(S3(SYS_write, again, "x", 1), 1);
+	EXPECT(S1(SYS_close, again), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "p", "tmpfs", 0, 0), 0);
+	OK(dir, S4(SYS_openat, AT_FDCWD, "p", O_RDONLY | O_DIRECTORY, 0));
+	EXPECT(S2(SYS_umount2, "p", CONF_MNT_DETACH), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, fd_link(dir, "/in"), O_CREAT | O_EXCL | O_RDWR,
+		  0600));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S4(SYS_newfstatat, dir, "in", &st, 0), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "p/in", &st, 0), ENOENT);
+	EXPECT(S1(SYS_close, dir), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "p", AT_REMOVEDIR), 0);
+
+	EXPECT(S2(SYS_pipe2, pipefd, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, fd_link(pipefd[0], ""), &st, 0), 0);
+	CHECK(S_ISFIFO(st.st_mode));
+	EXPECT(S1(SYS_close, pipefd[0]), 0);
+	EXPECT(S1(SYS_close, pipefd[1]), 0);
 	return CONF_PASS;
 }
 

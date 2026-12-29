@@ -41,7 +41,7 @@ static int swap_file_header(const char *path, struct inode *inode,
 	page = kmalloc(IR0_SWAP_PAGE_SIZE);
 	if (!page)
 		return -ENOMEM;
-	rc = vfs_open(NULL, path, IR0_O_RDWR, 0, &file);
+	rc = vfs_open(NULL, path, IR0_O_RDWR, 0, &file, NULL);
 	if (rc == 0)
 	{
 		/* Pages that wait to be written would go over the area later. */

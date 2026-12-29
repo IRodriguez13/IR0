@@ -62,7 +62,12 @@ void user_name_put(struct user_name *un);
 int user_path_at(int dirfd, const char *uname, int flags, struct path *out);
 
 struct file;
-/* The place of the open file @f in the tree, with a reference; or -EBADF. */
+/*
+ * The place of the open file @f in the tree, with a reference; or -EBADF for
+ * one that has none (a pipe, a socket). file_set_path(): @f, new, is an open
+ * of the device or FIFO at @path.
+ */
 int file_get_path(const struct file *f, struct path *out);
+void file_set_path(struct file *f, const struct path *path);
 
 #endif /* _IR0_PATH_USER_H */

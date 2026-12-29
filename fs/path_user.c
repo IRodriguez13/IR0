@@ -79,10 +79,24 @@ int file_get_path(const struct file *f, struct path *out)
         path_get(out);
         return 0;
     }
-    /* A device has no dentry: the node it was opened by. */
-    if (vf || file_path(f)[0] != '/')
+    if (f->f_dentry)
+    {
+        out->mnt = f->f_mnt;
+        out->dentry = f->f_dentry;
+        path_get(out);
+        return 0;
+    }
+    /* A device the kernel opened itself, maybe before its node was there. */
+    if (!f->dev_node || file_path(f)[0] != '/')
         return -EBADF;
     return kern_path(file_path(f), out);
+}
+
+void file_set_path(struct file *f, const struct path *path)
+{
+    path_get(path);
+    f->f_mnt = path->mnt;
+    f->f_dentry = path->dentry;
 }
 
 /* The directory @un begins at when that is @dirfd (Linux path_init()). */

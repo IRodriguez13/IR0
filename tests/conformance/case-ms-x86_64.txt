@@ -972,4 +972,6 @@ fs_at_directory_renamed 900
 fs_dotdot_walks_the_tree 10
 mm_swap_file_is_kept 400
 fs_at_directory_without_name 20
+proc_magic_links_jump 20
 ns_dotdot_stays_in_bind 10
+proc_magic_links_jump 20

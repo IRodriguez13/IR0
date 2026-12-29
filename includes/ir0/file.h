@@ -25,6 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct dentry;
 struct devfs_node;
 struct epitem;
 struct file;
@@ -34,6 +35,7 @@ struct stat;
 struct mmap_region;
 struct process;
 struct vfs_file;
+struct vfs_mount;
 
 /* What file->private_data is, for the few calls that only one class takes. */
 enum file_type
@@ -128,6 +130,12 @@ struct file
 	int32_t async_owner;	/* F_SETOWN, for O_ASYNC */
 	struct devfs_node *dev_node; /* FILE_DEVFS */
 	struct epitem *f_ep;	/* its epoll watches (Linux f_ep), fs/epoll_sys.c */
+	/*
+	 * A device or a FIFO: where open(2) found it, with references (Linux
+	 * f_path). A FILE_VFS has it in its vfs_file; file_get_path() has both.
+	 */
+	struct vfs_mount *f_mnt;
+	struct dentry *f_dentry;
 	char path[];		/* its name; see file_path() */
 };
 

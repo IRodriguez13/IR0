@@ -58,14 +58,11 @@ int proc_symlink(const char *name, const char *dest);
  */
 int proc_fd_link_parse(const char *path, pid_t *pid_out, int *fd_out);
 /*
- * The magic links to a namespace (Linux proc_ns_get_link()): @path is
- * /proc/<pid>/ns/<kind>, or /proc/<pid>/fd/<n> of an open file of one. The
- * nsfs inode, referenced: 0, -errno, or 1 when @path is no such link.
+ * inode_operations.jump_link of @path: the open file of fd/<n>, the program, the
+ * cwd, the root or a namespace of a task.
  */
-int proc_ns_link_inode(const char *path, struct inode **out);
-/* open(2) of that link: an fd of the namespace itself, -errno or 1. */
-int proc_ns_link_open(const char *path, int flags);
-/* stat(2) through that link: 0, -errno or 1. */
-int proc_ns_link_stat(const char *path, stat_t *st);
+struct path;
+struct file;
+int proc_jump_link(const char *path, struct path *to, struct file **file);
 const char *proc_resolve_path(const char *path, pid_t *pid_out);
 int proc_is_virtual_subdir(const char *path);

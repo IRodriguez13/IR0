@@ -14,6 +14,7 @@
 /* vfs.h - Minimal path-based Virtual File System */
 #pragma once
 
+#include <ir0/fs_struct.h>
 #include <ir0/stat.h>
 #include <ir0/time.h>
 #include <stdbool.h>
@@ -343,13 +344,26 @@ int vfs_pagecache_size(struct inode *inode, size_t *size);
 int vfs_sync(void);
 
 /* File operations — @flags must be IR0_O_* (see includes/ir0/open_flags.h) */
+struct file;
 /*
- * A regular file or a directory. Symlinks, FIFOs, sockets and devices are
- * the caller's, who looks the name up first: one that became special since
- * is ESTALE, and the caller looks again (Linux do_filp_open()).
+ * What open(2) found and is no plain file, with a reference: a device, a FIFO or
+ * another with an open of its own at @path, or the open file @file, nowhere in
+ * the tree, that a magic link led to.
+ */
+struct vfs_special
+{
+	struct path path;
+	struct file *file;
+};
+
+/*
+ * open(2) of @name from @dir on, in one walk, its last symlink followed but
+ * with O_NOFOLLOW. 0 with a regular file or a directory (with O_PATH any file)
+ * in @out; 1: the caller may open what is in @special, zeroed before, which it
+ * lets go of. Without @special that is -ENXIO.
  */
 int vfs_open(const struct path *dir, const char *name, int flags, mode_t mode,
-	     struct vfs_file **out);
+	     struct vfs_file **out, struct vfs_special *special);
 /*
  * open(2) O_TMPFILE (Linux do_tmpfile()): an unnamed regular file with
  * @mode (umask applied) on the filesystem of directory @name, opened with
@@ -389,16 +403,6 @@ off_t vfs_lseek(struct vfs_file *f, off_t offset, int whence);
  */
 struct path;
 int vfs_stat(const char *path, stat_t *buf);
-/*
- * open(2) of what is no plain file goes by names. vfs_resolve_dirs(): @name of
- * @dir with every directory resolved, the last component as it is.
- * vfs_follow_symlinks(): the resolved @path with its last symlink followed; a
- * missing last component keeps its name.
- */
-int vfs_resolve_dirs(const struct path *dir, const char *name, char *out,
-		     size_t out_sz);
-int vfs_follow_symlinks(char *path, size_t size);
-
 struct ir0_statfs;
 int vfs_mkdir(const struct path *dir, const char *name, int mode);
 int vfs_unlink(const struct path *dir, const char *name);
@@ -426,13 +430,6 @@ int vfs_symlink(const char *target, const struct path *dir, const char *name);
  */
 int vfs_mknod(const struct path *dir, const char *name, mode_t mode,
 	      dev_t rdev);
-/*
- * The inode @path names, its last symlink not followed, with a reference
- * (iput() it): 0 and *@out NULL when the path is on a filesystem without
- * inodes (proc, sys, dev), or the walk's error.
- */
-struct inode;
-int vfs_lookup_inode(const char *path, struct inode **out);
 /*
  * The kernel's own nodes (Linux fs/init.c init_mknod()/init_unlink(),
  * used by devtmpfs): no permission check and no umask. vfs_kern_mknod()

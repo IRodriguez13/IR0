@@ -124,6 +124,7 @@ int vfs_tmpfile(const struct path *at, const char *dirname, int flags,
     struct super_block *sb = NULL;
     struct inode *dir = NULL;
     struct inode *inode = NULL;
+    struct dentry *dentry = NULL;
     struct vfs_mount *mnt = NULL;
     struct vfs_file *f;
     struct path nd;
@@ -184,14 +185,22 @@ int vfs_tmpfile(const struct path *at, const char *dirname, int flags,
         snprintf(name + len, VFS_PATH_MAX - (size_t)len, "/#%lu (deleted)",
                  (unsigned long)st.st_ino);
     }
+    if (ret == 0)
+    {
+        ihold(inode);
+        dentry = d_tmpfile(nd.dentry, inode);
+        ret = dentry ? 0 : -ENOMEM;
+    }
     path_put(&nd);
     f = ret == 0 ? vfs_file_alloc(name, flags) : NULL;
     if (!f)
     {
+        dput(dentry);
         iput(inode);
         mnt_drop_write(mnt);
         return ret != 0 ? ret : -ENOMEM;
     }
+    f->f_dentry = dentry;
     vfs_file_set_inode(f, inode);
     /* O_TMPFILE is always open to write. */
     f->f_mnt = mntget(mnt);
@@ -203,11 +212,16 @@ int vfs_tmpfile(const struct path *at, const char *dirname, int flags,
     return 0;
 }
 
-/* May the caller open what @n names, a file that is there (Linux may_open())? */
+/*
+ * May the caller open what @n names, a file that is there (Linux do_open(),
+ * may_open())? 1: yes, and it is one with an open of its own.
+ */
 static int may_open(const struct vfs_name *n, int flags)
 {
     const struct ir0_task_cred *cred = ir0_current_cred();
     struct inode *inode = n->dentry->d_inode;
+    const bool plain = (S_ISREG(inode->i_mode) || S_ISDIR(inode->i_mode)) &&
+                       !inode->i_sb->io_op->open_fd;
     int accmode = flags & IR0_O_ACCMODE;
     int acc = 0;
     stat_t st;
@@ -215,24 +229,22 @@ static int may_open(const struct vfs_name *n, int flags)
 
     if ((flags & IR0_O_CREAT) && (flags & IR0_O_EXCL))
         return -EEXIST;
-    /* A link to follow, or a file that opens its own way: not from here. */
-    if (S_ISLNK(inode->i_mode) &&
-        !((flags & IR0_O_PATH) && (flags & IR0_O_NOFOLLOW)))
-        return -ESTALE;
-    if (inode->i_sb->io_op->open_fd && !(flags & IR0_O_PATH))
-        return -ESTALE;
-    /* O_CREAT never replaces a directory, which only opens to read. */
-    if (S_ISDIR(inode->i_mode) &&
-        ((flags & IR0_O_CREAT) || accmode != IR0_O_RDONLY))
+    if ((flags & IR0_O_CREAT) && S_ISDIR(inode->i_mode))
         return -EISDIR;
-    if ((flags & IR0_O_DIRECTORY) && !S_ISDIR(inode->i_mode))
+    if (((flags & IR0_O_DIRECTORY) || n->slash) && !S_ISDIR(inode->i_mode))
         return -ENOTDIR;
     /* O_PATH names any file and asks no access to it (Linux do_o_path()). */
     if (flags & IR0_O_PATH)
         return 0;
-    if (!S_ISREG(inode->i_mode) && !S_ISDIR(inode->i_mode))
-        return -ESTALE;
-    if (accmode != IR0_O_RDONLY && vfs_mnt_is_readonly(n->mounted ? n->mounted : n->nd.mnt))
+    /* O_NOFOLLOW: every other one was followed. */
+    if (S_ISLNK(inode->i_mode))
+        return -ELOOP;
+    if (S_ISDIR(inode->i_mode) && accmode != IR0_O_RDONLY)
+        return -EISDIR;
+    if (S_ISSOCK(inode->i_mode))
+        return -ENXIO;
+    if (plain && accmode != IR0_O_RDONLY &&
+        vfs_mnt_is_readonly(n->mounted ? n->mounted : n->nd.mnt))
         return -EROFS;
     if (accmode == IR0_O_RDONLY || accmode == IR0_O_RDWR)
         acc |= ACCESS_READ;
@@ -245,21 +257,21 @@ static int may_open(const struct vfs_name *n, int flags)
     if (ret == 0 && (flags & IR0_O_NOATIME) &&
         !inode_owner_or_capable(cred, st.st_uid))
         ret = -EPERM;
-    return ret;
+    return ret != 0 ? ret : !plain;
 }
 
 /*
- * Make the regular file @n, which was not there, for open(O_CREAT). @flags
- * judge it if somebody else made it first.
+ * Make the regular file @n, which was not there, for open(O_CREAT). 1: somebody
+ * else made it first, and @n is that.
  */
-static int open_create(struct vfs_name *n, int flags, mode_t mode)
+static int open_create(struct vfs_name *n, mode_t mode)
 {
     int ret = vfs_name_lock(n);
 
     if (ret != 0 || n->dentry->d_inode)
     {
         vfs_name_unlock(n);
-        return ret != 0 ? ret : may_open(n, flags);
+        return ret != 0 ? ret : 1;
     }
     ret = vfs_name_may_make(n);
 
@@ -293,17 +305,56 @@ static int vfs_file_bind(struct vfs_file *f, struct vfs_mount *mnt,
     return ret != 0 ? ret : vfs_file_bind_inode(inode, f);
 }
 
+/* Does an open with @flags go on from the link @n (Linux LOOKUP_FOLLOW)? */
+static bool open_follows(const struct vfs_name *n, int flags)
+{
+    const struct inode *inode = n->dentry ? n->dentry->d_inode : NULL;
+
+    if (!inode || !S_ISLNK(inode->i_mode) ||
+        ((flags & IR0_O_CREAT) && (flags & IR0_O_EXCL)))
+        return false;
+    /* "link/" is the directory, never the link. */
+    return !(flags & IR0_O_NOFOLLOW) || n->slash;
+}
+
 /*
- * vfs_open() but for the pages mapped past the end. *@truncated: a mapped file
- * it emptied.
+ * What open(2) with @flags finds as @n: made if it was not there, and every
+ * link at its end followed. 0, 1 for a file that opens its own way, @n->nd.file
+ * maybe, or -errno.
  */
+static int open_find(struct vfs_name *n, int flags, mode_t mode)
+{
+    for (;;)
+    {
+        int ret;
+
+        if ((flags & IR0_O_CREAT) && n->nd.last_type == LAST_NORM && n->slash)
+            return -EISDIR;
+        if (!n->dentry || !n->dentry->d_inode)
+        {
+            ret = (flags & IR0_O_CREAT) ? open_create(n, mode) : -ENOENT;
+            if (ret <= 0)
+                return ret;
+        }
+        if (!open_follows(n, flags))
+            return may_open(n, flags);
+        ret = vfs_name_follow(n);
+        if (ret != 0)
+            return ret;
+        if (n->nd.file)
+            return (flags & IR0_O_DIRECTORY) || n->slash ? -ENOTDIR : 1;
+    }
+}
+
+/* vfs_open() but for the pages mapped past the end of the file it emptied. */
 static int vfs_open_file(const struct path *dir, const char *name, int flags,
                          mode_t mode, struct vfs_file **out,
-                         struct inode **truncated)
+                         struct vfs_special *special, struct inode **truncated)
 {
     struct vfs_file *f = NULL;
     struct vfs_name n;
     struct inode *inode;
+    struct path file;
     const char *path;
     int ret;
 
@@ -313,18 +364,30 @@ static int vfs_open_file(const struct path *dir, const char *name, int flags,
         return -EINVAL;
     ret = vfs_name_get(dir, name, LOOKUP_PERM |
                        ((flags & IR0_O_CREAT) ? LOOKUP_LOCK : 0), &n);
-    if (ret == 0 && n.dentry && n.dentry->d_inode)
-        ret = may_open(&n, flags);
-    else if (ret == 0)
-        ret = (flags & IR0_O_CREAT) ? open_create(&n, flags, mode) : -ENOENT;
+    if (ret == 0)
+        ret = open_find(&n, flags, mode);
+    file.mnt = n.mounted ? n.mounted : n.nd.mnt;
+    file.dentry = n.dentry;
+    if (ret == 1 && special)
+    {
+        special->file = n.nd.file ? get_file(n.nd.file) : NULL;
+        if (!n.nd.file)
+        {
+            special->path = file;
+            path_get(&file);
+        }
+    }
+    else if (ret == 1)
+    {
+        ret = -ENXIO;
+    }
     inode = ret == 0 ? n.dentry->d_inode : NULL;
     if (ret == 0)
     {
         /* To be shown only: a file too deep for a name opens all the same. */
         path = vfs_name_path(&n);
         f = vfs_file_alloc(IS_ERR(path) ? n.nd.last : path, flags);
-        ret = f ? vfs_file_bind(f, n.mounted ? n.mounted : n.nd.mnt, n.dentry)
-                : -ENOMEM;
+        ret = f ? vfs_file_bind(f, file.mnt, file.dentry) : -ENOMEM;
     }
     if (ret == 0 && (flags & IR0_O_TRUNC) && S_ISREG(inode->i_mode) &&
         (flags & IR0_O_ACCMODE) != IR0_O_RDONLY && !(flags & IR0_O_PATH))
@@ -346,10 +409,10 @@ static int vfs_open_file(const struct path *dir, const char *name, int flags,
 }
 
 int vfs_open(const struct path *dir, const char *name, int flags, mode_t mode,
-             struct vfs_file **out)
+             struct vfs_file **out, struct vfs_special *special)
 {
     struct inode *truncated = NULL;
-    int ret = vfs_open_file(dir, name, flags, mode, out, &truncated);
+    int ret = vfs_open_file(dir, name, flags, mode, out, special, &truncated);
 
     filemap_unmap_truncated(truncated, 0);
     iput(truncated);

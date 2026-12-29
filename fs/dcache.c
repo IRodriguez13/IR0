@@ -447,6 +447,25 @@ struct dentry *d_add(struct dentry *parent, const char *name, size_t len,
 	return d;
 }
 
+struct dentry *d_tmpfile(struct dentry *parent, struct inode *inode)
+{
+	char name[24];
+	size_t len = (size_t)snprintf(name, sizeof(name), "#%llu",
+				      (unsigned long long)inode->i_ino);
+	struct dentry *d = d_alloc(parent->d_sb, name, len);
+
+	if (!d)
+	{
+		iput(inode);
+		return NULL;
+	}
+	d->d_parent = dget(parent);
+	d->d_inode = inode;
+	d->d_hash = d_hash_of(parent, name, len);
+	atomic_add(1, &parent->d_children);
+	return d;
+}
+
 /* dcache_lock held. Nonzero when @d is @ancestor or below it. */
 static int d_below(const struct dentry *d, const struct dentry *ancestor)
 {

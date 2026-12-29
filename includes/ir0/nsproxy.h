@@ -153,9 +153,9 @@ int ns_get_name(char *buf, size_t count, struct process *task,
 struct ns_common *ns_of_file(struct file *f);
 /* The namespace that the nsfs inode @inode is, or NULL for another's. */
 struct ns_common *ns_of_inode(const struct inode *inode);
-/* The nsfs inode of @task's namespace of @ops, referenced: 0 or -errno. */
-int ns_task_inode(struct process *task, const struct proc_ns_operations *ops,
-		  struct inode **out);
+/* A new open file, of no descriptor, of @task's namespace of @ops: 0 or -errno. */
+int ns_task_file(struct process *task, const struct proc_ns_operations *ops,
+		 struct file **out);
 /* A new open file of the nsfs inode @inode: an fd or -errno. */
 int ns_open_inode(struct inode *inode, int flags);
 /* mount(2) MS_BIND of the nsfs inode @inode on the file @target. */

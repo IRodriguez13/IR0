@@ -104,6 +104,12 @@ struct dentry *d_add(struct dentry *parent, const char *name, size_t len,
 		     struct inode *inode);
 
 /*
+ * A dentry in @parent for @inode, a file that no name leads to (Linux
+ * d_tmpfile()): d_is_dead() from the start. It takes over the caller's
+ * reference on @inode; NULL when out of memory.
+ */
+struct dentry *d_tmpfile(struct dentry *parent, struct inode *inode);
+/*
  * The cache has its size again after d_add(). It gives inodes back: with no
  * directory locked.
  */

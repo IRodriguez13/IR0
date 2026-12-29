@@ -193,7 +193,7 @@ struct vfs_mount;
 enum last_type
 {
 	LAST_NORM,
-	LAST_ROOT,
+	LAST_ROOT, /* "/", or where a magic link led */
 	LAST_DOT,
 	LAST_DOTDOT,
 };
@@ -207,6 +207,11 @@ struct nameidata
 	 */
 	struct dentry *dentry;
 	struct vfs_mount *mnt;
+	/*
+	 * A magic link at the end led to an open file that is nowhere in the
+	 * tree, with a reference: @dentry and @mnt are where the link is.
+	 */
+	struct file *file;
 	/* Walk state. The root of the task; no dentry: the namespace's. */
 	struct path root;
 	unsigned int flags;
@@ -220,6 +225,7 @@ struct nameidata
 	enum last_type last_type;
 	/* LOOKUP_PARENT: the last component, "" unless last_type is LAST_NORM. */
 	char last[VFS_NAME_MAX + 1];
+	bool last_slash; /* it was written "last/": a directory is meant */
 };
 
 /* @name from @dir on, as filename_lookup(). */
@@ -240,7 +246,7 @@ struct vfs_name
 	struct dentry *stale;	/* what @dentry was before that */
 	bool made;		/* a new name, to be told of at the unlock */
 	struct fsnotify_obj gone; /* the same for one removed */
-	int slash;		/* written "name/": a directory is meant */
+	bool slash;		/* written "name/": a directory is meant */
 	struct vfs_mount *writes; /* vfs_name_want_write() */
 };
 
@@ -251,6 +257,11 @@ struct vfs_name
  */
 int vfs_name_get(const struct path *dir, const char *name, unsigned int flags,
 		 struct vfs_name *n);
+/*
+ * @n, not locked, is a symlink: go on to the name it stands for, or to what a
+ * magic link leads to, maybe @n->nd.file.
+ */
+int vfs_name_follow(struct vfs_name *n);
 /* What @n is called now, for showing, until vfs_name_put(). Or an ERR_PTR(). */
 const char *vfs_name_path(const struct vfs_name *n);
 /* Unlocks it too. */

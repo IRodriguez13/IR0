@@ -17,6 +17,7 @@
 #include <ir0/errno.h>
 #include <ir0/eventpoll.h>
 #include <ir0/file.h>
+#include <ir0/fs_struct.h>
 #include <ir0/klog.h>
 #include <ir0/kmem.h>
 #include <ir0/paging.h>
@@ -115,6 +116,7 @@ void fput(struct file *f)
 	{
 		f->op->release(f);
 	}
+	path_put(&(struct path){ .mnt = f->f_mnt, .dentry = f->f_dentry });
 	percpu_counter_add(&nr_files, -1);
 	/* fget() may have seen it in a table just before. */
 	kfree_rcu(f, rcu);

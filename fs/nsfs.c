@@ -137,14 +137,6 @@ static int ns_get_inode(struct ns_common *ns, struct inode **out)
 	return inode ? 0 : -ENOMEM;
 }
 
-int ns_task_inode(struct process *task, const struct proc_ns_operations *ops,
-		  struct inode **out)
-{
-	struct ns_common *ns = ops->get(task);
-
-	return ns ? ns_get_inode(ns, out) : -ENOENT;
-}
-
 struct ns_common *ns_of_inode(const struct inode *inode)
 {
 	return inode && inode->i_sb == &nsfs_sb ? inode->i_private : NULL;
@@ -186,22 +178,46 @@ int ns_get_name(char *buf, size_t count, struct process *task,
 	return len;
 }
 
+/* An open file of @inode, whose reference it takes over, or an ERR_PTR(). */
+static struct file *ns_file_alloc(struct inode *inode, int flags)
+{
+	struct file *f = file_alloc(&ns_file_operations, inode, flags, NULL);
+
+	if (IS_ERR(f))
+		iput(inode);
+	return f;
+}
+
 int ns_open_inode(struct inode *inode, int flags)
 {
 	struct file *f;
 	int fd;
 
 	ihold(inode);
-	f = file_alloc(&ns_file_operations, inode, flags, NULL);
+	f = ns_file_alloc(inode, flags);
 	if (IS_ERR(f))
-	{
-		iput(inode);
 		return (int)PTR_ERR(f);
-	}
 	fd = fd_install_file(f, flags);
 	if (fd < 0)
 		fput(f);
 	return fd;
+}
+
+int ns_task_file(struct process *task, const struct proc_ns_operations *ops,
+		 struct file **out)
+{
+	struct ns_common *ns = ops->get(task);
+	struct inode *inode;
+	struct file *f;
+	int ret = ns ? ns_get_inode(ns, &inode) : -ENOENT;
+
+	if (ret != 0)
+		return ret;
+	f = ns_file_alloc(inode, 0);
+	if (IS_ERR(f))
+		return (int)PTR_ERR(f);
+	*out = f;
+	return 0;
 }
 
 int ns_bind_mount(struct inode *inode, const char *target)

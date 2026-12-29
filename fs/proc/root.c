@@ -70,6 +70,12 @@ static int procfs_readlink(struct inode *inode, char *buf, size_t buflen)
 	return proc_readlink(path, buf, buflen);
 }
 
+static int procfs_jump_link(struct inode *link, struct path *to,
+			    struct file **file)
+{
+	return proc_jump_link(simple_name(link), to, file);
+}
+
 /*
  * The node behind @path for one operation; release it with
  * pseudo_fs_release_ops(). Directories have none: they are EISDIR.
@@ -192,6 +198,7 @@ static const struct inode_operations procfs_inode_ops = {
 	.stat = procfs_stat,
 	.readdir = procfs_readdir,
 	.readlink = procfs_readlink,
+	.jump_link = procfs_jump_link,
 };
 
 static const struct inode_io_operations procfs_io_ops = {

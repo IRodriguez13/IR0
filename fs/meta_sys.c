@@ -84,6 +84,7 @@ static int64_t do_symlinkat(const char *target, int linkdirfd,
 /* fstat(2) into a kernel stat_t. */
 int file_getattr(struct file *f, stat_t *kst_out)
 {
+  struct path path;
   stat_t kst;
   int rc;
 
@@ -111,7 +112,10 @@ int file_getattr(struct file *f, stat_t *kst_out)
   }
   else
   {
-    rc = vfs_stat(file_path(f), &kst);
+    rc = file_get_path(f, &path);
+    if (rc == 0)
+      rc = inode_stat(path.dentry->d_inode, &kst);
+    path_put(&path);
     if (rc != 0 && f->dev_node)
     {
       /* The boot console before /dev exists, or a device that left. */
@@ -134,23 +138,16 @@ static int64_t fs_fstat_kernel(int fd, stat_t *kst_out, struct stat_mount *mnt)
 {
   struct fd f_fd __free(fdput) = fdget(fd);
   struct file *f = fd_file(f_fd);
+  struct path path = { 0 };
 
   if (!f)
     return -EBADF;
-  if (mnt && file_vfs(f) && file_vfs(f)->f_mnt)
+  if (mnt && file_get_path(f, &path) == 0)
   {
-    const struct vfs_mount *m = file_vfs(f)->f_mnt;
-
-    mnt->id = m->mnt_id;
-    mnt->root = file_vfs(f)->inode == m->mnt_root->d_inode;
+    mnt->id = path.mnt->mnt_id;
+    mnt->root = path.dentry == path.mnt->mnt_root;
   }
-  else if (mnt && file_path(f)[0] == '/')
-  {
-    struct vfs_mount *m = vfs_find_mount(file_path(f));
-
-    mnt->id = m ? m->mnt_id : 0;
-    mntput(m);
-  }
+  path_put(&path);
   return file_getattr(f, kst_out);
 }
 
@@ -186,7 +183,7 @@ static int64_t fs_fstatat_kernel(int dirfd, const char *pathname, int flags,
                                  stat_t *kst, struct stat_mount *mnt)
 {
   struct user_name un;
-  struct path file = { 0 };
+  struct nameidata nd;
   int64_t rc;
 
   memset(kst, 0, sizeof(*kst));
@@ -197,35 +194,21 @@ static int64_t fs_fstatat_kernel(int dirfd, const char *pathname, int flags,
     return fs_fstat_kernel(dirfd, kst, mnt);
   }
   if (rc == 0)
-    rc = filename_lookup(un.dir, un.name, LOOKUP_PERM, &file);
-  if (rc == 0 && !(flags & IR0_AT_SYMLINK_NOFOLLOW) &&
-      S_ISLNK(file.dentry->d_inode->i_mode))
   {
-    char *name __free(putname) = __getname();
-
-    /* A magic link: what it names is no path. None is too deep for a name. */
-    if (!name)
-      rc = -ENOMEM;
-    else if (d_absolute_path(&file, name, VFS_PATH_MAX) < 0)
-      rc = 1;
-    else
-      rc = proc_ns_link_stat(name, kst);
-    path_put(&file);
-    if (rc != 1)
+    rc = vfs_path_walk(un.dir, un.name,
+                       LOOKUP_PERM | ((flags & IR0_AT_SYMLINK_NOFOLLOW)
+                                          ? 0 : LOOKUP_FOLLOW), &nd);
+    if (rc == 0 && nd.file)
+      rc = file_getattr(nd.file, kst);
+    else if (rc == 0)
+      rc = inode_stat(nd.dentry->d_inode, kst);
+    if (rc == 0 && mnt && !nd.file)
     {
-      user_name_put(&un);
-      return rc;
+      mnt->id = nd.mnt->mnt_id;
+      mnt->root = nd.dentry == nd.mnt->mnt_root;
     }
-    rc = filename_lookup(un.dir, un.name, LOOKUP_PERM | LOOKUP_FOLLOW, &file);
+    vfs_path_release(&nd);
   }
-  if (rc == 0)
-    rc = inode_stat(file.dentry->d_inode, kst);
-  if (rc == 0 && mnt)
-  {
-    mnt->id = file.mnt->mnt_id;
-    mnt->root = file.dentry == file.mnt->mnt_root;
-  }
-  path_put(&file);
   user_name_put(&un);
   return rc;
 }

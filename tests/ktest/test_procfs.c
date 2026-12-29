@@ -21,8 +21,10 @@
 #include <ir0/fs_struct.h>
 #include <ir0/process.h>
 #include <fs/fs_syscalls.h>
+#include <ir0/dcache.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
+#include <ir0/inode.h>
 #include <ir0/mman.h>
 #include <ir0/vfs.h>
 #include <ir0/capability.h>
@@ -237,9 +239,9 @@ void ktest_procfs_pid_maps(void)
 void ktest_procfs_pid_fd(void)
 {
 	const char *path = "/proc/self/fd/0";
-	char followed[256];
 	char linkbuf[256];
 	int64_t link_len;
+	struct path file;
 	stat_t a;
 	stat_t b;
 
@@ -254,10 +256,9 @@ void ktest_procfs_pid_fd(void)
 	link_len = sys_readlink(path, linkbuf, sizeof(linkbuf) - 1);
 	KASSERT_GT(link_len, 0);
 	KASSERT_EQ(linkbuf[0], '/');
-	strcpy(followed, path);
-	KASSERT_EQ(vfs_follow_symlinks(followed, sizeof(followed)), 0);
-	KASSERT(strcmp(followed, linkbuf) == 0);
-	KASSERT_EQ(vfs_stat(followed, &a), 0);
+	KASSERT_EQ(kern_path(path, &file), 0);
+	KASSERT_EQ(inode_stat(file.dentry->d_inode, &a), 0);
+	path_put(&file);
 	KASSERT_EQ(vfs_stat(linkbuf, &b), 0);
 	KASSERT_EQ(a.st_ino, b.st_ino);
 
