@@ -89,28 +89,33 @@ int64_t sys_set_thread_area(struct user_desc *u_info)
 	return 0;
 }
 
+void tls_get_desc(const struct task *t, unsigned int entry,
+		  struct user_desc *info)
+{
+	const uint64_t desc = t->arch.tls_array[entry - GDT_ENTRY_TLS_MIN];
+
+	memset(info, 0, sizeof(*info));
+	info->entry_number = entry;
+	info->base_addr = (desc >> 16 & 0xffffff) | (desc >> 56) << 24;
+	info->limit = (desc & 0xffff) | (desc >> 48 & 0xf) << 16;
+	info->read_exec_only = !(desc >> 41 & 1);
+	info->contents = desc >> 42 & 3;
+	info->seg_not_present = !(desc >> 47 & 1);
+	info->useable = desc >> 52 & 1;
+	info->lm = desc >> 53 & 1;
+	info->seg_32bit = desc >> 54 & 1;
+	info->limit_in_pages = desc >> 55 & 1;
+}
+
 int64_t sys_get_thread_area(struct user_desc *u_info)
 {
-	const struct task *t = &process_get_current()->task;
 	struct user_desc info;
 	unsigned int entry;
-	uint64_t desc;
 
 	if (copy_from_user(&entry, &u_info->entry_number, sizeof(entry)) != 0)
 		return -EFAULT;
 	if (entry < GDT_ENTRY_TLS_MIN || entry > GDT_ENTRY_TLS_MAX)
 		return -EINVAL;
-	desc = t->arch.tls_array[entry - GDT_ENTRY_TLS_MIN];
-	memset(&info, 0, sizeof(info));
-	info.entry_number = entry;
-	info.base_addr = (desc >> 16 & 0xffffff) | (desc >> 56) << 24;
-	info.limit = (desc & 0xffff) | (desc >> 48 & 0xf) << 16;
-	info.read_exec_only = !(desc >> 41 & 1);
-	info.contents = desc >> 42 & 3;
-	info.seg_not_present = !(desc >> 47 & 1);
-	info.useable = desc >> 52 & 1;
-	info.lm = desc >> 53 & 1;
-	info.seg_32bit = desc >> 54 & 1;
-	info.limit_in_pages = desc >> 55 & 1;
+	tls_get_desc(&process_get_current()->task, entry, &info);
 	return copy_to_user(u_info, &info, sizeof(info)) != 0 ? -EFAULT : 0;
 }

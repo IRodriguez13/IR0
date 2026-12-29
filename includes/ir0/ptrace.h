@@ -130,9 +130,11 @@ void exit_ptrace(process_t *p);
 int64_t ptrace_isa_request(process_t *t, long request, uint64_t addr,
 			   uint64_t data);
 
-/* The general registers of stopped @t to or from a user elf_gregset_t. */
-int64_t ptrace_getregs(process_t *t, void *ubuf);
-int64_t ptrace_setregs(process_t *t, const void *ubuf);
+/*
+ * All the registers @type (NT_*) of stopped @t to @ubuf, or from it if @set,
+ * in the layout of the caller's ABI (PTRACE_GETREGS and the like).
+ */
+int64_t ptrace_getset_regs(process_t *t, uint32_t type, int set, void *ubuf);
 
 /* @child is traced by the process @tracer_tgid. */
 int ptrace_traced_by(const process_t *child, pid_t tracer_tgid);

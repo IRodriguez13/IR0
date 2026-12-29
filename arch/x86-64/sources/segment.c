@@ -15,7 +15,6 @@
  */
 
 #include <ir0/copy_user.h>
-#include <ir0/elf_core.h>
 #include <ir0/cpu.h>
 #include <ir0/errno.h>
 #include <ir0/mm_struct.h>
@@ -285,24 +284,10 @@ int64_t tls_arch_prctl(struct task *t, int code, unsigned long addr)
 	}
 }
 
-/* Slots of user_regs_struct after the frame's (Linux asm/user_64.h). */
-enum
-{
-	USER_REGS_CS = 17,
-	USER_REGS_SS = 20,
-	USER_REGS_FS_BASE = 21,
-	USER_REGS_GS_BASE = 22,
-	USER_REGS_DS = 23,
-	USER_REGS_ES = 24,
-	USER_REGS_FS = 25,
-	USER_REGS_GS = 26,
-};
-
-void elf_core_thread_gregs(const struct task *t, void *out)
+void segments_get_regs(const struct task *t, uint64_t *regs)
 {
 	process_t *p = task_to_process((struct task *)t);
 	mm_struct_t *mm = get_task_mm(p);
-	uint64_t *regs = out;
 
 	/* What a running task has is in the registers. */
 	if (p == process_get_current())
@@ -331,9 +316,8 @@ static int selector_invalid(uint16_t sel)
 	return sel != 0 && (sel & SEGMENT_RPL_MASK) != 3U;
 }
 
-int elf_core_set_thread_gregs(struct task *t, const void *in)
+int segments_set_regs(struct task *t, const uint64_t *regs)
 {
-	const uint64_t *regs = in;
 	unsigned int i;
 
 	for (i = USER_REGS_DS; i <= USER_REGS_GS; i++)

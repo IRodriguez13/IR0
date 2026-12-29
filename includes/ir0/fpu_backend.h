@@ -28,8 +28,8 @@ void fpu_switch(task_t *prev, task_t *next);
 /* fork: @child starts with the caller's live registers. */
 void fpu_copy_current(task_t *child);
 
-/* Signal delivery: the interrupted registers go into @ctx. */
-void fpu_save_sigcontext(struct sigcontext *ctx);
+/* The registers of @task, that is current or does not run, go into @ctx. */
+void fpu_save_sigcontext(const task_t *task, struct sigcontext *ctx);
 
 /*
  * Handler entry: give the handler its starting FP state. x86-64 loads the

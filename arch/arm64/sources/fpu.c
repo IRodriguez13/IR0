@@ -54,14 +54,17 @@ void fpu_flush_thread(task_t *task)
 }
 
 /* Linux preserve_fpsimd_context(): the first record of __reserved. */
-void fpu_save_sigcontext(struct sigcontext *ctx)
+void fpu_save_sigcontext(const task_t *task, struct sigcontext *ctx)
 {
 	struct fpsimd_context *rec;
 	struct user_fpsimd_state live;
 
-	if (!ctx)
+	if (!task || !ctx)
 		return;
-	fpsimd_save(&live);
+	if (task_is_current(task))
+		fpsimd_save(&live);
+	else
+		live = task->arch.fpsimd;
 	rec = (struct fpsimd_context *)ctx->__reserved;
 	rec->head.magic = FPSIMD_MAGIC;
 	rec->head.size = sizeof(*rec);

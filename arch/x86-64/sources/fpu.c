@@ -201,11 +201,14 @@ void fpu_flush_thread(task_t *task)
 		fpu_hw_load(&fpu_init_state);
 }
 
-void fpu_save_sigcontext(struct sigcontext *ctx)
+void fpu_save_sigcontext(const task_t *task, struct sigcontext *ctx)
 {
-	if (!ctx)
+	if (!task || !ctx)
 		return;
-	fpu_hw_save(&ctx->fpstate);
+	if (task_is_current(task))
+		fpu_hw_save(&ctx->fpstate);
+	else
+		ctx->fpstate = *task_fpu(task);
 	fpu_xstate_mark(&ctx->fpstate, fpu_xfeatures, fpu_xstate_size);
 }
 

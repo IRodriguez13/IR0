@@ -20,7 +20,6 @@
 #include <ir0/context_backend.h>
 #include <ir0/entry.h>
 #include <ir0/copy_user.h>
-#include <ir0/elf_core.h>
 #include <ir0/errno.h>
 #include <ir0/fpu_backend.h>
 #include <ir0/kasan.h>
@@ -244,17 +243,18 @@ void segments_fork(struct task *child, struct task *parent)
 	(void)parent;
 }
 
-void elf_core_thread_gregs(const struct task *t, void *out)
+void segments_get_regs(const struct task *t, uint64_t *regs)
 {
 	(void)t;
-	(void)out;
+	(void)regs;
 }
 
-int elf_core_set_thread_gregs(struct task *t, const void *in)
+/* Any but the ones all programs have is refused. */
+int segments_set_regs(struct task *t, const uint64_t *regs)
 {
 	(void)t;
-	(void)in;
-	return 0;
+	return (uint16_t)regs[USER_REGS_CS] == USER_CODE_SEL &&
+	       regs[USER_REGS_FS_BASE] < mm_user_va_end() ? 0 : -EIO;
 }
 
 /* A started task may resume on any CPU its affinity allows. */

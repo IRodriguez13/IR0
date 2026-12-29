@@ -104,13 +104,11 @@ void fpu_flush_thread(task_t *task)
 		task->arch.fpu_valid = 0;
 }
 
-void fpu_save_sigcontext(struct sigcontext *ctx)
+void fpu_save_sigcontext(const task_t *task, struct sigcontext *ctx)
 {
-	process_t *p = process_get_current();
-
-	if (!ctx || !p)
+	if (!task || !ctx)
 		return;
-	ctx->fpstate = *task_fpu(&p->task);
+	ctx->fpstate = *task_fpu(task);
 	fpu_xstate_mark(&ctx->fpstate, fpu_xfeatures, fpu_xstate_size);
 }
 

@@ -30,8 +30,8 @@ ARCH_OBJS_X86_64 = \
 	arch/x86-64/sources/task.o \
 	arch/x86-64/sources/task_stack.o \
 	arch/x86-64/sources/elf_policy.o \
-	arch/x86-64/sources/elf_core.o \
-	arch/x86-64/sources/elf_core_ia32.o \
+	arch/x86-64/sources/regset.o \
+	arch/x86-64/sources/regset_ia32.o \
 	arch/x86-64/sources/ptrace.o \
 	arch/x86-64/sources/syscall_frame.o \
 	arch/x86-64/sources/signal.o \
@@ -88,7 +88,7 @@ ARM64_BACKEND_OBJS = \
 	drivers/irq/gic_v2.o \
 	drivers/irq/bcm2836_irq.o \
 	arch/arm64/sources/elf_policy.o \
-	arch/arm64/sources/elf_core.o \
+	arch/arm64/sources/regset.o \
 	arch/arm64/sources/ptrace.o
 
 # Portable kernel: ir0/cpu.h + irq.h facades.

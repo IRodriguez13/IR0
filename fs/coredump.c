@@ -23,13 +23,13 @@
 #include <ir0/process.h>
 #include <ir0/signals.h>
 #include <ir0/signal_irq.h>
-#include <ir0/elf_core.h>
 #include <ir0/copy_user.h>
 #include <ir0/paging.h>
 #include <ir0/kmem.h>
 #include <ir0/clock.h>
 #include <ir0/cred.h>
 #include <ir0/path_user.h>
+#include <ir0/regset.h>
 #include <ir0/mman.h>
 #include <ir0/mm_struct.h>
 #include <ir0/open_flags.h>
@@ -55,12 +55,9 @@
 #define PF_W 2U
 #define PF_R 4U
 #define NT_PRSTATUS 1
-#define NT_PRFPREG 2
 #define NT_PRPSINFO 3
 #define NT_AUXV 6
 #define NT_FILE 0x46494c45
-/* The FXSAVE image of a 32-bit program, whose NT_PRFPREG is the FSAVE one. */
-#define NT_PRXFPREG 0x46e62b7f
 
 #define ELF64_EHDR_SIZE 64
 #define ELF64_PHDR_SIZE 56
@@ -290,27 +287,14 @@ static uint8_t *core_timeval(uint8_t *p, uint64_t ticks, int compat)
 	return put_long(p, us % 1000000ULL, compat);
 }
 
-/* The general registers at @to, in the layout of the program's ABI. */
-static size_t core_gregs(uint8_t *to, const process_t *p,
-			 const struct sigcontext *ctx, int compat)
+/* NT_PRSTATUS: struct elf_prstatus of the dying thread; 0 without memory. */
+static size_t core_prstatus(uint8_t *pr, process_t *p, int sig, int compat)
 {
-	uint8_t native[ELF_CORE_REGS_MAX];
-	size_t n = elf_core_gregs(ctx, process_tls_get(p), native);
-
-	elf_core_thread_gregs(&p->task, native);
-	if (compat)
-		return compat_core_gregs(to, native);
-	memcpy(to, native, n);
-	return n;
-}
-
-/* NT_PRSTATUS: struct elf_prstatus of the dying thread. */
-static size_t core_prstatus(uint8_t *pr, const process_t *p, int sig,
-			    const struct sigcontext *ctx, int compat)
-{
+	const struct user_regset *gregs = user_regset_view(compat)->regsets;
 	uint8_t *at = pr + PRSTATUS_LONGS;
+	int n;
 
-	memset(pr, 0, PRSTATUS_COMMON_MAX + ELF_CORE_REGS_MAX + 8);
+	memset(pr, 0, PRSTATUS_COMMON_MAX + USER_REGSET_MAX + 8);
 	put32(pr, (uint32_t)sig);
 	put16(pr + 12, (uint16_t)sig);
 	at = put_long(at, p->signal_pending, compat);
@@ -323,7 +307,10 @@ static size_t core_prstatus(uint8_t *pr, const process_t *p, int sig,
 	at = core_timeval(at, p->used.stime, compat);
 	at = core_timeval(at, p->children_usage.utime, compat);
 	at = core_timeval(at, p->children_usage.stime, compat);
-	at += core_gregs(at, p, ctx, compat);
+	n = gregs->get(p, at);
+	if (n < 0)
+		return 0;
+	at += n;
 	/* pr_fpvalid, an int that ends the structure. */
 	return (size_t)(put_long(at, 1, compat) - pr);
 }
@@ -476,30 +463,25 @@ static int core_collect(struct core_vma *v, const process_t *p)
 	return nr;
 }
 
-static size_t core_build_notes(uint8_t *notes, const process_t *p, int sig,
+static size_t core_build_notes(uint8_t *notes, process_t *p, int sig,
 			       const struct core_vma *v, int nr, int compat)
 {
-	struct sigcontext *ctx;
-	uint8_t *desc;
+	const struct user_regset_view *view = user_regset_view(compat);
+	uint8_t *desc __free(kfree) = kmalloc(CORE_NOTES_MAX);
 	size_t off = 0;
+	unsigned int i;
 	size_t n;
 
-	ctx = kmalloc(sizeof(*ctx));
-	desc = kmalloc(CORE_NOTES_MAX);
-	if (!ctx || !desc)
-	{
-		kfree(ctx);
-		kfree(desc);
+	if (!desc)
 		return 0;
-	}
 	/*
 	 * The user state the task dies with: the syscall frame holds it on
 	 * every path that applies a fatal signal (syscall return, interrupt
 	 * return, and a user fault).
 	 */
-	signal_fill_sigcontext_from_syscall_frame(ctx, &p->syscall_frame,
-						  syscall_frame_return(&p->syscall_frame));
-	n = core_prstatus(desc, p, sig, ctx, compat);
+	n = core_prstatus(desc, p, sig, compat);
+	if (!n)
+		return 0;
 	core_note(notes, &off, NT_PRSTATUS, desc, n);
 	n = core_prpsinfo(desc, p, compat);
 	core_note(notes, &off, NT_PRPSINFO, desc, n);
@@ -508,13 +490,15 @@ static size_t core_build_notes(uint8_t *notes, const process_t *p, int sig,
 	n = core_files(desc, CORE_NOTES_MAX / 2, v, nr, compat);
 	if (n)
 		core_note(notes, &off, NT_FILE, desc, n);
-	n = compat ? compat_core_fpregs(ctx, desc) : elf_core_fpregs(ctx, desc);
-	core_note(notes, &off, NT_PRFPREG, desc, n);
-	if (compat)
-		core_note_of(notes, &off, "LINUX", NT_PRXFPREG, desc,
-			     elf_core_fpregs(ctx, desc));
-	kfree(ctx);
-	kfree(desc);
+	for (i = 1; i < view->n; i++)
+	{
+		const struct user_regset *rs = &view->regsets[i];
+		int len = rs->get(p, desc);
+
+		if (len > 0)
+			core_note_of(notes, &off, rs->note_name, rs->note_type,
+				     desc, (size_t)len);
+	}
 	return off;
 }
 
@@ -534,7 +518,7 @@ static size_t core_ehdr(uint8_t *eh, uint16_t phnum, int compat)
 	eh[5] = 1; /* ELFDATA2LSB */
 	eh[6] = ELF_EV_CURRENT;
 	put16(eh + 16, ET_CORE);
-	put16(eh + 18, compat ? COMPAT_ELF_MACHINE : elf_core_machine());
+	put16(eh + 18, user_regset_view(compat)->machine);
 	put32(eh + 20, ELF_EV_CURRENT);
 	/* e_phoff, after e_entry. */
 	(void)put_long(eh + (compat ? 28 : 32), size, compat);

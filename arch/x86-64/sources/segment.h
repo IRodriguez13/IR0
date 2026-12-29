@@ -22,6 +22,27 @@ uint64_t user_desc_pack(const struct user_desc *info, int oldmode);
 /* DS, ES, FS, GS and the user bases of FS and GS. IRQs off. */
 void segments_save(struct task *t);
 void segments_switch(struct task *prev, struct task *next);
+
+/* Slots of user_regs_struct after the frame's (Linux asm/user_64.h). */
+enum
+{
+	USER_REGS_CS = 17,
+	USER_REGS_SS = 20,
+	USER_REGS_FS_BASE = 21,
+	USER_REGS_GS_BASE = 22,
+	USER_REGS_DS = 23,
+	USER_REGS_ES = 24,
+	USER_REGS_FS = 25,
+	USER_REGS_GS = 26,
+};
+
+/*
+ * Those of @t, that is current or does not run, in the user_regs_struct
+ * @regs, and back for one that does not run: -EIO, and nothing changes, when
+ * @regs has a value Linux refuses.
+ */
+void segments_get_regs(const struct task *t, uint64_t *regs);
+int segments_set_regs(struct task *t, const uint64_t *regs);
 /* @child, that has not run, starts with those of @parent, the current task. */
 void segments_fork(struct task *child, struct task *parent);
 /* Current @t's TLS descriptor @entry, of the GDT, becomes @desc. */
@@ -44,6 +65,9 @@ void segments_restore_ia32(struct task *t, uint16_t ds, uint16_t es,
  */
 int set_new_tls_ia32(struct task *t, const struct user_desc *u_info);
 
+/* The TLS entry @entry of @t, as the program gave it. */
+void tls_get_desc(const struct task *t, unsigned int entry,
+		  struct user_desc *info);
 /* set_thread_area(2) and get_thread_area(2) of the 32-bit ABI (tls.c). */
 int64_t sys_set_thread_area(struct user_desc *u_info);
 int64_t sys_get_thread_area(struct user_desc *u_info);

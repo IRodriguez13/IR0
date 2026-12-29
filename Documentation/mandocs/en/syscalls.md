@@ -50,7 +50,7 @@ widened by `fs/elf32.rs`. `mm->task_size` bounds every mapping of its program
 Its core dump is an ELF of 32 bits with the notes of i386, and
 `/proc/<pid>/auxv` has its words. `PTRACE_GETREGSET` gives a tracer of either
 ABI the registers of the code that runs, 68 bytes for i386;
-`PTRACE_GETREGS` those of the ABI of the tracer (`compat_core_gregs()`).
+`PTRACE_GETREGS` those of the ABI of the tracer (`user_regset_view()`).
 
 ### 2.2 Pieces
 

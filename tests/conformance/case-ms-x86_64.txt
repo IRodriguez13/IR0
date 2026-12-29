@@ -903,5 +903,8 @@ snd_pcm_share 3
 snd_pcm_capture 172
 snd_timer_periods 23
 snd_proc_sys 3
+x86_ptrace_fpregs 5
+x86_ptrace_xstate 5
 x86_int3_code 5
+ptrace_fp_regset 5
 core_dump_relro 20

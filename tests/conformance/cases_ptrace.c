@@ -73,6 +73,17 @@
 #define PT_INFO_ENTRY 1
 #define PT_INFO_EXIT 2
 #define PT_NT_PRSTATUS 1
+#define PT_NT_PRFPREG 2
+#define PT_NT_ARM_TLS 0x401
+#define PT_SETREGSET 0x4205
+/* The FP registers of each ISA: their size, and where the 7th vector is. */
+#if defined(__x86_64__)
+#define FP_BYTES 512
+#define FP_VEC7 (160 + 7 * 16)
+#else
+#define FP_BYTES 528
+#define FP_VEC7 (7 * 16)
+#endif
 
 #define PT_STOPPED(s) (((s) & 0xff) == 0x7f)
 #define PT_STOPSIG(s) (((s) >> 8) & 0xff)
@@ -345,6 +356,74 @@ int ptrace_signal_stops(void)
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	CHECK(RT_SIGNALED(status));
 	EXPECT(RT_TERMSIG(status), SIGTERM);
+	return CONF_PASS;
+}
+
+static volatile long g_vec[2] = { 0x1122334455667788L, 0x0102030405060708L };
+
+/* Stops with g_vec[0] in the 7th vector register; exits 0 with [1] there. */
+static void hold_vector(void)
+{
+	long out = 0;
+
+#if defined(__x86_64__)
+	__asm__ volatile("movq %1, %%xmm7\n\t"
+			 "syscall\n\t"
+			 "movq %%xmm7, %0"
+			 : "=m"(out)
+			 : "m"(g_vec[0]), "a"(SYS_kill),
+			   "D"(S0(SYS_getpid)), "S"(SIGSTOP)
+			 : "rcx", "r11", "xmm7", "memory");
+#else
+	/* A system call of its own: it would take x8 from under the next. */
+	const long self = S0(SYS_getpid);
+	register long nr __asm__("x8") = SYS_kill;
+	register long pid __asm__("x0") = self;
+	register long sig __asm__("x1") = SIGSTOP;
+
+	__asm__ volatile("ldr d7, %1\n\t"
+			 "svc #0\n\t"
+			 "str d7, %0"
+			 : "=m"(out), "+m"(g_vec[0]), "+r"(pid)
+			 : "r"(nr), "r"(sig)
+			 : "v7", "memory");
+#endif
+	rt_exit(out == g_vec[1] ? 0 : 1);
+}
+
+/* A tracer reads and writes the FP registers of its tracee. */
+int ptrace_fp_regset(void)
+{
+	static unsigned char fp[FP_BYTES + 8] __attribute__((aligned(16)));
+	struct pt_iovec iov = { fp, sizeof(fp) };
+	int status = 0;
+	long word;
+	long pid = traced_child(hold_vector);
+
+	CHECK(pid > 0);
+	EXPECT(next_stop(pid, &status), SIGSTOP);
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	EXPECT(next_stop(pid, &status), SIGSTOP);
+	EXPECT(pt(PT_GETREGSET, pid, PT_NT_PRFPREG, (long)&iov), 0);
+	EXPECT(iov.len, FP_BYTES);
+	__builtin_memcpy(&word, fp + FP_VEC7, sizeof(word));
+	EXPECT(word, g_vec[0]);
+	__builtin_memcpy(fp + FP_VEC7, (const void *)&g_vec[1], sizeof(word));
+	EXPECT(pt(PT_SETREGSET, pid, PT_NT_PRFPREG, (long)&iov), 0);
+	iov.len = 6;
+	EXPECT_ERR(pt(PT_GETREGSET, pid, PT_NT_PRFPREG, (long)&iov), EINVAL);
+#if defined(__aarch64__)
+	/* TPIDR_EL0, of all the threads of this image the same. */
+	iov.len = sizeof(fp);
+	EXPECT(pt(PT_GETREGSET, pid, PT_NT_ARM_TLS, (long)&iov), 0);
+	CHECK(iov.len >= sizeof(word));
+	__asm__ volatile("mrs %0, tpidr_el0" : "=r"(word));
+	EXPECT(*(long *)fp, word);
+	EXPECT(pt(PT_SETREGSET, pid, PT_NT_ARM_TLS, (long)&iov), 0);
+#endif
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
 	return CONF_PASS;
 }
 

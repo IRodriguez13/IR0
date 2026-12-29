@@ -42,14 +42,9 @@ int in_time32_syscall(void);
 /* 1 when @regs, of a task, are those of 32-bit code (not user_64bit_mode()). */
 int compat_user_mode(const struct arch_syscall_frame *regs);
 
-/*
- * The registers of <ir0/elf_core.h> as 32-bit code sees them: from the native
- * elf_gregset_t at @native to that of i386 at @to, and back over what is at
- * @native; and the FSAVE image of @ctx. The size of what is at @to.
- */
-size_t compat_core_gregs(void *to, const void *native);
-void compat_core_set_gregs(void *native, const void *from);
-size_t compat_core_fpregs(const struct sigcontext *ctx, void *to);
+struct user_regset_view;
+/* The registers of 32-bit code (<ir0/regset.h>). */
+const struct user_regset_view *compat_regset_view(void);
 
 /* Write @stat as the struct stat64 of i386 to user memory. 0 or -EFAULT. */
 int cp_stat64(void *ubuf, const stat_t *stat);

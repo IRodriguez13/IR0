@@ -40,7 +40,7 @@ ARCH_OBJS := \
 	arch/hosted/pci.o \
 	arch/arm64/sources/debug.o \
 	arch/arm64/sources/el0.o \
-	arch/arm64/sources/elf_core.o \
+	arch/arm64/sources/regset.o \
 	arch/arm64/sources/elf_policy.o \
 	arch/arm64/sources/fork.o \
 	arch/arm64/sources/fpu.o \

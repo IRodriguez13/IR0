@@ -14,6 +14,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/process.h>
 #include <ir0/signal_irq.h>
 #include <ir0/task_access.h>
 #include <ir0/syscall_frame.h>
@@ -91,7 +92,7 @@ void signal_fill_sigcontext_from_syscall_frame(struct sigcontext *ctx,
 	ctx->sp = sf->sp;
 	ctx->pc = sf->elr;
 	ctx->pstate = sf->spsr;
-	fpu_save_sigcontext(ctx);
+	fpu_save_sigcontext(&process_get_current()->task, ctx);
 }
 
 void signal_fill_syscall_frame_from_sigcontext(struct arch_syscall_frame *sf,
@@ -137,7 +138,7 @@ void signal_fill_sigcontext_from_irq_frame(struct sigcontext *ctx,
 	ctx->pc = elr;
 	ctx->pstate = spsr;
 	ctx->sp = sp_el0;
-	fpu_save_sigcontext(ctx);
+	fpu_save_sigcontext(&process_get_current()->task, ctx);
 }
 
 uint64_t irq_frame_sp(const uint64_t *frame)

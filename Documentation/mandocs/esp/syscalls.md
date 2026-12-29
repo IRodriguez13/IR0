@@ -46,7 +46,7 @@ sea cual sea la ABI de sus llamadas.
 Su core dump es un ELF de 32 bits con las notas de i386, y `/proc/<pid>/auxv`
 tiene sus palabras. `PTRACE_GETREGSET` da a un tracer de cualquier ABI los
 registros del código que corre, 68 bytes en i386; `PTRACE_GETREGS`, los de la
-ABI del tracer (`compat_core_gregs()`).
+ABI del tracer (`user_regset_view()`).
 
 ### 2.2 Piezas
 

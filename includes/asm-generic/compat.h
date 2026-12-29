@@ -12,12 +12,12 @@
 #define COMPAT_TASK_SIZE 0UL
 #define COMPAT_ELF_ET_DYN_BASE 0UL
 #define COMPAT_ELF_PLATFORM ""
-#define COMPAT_ELF_MACHINE 0
 
 struct arch_syscall_frame;
 struct k_sigaction;
 struct process;
 struct sigcontext;
+struct user_regset_view;
 
 /* 1 when the ISA runs 32-bit programs of the ELF machine @machine. */
 static inline int compat_elf_check_arch(uint16_t machine)
@@ -59,24 +59,10 @@ static inline int compat_user_mode(const struct arch_syscall_frame *regs)
 	return 0;
 }
 
-static inline size_t compat_core_gregs(void *to, const void *native)
+/* Nobody asks for it. */
+static inline const struct user_regset_view *compat_regset_view(void)
 {
-	(void)to;
-	(void)native;
-	return 0;
-}
-
-static inline void compat_core_set_gregs(void *native, const void *from)
-{
-	(void)native;
-	(void)from;
-}
-
-static inline size_t compat_core_fpregs(const struct sigcontext *ctx, void *to)
-{
-	(void)ctx;
-	(void)to;
-	return 0;
+	return NULL;
 }
 
 /* No action has SA_COMPAT_ABI. */
