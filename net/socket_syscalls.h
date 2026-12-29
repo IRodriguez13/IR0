@@ -37,6 +37,8 @@ ssize_t sys_recvmsg(int fd, struct msghdr *msg, int flags);
 int64_t sys_sendmmsg(int fd, struct mmsghdr *vec, unsigned int vlen, int flags);
 int64_t sys_recvmmsg(int fd, struct mmsghdr *vec, unsigned int vlen, int flags,
 		     struct timespec *timeout);
+/* socketcall(2) of a 32-bit ABI: all of these, by number and an array. */
+int64_t compat_sys_socketcall(int call, const uint32_t *uargs);
 int64_t sys_shutdown(int fd, int how);
 int64_t sys_getsockname(int fd, struct sockaddr *addr, socklen_t *addrlen);
 int64_t sys_getpeername(int fd, struct sockaddr *addr, socklen_t *addrlen);

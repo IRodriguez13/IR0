@@ -24,12 +24,14 @@
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/process.h>
+#include <ir0/sock_inet_ioctl.h>
 #include <ir0/syscall_frame.h>
 #include <asm/debug_trap.h>
 #include <asm/segment.h>
 #include <asm/unistd_32.h>
 #include <asm-generic/ioctls.h>
 #include <fs/io_syscalls.h>
+#include <net/socket_syscalls.h>
 #include "ia32_syscall.h"
 #include "segment.h"
 
@@ -182,9 +184,9 @@ static int adapt_fcntl(uint64_t args[6])
 }
 
 /*
- * The requests whose argument is the same in both ABIs (Linux
- * compat_ptr_ioctl() and COMPATIBLE_IOCTL()). Any other is unknown to the
- * device, as on Linux without a conversion for it.
+ * The requests whose argument is the same in both ABIs, or that who reads it
+ * converts (Linux compat_ptr_ioctl() and COMPATIBLE_IOCTL()). Any other is
+ * unknown to the device, as on Linux without a conversion for it.
  */
 static int adapt_ioctl(uint64_t args[6])
 {
@@ -192,7 +194,14 @@ static int adapt_ioctl(uint64_t args[6])
 		TCGETS, TCSETS, TCSETSW, TCSETSF, TCSBRK, TCXONC, TCFLSH,
 		TIOCGWINSZ, TIOCSWINSZ, TIOCGPGRP, TIOCSPGRP, TIOCGSID,
 		TIOCSCTTY, TIOCNOTTY, TIOCGPTN, TIOCSPTLCK, FIONREAD, FIONBIO,
-		FIOASYNC, FIOCLEX, FIONCLEX,
+		FIOASYNC, FIOCLEX, FIONCLEX, IR0_SIOCADDRT, IR0_SIOCDELRT,
+		IR0_SIOCGIFNAME, IR0_SIOCGIFCONF, IR0_SIOCGIFFLAGS,
+		IR0_SIOCSIFFLAGS, IR0_SIOCGIFADDR, IR0_SIOCSIFADDR,
+		IR0_SIOCSIFDSTADDR, IR0_SIOCGIFBRDADDR, IR0_SIOCSIFBRDADDR,
+		IR0_SIOCGIFNETMASK, IR0_SIOCSIFNETMASK, IR0_SIOCGIFMETRIC,
+		IR0_SIOCSIFMETRIC, IR0_SIOCGIFMTU, IR0_SIOCSIFMTU,
+		IR0_SIOCSIFHWADDR, IR0_SIOCGIFHWADDR, IR0_SIOCGIFINDEX,
+		IR0_SIOCGIFTXQLEN, IR0_SIOCSIFTXQLEN,
 	};
 	unsigned int i;
 
@@ -259,10 +268,21 @@ static int64_t ia32_llseek(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
 			  (int)a5);
 }
 
+static int64_t ia32_socketcall(uint64_t a1, uint64_t a2, uint64_t a3,
+			       uint64_t a4, uint64_t a5, uint64_t a6)
+{
+	(void)a3;
+	(void)a4;
+	(void)a5;
+	(void)a6;
+	return compat_sys_socketcall((int)a1, (const uint32_t *)a2);
+}
+
 #define NATIVE(id_)		{ .id = IR0_SYSCALL_##id_ }
 #define ADAPT(id_, adapt_)	{ .id = IR0_SYSCALL_##id_, .adapt = adapt_ }
 #define TIME32(id_)		{ .id = IR0_SYSCALL_##id_, .time32 = 1 }
 #define IA32(handler_)		{ .handler = handler_ }
+#define IA32_TIME32(handler_)	{ .handler = handler_, .time32 = 1 }
 
 /*
  * Linux syscall_32.tbl. What is not here is ENOSYS: IR0 has no such call, or
@@ -318,6 +338,7 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_fchmod] = NATIVE(FCHMOD),
 	[__NR_getpriority] = NATIVE(GETPRIORITY),
 	[__NR_setpriority] = NATIVE(SETPRIORITY),
+	[__NR_socketcall] = IA32_TIME32(ia32_socketcall),
 	[__NR_setitimer] = NATIVE(SETITIMER),
 	[__NR_getitimer] = NATIVE(GETITIMER),
 	[__NR_wait4] = NATIVE(WAIT4),
@@ -443,10 +464,27 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_preadv] = ADAPT(PREADV, adapt_pread64),
 	[__NR_pwritev] = ADAPT(PWRITEV, adapt_pread64),
 	[__NR_rt_tgsigqueueinfo] = NATIVE(RT_TGSIGQUEUEINFO),
+	[__NR_recvmmsg] = TIME32(RECVMMSG),
 	[__NR_prlimit64] = NATIVE(PRLIMIT64),
+	[__NR_sendmmsg] = NATIVE(SENDMMSG),
 	[__NR_getrandom] = NATIVE(GETRANDOM),
 	[__NR_memfd_create] = NATIVE(MEMFD_CREATE),
 	[__NR_execveat] = NATIVE(EXECVEAT),
+	[__NR_socket] = NATIVE(SOCKET),
+	[__NR_socketpair] = NATIVE(SOCKETPAIR),
+	[__NR_bind] = NATIVE(BIND),
+	[__NR_connect] = NATIVE(CONNECT),
+	[__NR_listen] = NATIVE(LISTEN),
+	[__NR_accept4] = NATIVE(ACCEPT4),
+	[__NR_getsockopt] = NATIVE(GETSOCKOPT),
+	[__NR_setsockopt] = NATIVE(SETSOCKOPT),
+	[__NR_getsockname] = NATIVE(GETSOCKNAME),
+	[__NR_getpeername] = NATIVE(GETPEERNAME),
+	[__NR_sendto] = NATIVE(SENDTO),
+	[__NR_sendmsg] = NATIVE(SENDMSG),
+	[__NR_recvfrom] = NATIVE(RECVFROM),
+	[__NR_recvmsg] = NATIVE(RECVMSG),
+	[__NR_shutdown] = NATIVE(SHUTDOWN),
 	[__NR_copy_file_range] = NATIVE(COPY_FILE_RANGE),
 	[__NR_statx] = NATIVE(STATX),
 	[__NR_semget] = NATIVE(SEMGET),
@@ -461,6 +499,7 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_utimensat_time64] = NATIVE(UTIMENSAT),
 	[__NR_pselect6_time64] = NATIVE(PSELECT6),
 	[__NR_ppoll_time64] = NATIVE(PPOLL),
+	[__NR_recvmmsg_time64] = NATIVE(RECVMMSG),
 	[__NR_mq_timedsend_time64] = NATIVE(MQ_TIMEDSEND),
 	[__NR_mq_timedreceive_time64] = NATIVE(MQ_TIMEDRECEIVE),
 	[__NR_semtimedop_time64] = NATIVE(SEMTIMEDOP),

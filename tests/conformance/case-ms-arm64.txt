@@ -857,3 +857,9 @@ x86_ia32_usage 10
 x86_ia32_utimes 5
 x86_ia32_ipc_times 20
 epoll_create_size 5
+x86_ia32_sock_msg 5
+x86_ia32_sock_control 5
+x86_ia32_sock_mmsg 25
+x86_ia32_sockopt 25
+x86_ia32_socketcall 10
+x86_ia32_ifreq 5

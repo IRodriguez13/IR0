@@ -141,6 +141,10 @@ mod elf32;
 #[deny(unsafe_code)]
 #[path = "../../kernel/signals/compat_siginfo.rs"]
 mod compat_siginfo;
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
+#[path = "../../net/compat_cmsg.rs"]
+mod compat_cmsg;
 #[cfg(target_arch = "x86_64")]
 #[deny(unsafe_code)]
 #[path = "../../arch/x86-64/sources/ia32_fpstate.rs"]

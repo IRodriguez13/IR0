@@ -116,6 +116,13 @@ const struct proc_ns_operations netns_operations = {
 };
 
 /* Linux without CONFIG_NET: the socket calls are sys_ni_syscall. */
+int64_t compat_sys_socketcall(int call, const uint32_t *uargs)
+{
+	(void)call;
+	(void)uargs;
+	return -ENOSYS;
+}
+
 int64_t sys_socket(int domain, int type, int protocol)
 {
 	(void)domain;

@@ -136,3 +136,9 @@ x86_ia32_select_poll TCONF  # hosted runs programs of the native ABI only
 x86_ia32_usage TCONF  # hosted runs programs of the native ABI only
 x86_ia32_utimes TCONF  # hosted runs programs of the native ABI only
 x86_ia32_ipc_times TCONF  # hosted runs programs of the native ABI only
+x86_ia32_sock_msg TCONF  # hosted runs programs of the native ABI only
+x86_ia32_sock_control TCONF  # hosted runs programs of the native ABI only
+x86_ia32_sock_mmsg TCONF  # hosted runs programs of the native ABI only
+x86_ia32_sockopt TCONF  # hosted runs programs of the native ABI only
+x86_ia32_socketcall TCONF  # hosted runs programs of the native ABI only
+x86_ia32_ifreq TCONF  # hosted runs programs of the native ABI only

@@ -12,11 +12,13 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include "compat.h"
 #include "scm.h"
 #include "sock.h"
 #include "socket_syscalls.h"
 #include <ir0/capability.h>
 #include <ir0/clock.h>
+#include <ir0/compat.h>
 #include <ir0/console.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
@@ -31,11 +33,10 @@
 #include <ir0/net_namespace.h>
 #include <ir0/sock_inet_ioctl.h>
 #include <ir0/time.h>
+#include <ir0/time_user.h>
 #include <ir0/timekeeping.h>
 #include <string.h>
 
-/* Linux net.core.optmem_max: the most control data of a sendmsg(2). */
-#define SOCK_OPTMEM_MAX 131072U
 /* Linux net.core.{w,r}mem_default and _max, and SOCK_MIN_{SND,RCV}BUF. */
 #define SOCK_BUF_DEFAULT 212992
 #define SOCK_BUF_MAX 212992
@@ -598,28 +599,26 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 static int sock_msg_control(const struct msghdr *umsg, struct sock_msg *msg)
 {
 	struct scm_rights **res = &msg->rights;
+	size_t len;
 	void *ctl;
-	int err = -EFAULT;
+	int err;
 
 	*res = NULL;
 	sock_current_cred(&msg->cred);
 	msg->has_cred = 1;
 	if (umsg->msg_controllen == 0)
 		return 0;
-	if (umsg->msg_controllen > SOCK_OPTMEM_MAX)
-		return -ENOBUFS;
-	ctl = kmalloc(umsg->msg_controllen);
-	if (!ctl)
-		return -ENOBUFS;
-	if (copy_from_user(ctl, umsg->msg_control, umsg->msg_controllen) == 0)
-		err = scm_rights_get(ctl, umsg->msg_controllen, res, &msg->cred);
+	err = get_cmsgs(umsg, &ctl, &len);
+	if (err != 0)
+		return err;
+	err = scm_rights_get(ctl, len, res, &msg->cred);
 	if (err != 0)
 	{
 		kfree(ctl);
 		return err;
 	}
 	msg->control = ctl;
-	msg->controllen = umsg->msg_controllen;
+	msg->controllen = len;
 	return 0;
 }
 
@@ -635,7 +634,7 @@ ssize_t sys_sendmsg(int fd, const struct msghdr *umsg, int flags)
 
 	if (err != 0)
 		return err;
-	if (copy_from_user(&m, umsg, sizeof(m)) != 0)
+	if (get_msghdr(&m, umsg) != 0)
 		return -EFAULT;
 	if (m.msg_iovlen > IR0_UIO_MAXIOV)
 		return -EMSGSIZE;
@@ -656,6 +655,32 @@ ssize_t sys_sendmsg(int fd, const struct msghdr *umsg, int flags)
 	return n;
 }
 
+/*
+ * Linux __sock_recv_timestamp(): when @msg came, if @sock asked for it. The
+ * options without _NEW give a 32-bit program seconds of 32 bits.
+ */
+static int sock_recv_timestamp(const struct socket *sock, struct sock_msg *msg)
+{
+	const uint64_t part = msg->stamp_ns % 1000000000ULL;
+	const long stamp[2] = {
+		(long)(msg->stamp_ns / 1000000000ULL),
+		(long)(sock->rcvstampns ? part : part / 1000ULL),
+	};
+	const int32_t stamp32[2] = { (int32_t)stamp[0], (int32_t)stamp[1] };
+
+	if (!sock->rcvstamp || !msg->has_stamp)
+		return 0;
+	if (sock->tstamp_new)
+		return put_cmsg(msg, SOL_SOCKET,
+				sock->rcvstampns ? SO_TIMESTAMPNS_NEW
+						 : SO_TIMESTAMP_NEW,
+				sizeof(stamp), stamp);
+	return put_cmsg(msg, SOL_SOCKET,
+			sock->rcvstampns ? SCM_TIMESTAMPNS : SCM_TIMESTAMP,
+			in_compat_syscall() ? sizeof(stamp32) : sizeof(stamp),
+			in_compat_syscall() ? (const void *)stamp32 : stamp);
+}
+
 ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 {
 	struct file *f __free(fput) = NULL;
@@ -669,7 +694,7 @@ ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 
 	if (err != 0)
 		return err;
-	if (copy_from_user(&m, umsg, sizeof(m)) != 0)
+	if (get_msghdr(&m, umsg) != 0)
 		return -EFAULT;
 	if (m.msg_iovlen > IR0_UIO_MAXIOV)
 		return -EMSGSIZE;
@@ -686,38 +711,11 @@ ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 	 * Linux scm_recv_unix(): the timestamp first, then credentials,
 	 * then the descriptors. Only a datagram stamps.
 	 */
-	if (sock_of(f)->rcvstamp && msg.has_stamp)
+	err = sock_recv_timestamp(sock_of(f), &msg);
+	if (err != 0)
 	{
-		uint64_t ns = msg.stamp_ns;
-		int rc;
-
-		if (sock_of(f)->rcvstampns)
-		{
-			struct timespec ts;
-
-			ts.tv_sec = (time_t)(ns / 1000000000ULL);
-			ts.tv_nsec = (long)(ns % 1000000000ULL);
-			rc = put_cmsg(&msg, SOL_SOCKET,
-				      sock_of(f)->tstamp_new ? SO_TIMESTAMPNS_NEW
-							     : SCM_TIMESTAMPNS,
-				      sizeof(ts), &ts);
-		}
-		else
-		{
-			struct timeval tv;
-
-			tv.tv_sec = (time_t)(ns / 1000000000ULL);
-			tv.tv_usec = (suseconds_t)((ns % 1000000000ULL) / 1000ULL);
-			rc = put_cmsg(&msg, SOL_SOCKET,
-				      sock_of(f)->tstamp_new ? SO_TIMESTAMP_NEW
-							     : SCM_TIMESTAMP,
-				      sizeof(tv), &tv);
-		}
-		if (rc != 0)
-		{
-			scm_rights_put(msg.rights);
-			return rc;
-		}
+		scm_rights_put(msg.rights);
+		return err;
 	}
 	if (sock_of(f)->passcred && msg.has_cred)
 		msg.out_flags |= scm_creds_put(&msg.cred, &m);
@@ -729,15 +727,12 @@ ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 	}
 	if (m.msg_name)
 		err = move_addr_to_user(&msg.name, (int)msg.namelen, m.msg_name,
-					&umsg->msg_namelen);
+					msghdr_namelen(umsg));
 	/* How much of the control buffer was used. */
 	ctl_len -= m.msg_controllen;
 	msg.out_flags |= flags & MSG_CMSG_CLOEXEC;
-	if (err == 0 &&
-	    (copy_to_user(&umsg->msg_flags, &msg.out_flags,
-			  sizeof(msg.out_flags)) != 0 ||
-	     copy_to_user(&umsg->msg_controllen, &ctl_len, sizeof(ctl_len)) != 0))
-		err = -EFAULT;
+	if (err == 0)
+		err = put_msghdr(umsg, msg.out_flags, ctl_len);
 	return err ? err : n;
 }
 
@@ -755,11 +750,11 @@ int64_t sys_sendmmsg(int fd, struct mmsghdr *vec, unsigned int vlen, int flags)
 		vlen = IR0_UIO_MAXIOV;
 	for (i = 0; i < vlen; i++)
 	{
-		n = sys_sendmsg(fd, &vec[i].msg_hdr, flags);
+		n = sys_sendmsg(fd, mmsghdr_at(vec, i), flags);
 		if (n < 0)
 			return i ? (int64_t)i : n;
 		len = (unsigned int)n;
-		if (copy_to_user(&vec[i].msg_len, &len, sizeof(len)) != 0)
+		if (put_msg_len(vec, i, len) != 0)
 			return i ? (int64_t)i : -EFAULT;
 	}
 	return i;
@@ -780,7 +775,7 @@ int64_t sys_recvmmsg(int fd, struct mmsghdr *vec, unsigned int vlen, int flags,
 
 	if (timeout)
 	{
-		if (copy_from_user(&ts, timeout, sizeof(ts)) != 0)
+		if (get_timespec64(&ts, timeout) != 0)
 			return -EFAULT;
 		if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000L)
 			return -EINVAL;
@@ -790,11 +785,11 @@ int64_t sys_recvmmsg(int fd, struct mmsghdr *vec, unsigned int vlen, int flags,
 		vlen = IR0_UIO_MAXIOV;
 	for (i = 0; i < vlen; i++)
 	{
-		n = sys_recvmsg(fd, &vec[i].msg_hdr, flags);
+		n = sys_recvmsg(fd, mmsghdr_at(vec, i), flags);
 		if (n < 0)
 			break;
 		len = (unsigned int)n;
-		if (copy_to_user(&vec[i].msg_len, &len, sizeof(len)) != 0)
+		if (put_msg_len(vec, i, len) != 0)
 		{
 			n = -EFAULT;
 			break;
@@ -813,7 +808,7 @@ int64_t sys_recvmmsg(int fd, struct mmsghdr *vec, unsigned int vlen, int flags,
 		now = now < end ? end - now : 0;
 		ts.tv_sec = (long)(now / 1000000000ULL);
 		ts.tv_nsec = (long)(now % 1000000000ULL);
-		if (copy_to_user(timeout, &ts, sizeof(ts)) != 0 && i == 0)
+		if (put_timespec64(&ts, timeout) != 0 && i == 0)
 			return -EFAULT;
 	}
 	return i ? (int64_t)i : n;
@@ -889,6 +884,9 @@ int64_t sys_setsockopt(int fd, int level, int optname, const void *optval,
 		optlen = sizeof(val);
 	if (optlen && copy_from_user(val, optval, optlen) != 0)
 		return -EFAULT;
+	err = sockopt_from_compat(level, optname, val, sizeof(val), &optlen);
+	if (err != 0)
+		return err;
 	sock = sock_of(f);
 	if (level == SOL_SOCKET)
 	{
@@ -937,8 +935,10 @@ int64_t sys_setsockopt(int fd, int level, int optname, const void *optval,
 			return sock_set_buf(&sock->rcvbuf, optname == SO_RCVBUFFORCE,
 					    SOCK_MIN_RCVBUF, val, optlen);
 		case SO_RCVTIMEO:
+		case SO_RCVTIMEO_NEW:
 			return sock_set_timeout(&sock->rcvtimeo_ms, val, optlen);
 		case SO_SNDTIMEO:
+		case SO_SNDTIMEO_NEW:
 			return sock_set_timeout(&sock->sndtimeo_ms, val, optlen);
 		default:
 			break;
@@ -1013,8 +1013,11 @@ static int sock_common_getsockopt(struct socket *sock, int name, void *val,
 		v = sock->ops->take_error ? sock->ops->take_error(sock) : 0;
 		break;
 	case SO_RCVTIMEO:
+	case SO_RCVTIMEO_NEW:
 	case SO_SNDTIMEO:
-		ms = name == SO_RCVTIMEO ? sock->rcvtimeo_ms : sock->sndtimeo_ms;
+	case SO_SNDTIMEO_NEW:
+		ms = name == SO_RCVTIMEO || name == SO_RCVTIMEO_NEW ?
+			sock->rcvtimeo_ms : sock->sndtimeo_ms;
 		tv.tv_sec = (time_t)(ms / 1000U);
 		tv.tv_usec = (suseconds_t)(ms % 1000U) * 1000;
 		if (*len > sizeof(tv))
@@ -1036,6 +1039,7 @@ int64_t sys_getsockopt(int fd, int level, int optname, void *optval,
 	struct file *f __free(fput) = NULL;
 	uint8_t val[SOCK_OPTVAL_MAX] = { 0 };
 	struct socket *sock;
+	socklen_t want;
 	socklen_t len;
 	int err = sock_fget(fd, &f);
 
@@ -1047,6 +1051,8 @@ int64_t sys_getsockopt(int fd, int level, int optname, void *optval,
 		return -EINVAL;
 	if (len > sizeof(val))
 		len = sizeof(val);
+	want = len;
+	len = sockopt_native_len(level, optname, len);
 	sock = sock_of(f);
 	err = level == SOL_SOCKET ?
 		sock_common_getsockopt(sock, optname, val, &len) : -ENOPROTOOPT;
@@ -1054,6 +1060,9 @@ int64_t sys_getsockopt(int fd, int level, int optname, void *optval,
 		err = sock->ops->getsockopt(sock, level, optname, val, &len);
 	if (err != 0)
 		return err;
+	sockopt_to_compat(level, optname, val, &len);
+	if (len > want)
+		len = want;
 	if (copy_to_user(optval, val, len) != 0 ||
 	    copy_to_user(optlen, &len, sizeof(len)) != 0)
 		return -EFAULT;

@@ -58,6 +58,7 @@ EMBED(ia32);
 EMBED(ia32sig);
 EMBED(ia32thr);
 EMBED(ia32time);
+EMBED(ia32net);
 EMBED(ia32dyn);
 EMBED(ia32interp);
 
@@ -378,6 +379,49 @@ int x86_ia32_ipc_times(void)
 {
 	EXPECT(ia32_supported(), 0);
 	EXPECT(PART_OF(ia32time, "ipc"), 0);
+	return CONF_PASS;
+}
+
+/* The socket calls: x86/ia32net.c. */
+int x86_ia32_sock_msg(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32net, "msg"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_sock_control(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32net, "control"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_sock_mmsg(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32net, "mmsg"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_sockopt(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32net, "sockopt"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_socketcall(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32net, "socketcall"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_ifreq(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32net, "ifreq"), 0);
 	return CONF_PASS;
 }
 
@@ -942,6 +986,12 @@ X86_ONLY(x86_ia32_siginfo)
 X86_ONLY(x86_ia32_sigaltstack)
 X86_ONLY(x86_ia32_signal_hostile)
 X86_ONLY(x86_ia32_handler_of_64bit)
+X86_ONLY(x86_ia32_sock_msg)
+X86_ONLY(x86_ia32_sock_control)
+X86_ONLY(x86_ia32_sock_mmsg)
+X86_ONLY(x86_ia32_sockopt)
+X86_ONLY(x86_ia32_socketcall)
+X86_ONLY(x86_ia32_ifreq)
 X86_ONLY(x86_ia32_clocks)
 X86_ONLY(x86_ia32_sleep)
 X86_ONLY(x86_ia32_timers)

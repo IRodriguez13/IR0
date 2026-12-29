@@ -924,6 +924,7 @@ NET_OBJS = \
     net/net-sysfs.o \
     net/socket_sys.o \
     net/scm.o \
+    net/compat.o \
     net/stream_buf.o \
     net/sock_unix.o \
     net/sock_hci.o \

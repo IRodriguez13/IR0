@@ -17,6 +17,7 @@
 #include <ir0/sock_inet_ioctl.h>
 #include <config.h>
 #include <ir0/capability.h>
+#include <ir0/compat.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
 #include <ir0/net.h>
@@ -81,6 +82,87 @@ struct ir0_rtentry
 	unsigned short rt_irtt;
 };
 
+/*
+ * The three of a 32-bit program. What struct ifreq holds is the same: only
+ * the union is as large as a struct ifmap, which has two longs.
+ */
+#define COMPAT_IFREQ_BYTES 32
+
+struct compat_ifconf
+{
+	int32_t ifc_len;
+	compat_uptr_t ifcbuf;
+};
+
+struct compat_rtentry
+{
+	uint32_t rt_pad1;
+	struct ir0_sockaddr rt_dst;
+	struct ir0_sockaddr rt_gateway;
+	struct ir0_sockaddr rt_genmask;
+	uint16_t rt_flags;
+	int16_t rt_pad2;
+	uint32_t rt_pad3;
+	uint8_t rt_tos;
+	uint8_t rt_class;
+	int16_t rt_pad4;
+	int16_t rt_metric;
+	compat_uptr_t rt_dev;
+	uint32_t rt_mtu;
+	uint32_t rt_window;
+	uint16_t rt_irtt;
+};
+
+static size_t ifreq_bytes(void)
+{
+	return in_compat_syscall() ? COMPAT_IFREQ_BYTES : sizeof(struct ir0_ifreq);
+}
+
+static int get_ifreq(struct ir0_ifreq *ifr, const void *arg)
+{
+	memset(ifr, 0, sizeof(*ifr));
+	return copy_from_user(ifr, arg, ifreq_bytes()) != 0 ? -EFAULT : 0;
+}
+
+static int put_ifreq(const struct ir0_ifreq *ifr, void *arg)
+{
+	return copy_to_user(arg, ifr, ifreq_bytes()) != 0 ? -EFAULT : 0;
+}
+
+static int get_ifconf(struct ir0_ifconf *ifc, const void *arg)
+{
+	struct compat_ifconf compat;
+
+	if (!in_compat_syscall())
+		return copy_from_user(ifc, arg, sizeof(*ifc)) != 0 ? -EFAULT : 0;
+	if (copy_from_user(&compat, arg, sizeof(compat)) != 0)
+		return -EFAULT;
+	ifc->ifc_len = compat.ifc_len;
+	ifc->ifc_ifcu.ifcu_buf = compat_ptr(compat.ifcbuf);
+	return 0;
+}
+
+static int get_rtentry(struct ir0_rtentry *rt, const void *arg)
+{
+	struct compat_rtentry compat;
+
+	if (!in_compat_syscall())
+		return copy_from_user(rt, arg, sizeof(*rt)) != 0 ? -EFAULT : 0;
+	if (copy_from_user(&compat, arg, sizeof(compat)) != 0)
+		return -EFAULT;
+	memset(rt, 0, sizeof(*rt));
+	rt->rt_dst = compat.rt_dst;
+	rt->rt_gateway = compat.rt_gateway;
+	rt->rt_genmask = compat.rt_genmask;
+	rt->rt_flags = compat.rt_flags;
+	rt->rt_metric = compat.rt_metric;
+	rt->rt_dev = compat_ptr(compat.rt_dev);
+	rt->rt_mtu = compat.rt_mtu;
+	rt->rt_window = compat.rt_window;
+	rt->rt_irtt = compat.rt_irtt;
+	return 0;
+}
+
 static struct net_device *sock_find_dev(struct net *net, const char *name)
 {
 	char nbuf[IR0_IFNAMSIZ + 1];
@@ -128,32 +210,30 @@ static int sock_siocgifconf(struct net *net, void *arg)
 	struct ir0_ifconf ifc;
 	struct net_device *dev;
 	char *ubuf;
+	const int bytes = (int)ifreq_bytes();
 	int need = 0;
 	int written = 0;
 
 	if (!arg)
 		return -EINVAL;
-	if (copy_from_user(&ifc, arg, sizeof(ifc)) != 0)
+	if (get_ifconf(&ifc, arg) != 0)
 		return -EFAULT;
 
 	dev = first_net_device(net);
 	while (dev)
 	{
-		need += (int)sizeof(struct ir0_ifreq);
+		need += bytes;
 		dev = next_net_device(dev);
 	}
 
 	ubuf = ifc.ifc_ifcu.ifcu_buf;
 	if (!ubuf || ifc.ifc_len <= 0)
 	{
-		ifc.ifc_len = need;
-		if (copy_to_user(arg, &ifc, sizeof(ifc)) != 0)
-			return -EFAULT;
-		return 0;
+		return copy_to_user(arg, &need, sizeof(need)) != 0 ? -EFAULT : 0;
 	}
 
 	dev = first_net_device(net);
-	while (dev && written + (int)sizeof(struct ir0_ifreq) <= ifc.ifc_len)
+	while (dev && written + bytes <= ifc.ifc_len)
 	{
 		struct ir0_ifreq ifr;
 
@@ -167,16 +247,14 @@ static int sock_siocgifconf(struct net *net, void *arg)
 			memcpy(ifr.ifr_name, dev->name, n);
 		}
 		sock_fill_sockaddr_in(&ifr.ifr_ifru.addr, sock_dev_ifa(dev).local);
-		if (copy_to_user(ubuf + written, &ifr, sizeof(ifr)) != 0)
+		if (put_ifreq(&ifr, ubuf + written) != 0)
 			return -EFAULT;
-		written += (int)sizeof(ifr);
+		written += bytes;
 		dev = next_net_device(dev);
 	}
 
-	ifc.ifc_len = written;
-	if (copy_to_user(arg, &ifc, sizeof(ifc)) != 0)
-		return -EFAULT;
-	return 0;
+	/* ifc_len is first and the pointer stays. */
+	return copy_to_user(arg, &written, sizeof(written)) != 0 ? -EFAULT : 0;
 }
 
 static int g_if_metric;
@@ -190,7 +268,7 @@ static int sock_siocgifname(struct net *net, void *arg)
 
 	if (!arg)
 		return -EINVAL;
-	if (copy_from_user(&ifr, arg, sizeof(ifr)) != 0)
+	if (get_ifreq(&ifr, arg) != 0)
 		return -EFAULT;
 
 	want = ifr.ifr_ifru.ivalue;
@@ -212,7 +290,7 @@ static int sock_siocgifname(struct net *net, void *arg)
 					n++;
 				}
 			}
-			if (copy_to_user(arg, &ifr, sizeof(ifr)) != 0)
+			if (put_ifreq(&ifr, arg) != 0)
 				return -EFAULT;
 			return 0;
 		}
@@ -231,7 +309,7 @@ static int sock_siocgif_one(struct net *net, uint64_t request, void *arg)
 
 	if (!arg)
 		return -EINVAL;
-	if (copy_from_user(&ifr, arg, sizeof(ifr)) != 0)
+	if (get_ifreq(&ifr, arg) != 0)
 		return -EFAULT;
 
 	dev = sock_find_dev(net, ifr.ifr_name);
@@ -281,7 +359,7 @@ static int sock_siocgif_one(struct net *net, uint64_t request, void *arg)
 		return -ENOTTY;
 	}
 
-	if (copy_to_user(arg, &ifr, sizeof(ifr)) != 0)
+	if (put_ifreq(&ifr, arg) != 0)
 		return -EFAULT;
 	return 0;
 }
@@ -295,7 +373,7 @@ static int sock_siocsif_one(struct net *net, uint64_t request, void *arg)
 
 	if (!arg)
 		return -EINVAL;
-	if (copy_from_user(&ifr, arg, sizeof(ifr)) != 0)
+	if (get_ifreq(&ifr, arg) != 0)
 		return -EFAULT;
 
 	dev = sock_find_dev(net, ifr.ifr_name);
@@ -354,7 +432,7 @@ static int sock_sioc_rt(struct net *net, uint64_t request, void *arg)
 
 	if (!arg)
 		return -EINVAL;
-	if (copy_from_user(&rt, arg, sizeof(rt)) != 0)
+	if (get_rtentry(&rt, arg) != 0)
 		return -EFAULT;
 
 	memset(&r, 0, sizeof(r));

@@ -12,6 +12,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include "compat.h"
 #include "scm.h"
 #include "sock.h"
 #include <ir0/capability.h>
@@ -76,58 +77,54 @@ static int scm_creds_check(const struct cmsghdr *cmsg, struct ucred *out)
 	return 0;
 }
 
+/* The control buffer of @msg goes on after a message of @len bytes of data. */
+static void cmsg_advance(struct msghdr *msg, size_t len)
+{
+	size_t space = cmsg_space_bytes(len);
+
+	if (space > msg->msg_controllen)
+		space = msg->msg_controllen;
+	msg->msg_control = (char *)msg->msg_control + space;
+	msg->msg_controllen -= space;
+}
+
 int scm_creds_put(const struct ucred *cred, struct msghdr *msg)
 {
+	const size_t header = cmsg_header_bytes();
 	char *ctl = msg->msg_control;
-	struct cmsghdr cmsg;
 	struct ucred uc = *cred;
-	size_t space = IR0_CMSG_SPACE(sizeof(*cred));
 
-	if (!ctl || msg->msg_controllen < IR0_CMSG_LEN(sizeof(*cred)))
+	if (!ctl || msg->msg_controllen < header + sizeof(uc))
 		return MSG_CTRUNC;
 	uc.uid = from_kuid_munged(current_user_ns(), cred->uid);
 	uc.gid = from_kgid_munged(current_user_ns(), cred->gid);
-	cmsg.cmsg_len = IR0_CMSG_LEN(sizeof(*cred));
-	cmsg.cmsg_level = SOL_SOCKET;
-	cmsg.cmsg_type = SCM_CREDENTIALS;
-	if (copy_to_user(ctl, &cmsg, sizeof(cmsg)) != 0 ||
-	    copy_to_user(ctl + IR0_CMSG_LEN(0), &uc, sizeof(uc)) != 0)
+	if (put_cmsghdr(ctl, SOL_SOCKET, SCM_CREDENTIALS, sizeof(uc)) != 0 ||
+	    copy_to_user(ctl + header, &uc, sizeof(uc)) != 0)
 		return MSG_CTRUNC;
-	if (space > msg->msg_controllen)
-		space = msg->msg_controllen;
-	msg->msg_control = ctl + space;
-	msg->msg_controllen -= space;
+	cmsg_advance(msg, sizeof(uc));
 	return 0;
 }
 
 int put_cmsg(struct sock_msg *msg, int level, int type, size_t len,
 	     const void *data)
 {
+	const size_t header = cmsg_header_bytes();
 	struct msghdr *m = msg->ctl;
-	struct cmsghdr cmsg;
+	size_t fits = len;
 	char *ctl;
-	size_t cmlen = IR0_CMSG_LEN(len);
-	size_t space = IR0_CMSG_SPACE(len);
 
-	if (!m || !m->msg_control || m->msg_controllen < sizeof(cmsg))
+	if (!m || !m->msg_control || m->msg_controllen < header)
 		return 0;
 	ctl = m->msg_control;
-	if (m->msg_controllen < cmlen)
+	if (m->msg_controllen - header < len)
 	{
 		msg->out_flags |= MSG_CTRUNC;
-		cmlen = m->msg_controllen;
+		fits = m->msg_controllen - header;
 	}
-	cmsg.cmsg_len = cmlen;
-	cmsg.cmsg_level = level;
-	cmsg.cmsg_type = type;
-	if (copy_to_user(ctl, &cmsg, sizeof(cmsg)) != 0 ||
-	    copy_to_user(ctl + IR0_CMSG_LEN(0), data,
-			 cmlen - IR0_CMSG_LEN(0)) != 0)
+	if (put_cmsghdr(ctl, level, type, fits) != 0 ||
+	    copy_to_user(ctl + header, data, fits) != 0)
 		return -EFAULT;
-	if (space > m->msg_controllen)
-		space = m->msg_controllen;
-	m->msg_control = ctl + space;
-	m->msg_controllen -= space;
+	cmsg_advance(m, len);
 	return 0;
 }
 
@@ -227,17 +224,16 @@ void scm_rights_put(struct scm_rights *rights)
 int scm_rights_install(const struct scm_rights *rights, struct msghdr *msg,
 		       int fd_flags)
 {
+	const size_t header = cmsg_header_bytes();
 	char *ctl = msg->msg_control;
-	int *fds = (int *)(ctl + IR0_CMSG_LEN(0));
-	struct cmsghdr cmsg;
+	int *fds = (int *)(ctl + header);
 	size_t room = 0;
-	size_t space;
 	size_t i;
 
 	if (!ctl)
 		return MSG_CTRUNC;
-	if (msg->msg_controllen > sizeof(cmsg))
-		room = (msg->msg_controllen - sizeof(cmsg)) / sizeof(int);
+	if (msg->msg_controllen > header)
+		room = (msg->msg_controllen - header) / sizeof(int);
 	for (i = 0; i < rights->count && i < room; i++)
 	{
 		int fd = get_unused_fd_flags(0, fd_flags);
@@ -251,19 +247,8 @@ int scm_rights_install(const struct scm_rights *rights, struct msghdr *msg,
 		}
 		fd_install(fd, get_file(rights->fp[i]));
 	}
-	if (i > 0)
-	{
-		cmsg.cmsg_len = IR0_CMSG_LEN(i * sizeof(int));
-		cmsg.cmsg_level = SOL_SOCKET;
-		cmsg.cmsg_type = SCM_RIGHTS;
-		if (copy_to_user(ctl, &cmsg, sizeof(cmsg)) == 0)
-		{
-			space = IR0_CMSG_SPACE(i * sizeof(int));
-			if (space > msg->msg_controllen)
-				space = msg->msg_controllen;
-			msg->msg_control = ctl + space;
-			msg->msg_controllen -= space;
-		}
-	}
+	if (i > 0 &&
+	    put_cmsghdr(ctl, SOL_SOCKET, SCM_RIGHTS, i * sizeof(int)) == 0)
+		cmsg_advance(msg, i * sizeof(int));
 	return i < rights->count ? MSG_CTRUNC : 0;
 }

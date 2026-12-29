@@ -109,3 +109,9 @@ x86_ia32_select_poll TCONF  # x86-64 only
 x86_ia32_usage TCONF  # x86-64 only
 x86_ia32_utimes TCONF  # x86-64 only
 x86_ia32_ipc_times TCONF  # x86-64 only
+x86_ia32_sock_msg TCONF  # x86-64 only
+x86_ia32_sock_control TCONF  # x86-64 only
+x86_ia32_sock_mmsg TCONF  # x86-64 only
+x86_ia32_sockopt TCONF  # x86-64 only
+x86_ia32_socketcall TCONF  # x86-64 only
+x86_ia32_ifreq TCONF  # x86-64 only
