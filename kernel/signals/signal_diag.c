@@ -10,7 +10,7 @@
  * File: signal_diag.c
  * Description: Signal trace hook: klog tags and KTM flight records for
  *              kernel/signals/signals.c. Tags consumed by smokes stay stable
- *              (SIGFRAME_ABANDON, USER_FAULT_FRAME ... SIGNAL_KILL_SIGSEGV).
+ *              (USER_FAULT_FRAME ... SIGNAL_KILL_SIGSEGV).
  */
 
 #include "signal_diag.h"
@@ -67,15 +67,6 @@ void signal_trace(enum signal_trace_event ev, const process_t *p, int sig,
 		break;
 	case SIGNAL_TRACE_DELIVER_FAULT:
 		trace_deliver_fault(p, sig, a, b, c);
-		break;
-	case SIGNAL_TRACE_ABANDON:
-		klog_info_fmt("SIGNAL",
-			      "SIGFRAME_ABANDON pid=%x usp=%llx frame_sp=%llx "
-			      "mask_saved=%x",
-			      (unsigned)((uint32_t)p->task.pid),
-			      (unsigned long long)a,
-			      (unsigned long long)b,
-			      (unsigned)(p->signal_mask_saved_valid ? 1U : 0U));
 		break;
 	case SIGNAL_TRACE_BAD_FRAME:
 		/* Linux x86 signal_fault(): rare, and why a task dies. */

@@ -830,3 +830,4 @@ x86_int80_from_64bit 1
 x86_ia32_ptrace 1
 x86_ia32_restart 1
 x86_ptrace_call_number 1
+sig_mask_after_nested_handler 2

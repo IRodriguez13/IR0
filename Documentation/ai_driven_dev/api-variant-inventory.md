@@ -52,7 +52,6 @@ Header `includes/ir0/signals.h` (defs in `kernel/signals/signals.c` unless noted
 | `signals_has_user_handler(p, sig)` | Handler installed? | 8 | KEEP |
 | `signals_reset_on_exec(p)` | exec reset | 3 | KEEP |
 | `signals_on_sigreturn(p)` | Restore mask after sigreturn | 2 | KEEP |
-| `signals_try_abandon_sigframe(p)` | Drop a half-built frame | 1 | PRIVATE / DELETE with blocking rework |
 | `signals_deliver_from_irq_frame(p, sig, frame, ...)` | Deliver from an IRQ frame | 2 | KEEP until the IRQ return path is unified |
 | `signal_note_syscall_return(p, ret)` | Restart bookkeeping | 1 | PRIVATE (blocking branch) |
 | `linux_sigword_to_ir0` / `ir0_sigword_to_linux` / `ir0_sigset_low32` / `ir0_sigset_set_low32` | sigset conversions (inline) | 2-4 | KEEP, one pair is enough: MERGE `*_sigword_*` into the `sigset_*low32` pair |

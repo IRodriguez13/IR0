@@ -92,9 +92,6 @@ void ktest_signal_segv_deliver_irq_frame(void)
 	uint64_t saved_sa_mask;
 	uint64_t saved_mask;
 	uint64_t saved_pending;
-	uint64_t saved_mask_saved;
-	uint8_t saved_mask_saved_valid;
-	uint64_t saved_frame_sp;
 
 	KTEST_BEGIN("signal_segv_deliver_irq_frame");
 
@@ -120,9 +117,6 @@ void ktest_signal_segv_deliver_irq_frame(void)
 	saved_sa_mask = p->sighand->action[SIGSEGV].mask;
 	saved_mask = p->signal_mask;
 	saved_pending = p->signal_pending;
-	saved_mask_saved = p->signal_mask_saved;
-	saved_mask_saved_valid = p->signal_mask_saved_valid;
-	saved_frame_sp = p->signal_frame_sp;
 	saved_stack_start = process_stack_start(p);
 	saved_stack_size = process_stack_size(p);
 
@@ -136,9 +130,6 @@ void ktest_signal_segv_deliver_irq_frame(void)
 	p->sighand->action[SIGSEGV].restorer = (void (*)(void))restorer;
 	p->signal_mask = 0;
 	p->signal_pending = 0;
-	p->signal_mask_saved = 0;
-	p->signal_mask_saved_valid = 0;
-	p->signal_frame_sp = 0;
 
 	frame[0] = 14;
 	frame[1] = 4;
@@ -191,9 +182,6 @@ void ktest_signal_segv_deliver_irq_frame(void)
 	p->sighand->action[SIGSEGV].mask = saved_sa_mask;
 	p->signal_mask = saved_mask;
 	p->signal_pending = saved_pending;
-	p->signal_mask_saved = saved_mask_saved;
-	p->signal_mask_saved_valid = saved_mask_saved_valid;
-	p->signal_frame_sp = saved_frame_sp;
 	process_set_stack_layout(p, saved_stack_start, saved_stack_size);
 
 	KTEST_END();

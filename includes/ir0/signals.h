@@ -508,15 +508,6 @@ int signals_has_user_handler(process_t *p, int sig);
 void flush_signal_handlers(process_t *p);
 void signals_reset_on_exec(process_t *p);
 
-/** Restore process signal_mask after rt_sigreturn (paired with delivery). */
-
-/**
- * Linux-like: if userspace left the handler stack without rt_sigreturn
- * (e.g. longjmp), drop kernel sigframe bookkeeping. Call on syscall entry
- * except rt_sigreturn itself.
- */
-void signals_try_abandon_sigframe(process_t *p);
-
 /*
  * Deliver @sig synchronously from a user #PF IRQ @frame (isr_common_stub layout).
  * @fault_addr is the ISA-decoded faulting virtual address (stored in siginfo

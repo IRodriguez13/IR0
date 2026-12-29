@@ -424,12 +424,6 @@ typedef struct process
 	struct sighand_struct *sighand;
 	uint64_t signal_mask;  /* Mask of signals to block */
 	/*
-	 * signal_mask snapshotted when a userspace handler is armed; restored
-	 * on rt_sigreturn (Linux-like sa_mask / !SA_NODEFER blocking).
-	 */
-	uint64_t signal_mask_saved;
-	uint8_t signal_mask_saved_valid;
-	/*
 	 * Linux TIF_RESTORE_SIGMASK: rt_sigsuspend runs with a temporary mask
 	 * and parks the caller's mask here. The handler frame saves it, or the
 	 * syscall exit puts it back when no handler runs.
@@ -443,12 +437,6 @@ typedef struct process
 	 */
 	uint64_t real_blocked;
 	int *set_tid_ptr;      /* set_tid_address(2) userspace pointer */
-	/*
-	 * Handler entry RSP (points at restorer slot). Non-zero while a
-	 * userspace sigframe may still be live. Cleared on rt_sigreturn or
-	 * abandon (SP left the handler stack without sigreturn).
-	 */
-	uint64_t signal_frame_sp;
 	/*
 	 * The user registers of the current syscall (Linux pt_regs): captured
 	 * at entry, written back at exit, edited in between for a restart or

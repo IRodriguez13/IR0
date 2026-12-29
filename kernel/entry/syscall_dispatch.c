@@ -776,14 +776,6 @@ static inline int64_t do_syscall(const struct compat_syscall_table *compat,
   struct compat_syscall call = syscall_lookup(compat, syscall_num);
   int64_t r;
 
-  /*
-   * Linux: longjmp from a handler skips rt_sigreturn. Drop stale kernel
-   * sigframe bookkeeping when user SP has left the handler stack.
-   */
-  if (process_get_current() && process_get_current()->mode == USER_MODE &&
-      call.id != IR0_SYSCALL_RT_SIGRETURN)
-    signals_try_abandon_sigframe(process_get_current());
-
   if (!syscall_is_known(&call) &&
       !(process_get_current() && process_get_current()->mode == USER_MODE))
     return -ENOSYS;

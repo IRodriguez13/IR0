@@ -328,7 +328,7 @@ pairs.
 |----|----------|------|------|
 | SIG-1 | Finish lane G1 (delete `signal_ignore`; `signal_deliver_fault` -> static behind `force_sig_fault`; one sigset converter pair) | low | S |
 | SIG-2 | DONE (UPROG-1): `ir0_console_after_tty_read_signal` / `ir0_console_after_signal_abandon` and their call sites are deleted; VINTR/VQUIT flush in the line discipline (n_tty `isig()`) | medium | S |
-| SIG-3 | Remove the per-syscall `signals_try_abandon_sigframe()` by not keeping abandonable frame state (Linux model) | high | M |
+| SIG-3 | DONE: remove the per-syscall `signals_try_abandon_sigframe()` by not keeping abandonable frame state (Linux model) | high | M |
 | SIG-4 | `signal_irq.h`: delete `sigcontext_arg/set_arg`, make `irq_frame_sp` test-local, rename toward Linux (`setup_sigcontext`, `restore_sigcontext`, `setup_rt_frame`), `new_rsp` -> `new_sp`, raw `uint64_t *frame` -> an opaque `struct pt_regs`-like type | low | S |
 | SIG-5 | Move the signal syscalls next to the signal code | low | M |
 

@@ -135,48 +135,9 @@ static void signals_apply_handler_mask(process_t *p, int sig,
 {
 	uint64_t mask = p->signal_mask | ka->mask;
 
-	if (!p->signal_mask_saved_valid)
-	{
-		p->signal_mask_saved = sigmask_to_save(p);
-		p->signal_mask_saved_valid = 1;
-	}
 	if (!(ka->flags & SA_NODEFER))
 		mask |= SIGNAL_MASK(sig);
 	set_current_blocked(mask);
-}
-
-void signals_try_abandon_sigframe(process_t *p)
-{
-	uint64_t usp;
-	uint64_t frame_sp;
-
-	if (!p)
-		return;
-	frame_sp = p->signal_frame_sp;
-	if (frame_sp == 0)
-		return;
-
-	/*
-	 * Still on the handler stack if SP is at or below the top of the
-	 * sigframe (stack grows down). longjmp back to the interrupted site
-	 * restores a higher SP — that is the Linux "abandoned trampoline"
-	 * case where rt_sigreturn never runs.
-	 */
-	usp = process_syscall_sp(p);
-	if (usp != 0 && usp <= frame_sp + sizeof(struct sigframe) + 128UL)
-		return;
-
-	signal_trace(SIGNAL_TRACE_ABANDON, p, 0, usp, frame_sp, 0);
-
-	/*
-	 * Linux keeps no per-frame state, so leaving a handler this way
-	 * changes nothing for the task: the handler mask stays in force
-	 * (signal(7); siglongjmp(3) restores a saved mask from userspace) and
-	 * no other subsystem hears about it. Only IR0's own frame
-	 * bookkeeping goes, so the next frame saves the mask in force then.
-	 */
-	p->signal_mask_saved_valid = 0;
-	p->signal_frame_sp = 0;
 }
 
 int signals_has_user_handler(process_t *p, int sig)
@@ -238,7 +199,6 @@ int signals_deliver_from_irq_frame(process_t *p, int sig, uint64_t *frame,
 	if (ka.flags & SA_RESETHAND)
 		current_reset_handler(sig);
 
-	p->signal_frame_sp = setup.sp;
 	signals_apply_handler_mask(p, sig, &ka);
 	signal_flush(p, SIGNAL_MASK(sig));
 
@@ -337,9 +297,6 @@ void signals_reset_on_exec(process_t *p)
 {
 	uint64_t flags;
 
-	p->signal_mask_saved = 0;
-	p->signal_mask_saved_valid = 0;
-	p->signal_frame_sp = 0;
 	p->sas_ss_sp = 0;
 	p->sas_ss_size = 0;
 	p->sas_ss_flags = SS_DISABLE;
@@ -1230,14 +1187,7 @@ static int signal_setup_frame(process_t *p, int sig,
 	frame.handler = ka->handler;
 	frame.signum = sig;
 	frame.ctx = *ctx;
-	/*
-	 * rt_sigsuspend publishes the pre-suspend mask in signal_mask_saved
-	 * before delivery. The handler must restore that mask, not the
-	 * temporary one.
-	 */
-	frame.oldmask = p->signal_mask_saved_valid
-		? (uint64_t)p->signal_mask_saved
-		: (uint64_t)sigmask_to_save(p);
+	frame.oldmask = sigmask_to_save(p);
 	frame.info = *info;
 	frame.info.si_signo = sig;
 	ucontext_export(ctx,
@@ -1639,7 +1589,6 @@ static int handle_signal(process_t *p, int sig, const struct k_sigaction *ka,
 	syscall_frame_set_arg(regs, 2, setup.uctx_addr);
 	signal_set_return(regs, setup.restorer);
 
-	p->signal_frame_sp = setup.sp;
 	signals_apply_handler_mask(p, sig, ka);
 	p->restore_sigmask = 0;
 	return 1;

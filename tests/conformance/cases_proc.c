@@ -1461,6 +1461,30 @@ int sig_mask_during_handler(void)
 	return CONF_PASS;
 }
 
+static unsigned long g_mask_after_nested;
+
+static void raises_another(int sig)
+{
+	(void)S2(SYS_kill, S0(SYS_getpid), SIGUSR2);
+	(void)S4(SYS_rt_sigprocmask, SIG_BLOCK, 0, &g_mask_after_nested, 8);
+}
+
+/* A handler that interrupts another gives it back the mask it ran with. */
+int sig_mask_after_nested_handler(void)
+{
+	unsigned long cur = 0;
+	long r;
+
+	OK(r, rt_sigaction(SIGUSR1, raises_another, 0, 0));
+	OK(r, rt_sigaction(SIGUSR2, on_signal, 0, 0));
+	EXPECT(S2(SYS_kill, S0(SYS_getpid), SIGUSR1), 0);
+	EXPECT(g_hits, 1);
+	EXPECT(g_mask_after_nested, SIGBIT(SIGUSR1));
+	EXPECT(S4(SYS_rt_sigprocmask, SIG_BLOCK, 0, &cur, 8), 0);
+	EXPECT(cur, 0);
+	return CONF_PASS;
+}
+
 int sig_sigsuspend(void)
 {
 	unsigned long set = SIGBIT(SIGUSR1);

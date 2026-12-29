@@ -76,11 +76,8 @@ int process_signals_init(process_t *p)
 	if (!p)
 		return -EINVAL;
 	p->signal_mask = 0;
-	p->signal_mask_saved = 0;
-	p->signal_mask_saved_valid = 0;
 	p->saved_sigmask = 0;
 	p->restore_sigmask = 0;
-	p->signal_frame_sp = 0;
 	p->sighand = NULL;
 	if (signals_task_init(p, NULL, 0) < 0)
 		return -ENOMEM;
@@ -177,9 +174,6 @@ int process_signals_clone(process_t *dst, const process_t *src,
 		return -EINVAL;
 
 	dst->signal_mask = src->signal_mask;
-	dst->signal_mask_saved = 0;
-	dst->signal_mask_saved_valid = 0;
-	dst->signal_frame_sp = 0;
 	/*
 	 * Alternate signal stack is per task. fork copies it. A thread that
 	 * shares the address space must not deliver onto the parent's stack.

@@ -775,8 +775,6 @@ int64_t sys_sigreturn(void)
 	}
 
 	set_current_blocked(mask);
-	process_get_current()->signal_mask_saved_valid = 0;
-	process_get_current()->signal_frame_sp = 0;
 
 	/*
 	 * Every register comes back, rcx/r11 included, so return through the
