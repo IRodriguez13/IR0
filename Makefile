@@ -549,6 +549,7 @@ KERNEL_OBJS = \
     ipc/msg.o \
     ipc/namespace.o \
     ipc/mqueue.o \
+    mm/shmem/pages.o \
     mm/shmem/shmem.o \
     mm/shmem/memfd.o \
     mm/page_tree.o \
