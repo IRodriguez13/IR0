@@ -27,10 +27,11 @@ table of Linux `syscall_32.tbl`, through the same dispatcher. An entry is the
 identity of the native handler plus, when needed, a function that adapts the
 arguments. A structure in user memory is converted by the one function that
 copies it, which asks `in_compat_syscall()` (`<ir0/compat.h>`):
-`import_iovec()`, `ir0_copy_stat_to_user()`, the vectors of `execve`. A new call
+`import_iovec()`, `ir0_copy_stat_to_user()`, `get_timespec64()`
+(`<ir0/time_user.h>`), the vectors of `execve`. A new call
 joins the table once all it takes is the same in both ABIs or converted; until
-then it is `-ENOSYS`: `futex`, threads with TLS, sockets with
-`msghdr` or options, 32-bit times. 32-bit `SYSCALL` and `SYSENTER` are closed, as
+then it is `-ENOSYS`: sockets with `msghdr` or options, most calls that take a
+time. 32-bit `SYSCALL` and `SYSENTER` are closed, as
 there is no 32-bit vDSO.
 
 A handler set by the 32-bit `rt_sigaction` runs as 32-bit code on a frame of

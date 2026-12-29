@@ -41,6 +41,22 @@ static int tls_desc_okay(const struct user_desc *info)
 	       !info->seg_not_present;
 }
 
+int set_new_tls_ia32(struct task *t, const struct user_desc *u_info)
+{
+	struct user_desc info;
+
+	if (copy_from_user(&info, u_info, sizeof(info)) != 0)
+		return -EFAULT;
+	/* No free one is looked for: nobody would learn which. */
+	if (!tls_desc_okay(&info) || info.entry_number < GDT_ENTRY_TLS_MIN ||
+	    info.entry_number > GDT_ENTRY_TLS_MAX)
+		return -EINVAL;
+	t->arch.tls_array[info.entry_number - GDT_ENTRY_TLS_MIN] =
+		user_desc_empty(&info) || user_desc_zero(&info) ?
+			0 : user_desc_pack(&info, 0);
+	return 0;
+}
+
 int64_t sys_set_thread_area(struct user_desc *u_info)
 {
 	struct task *t = &process_get_current()->task;

@@ -98,3 +98,7 @@ x86_ia32_siginfo TCONF  # x86-64 only
 x86_ia32_sigaltstack TCONF  # x86-64 only
 x86_ia32_signal_hostile TCONF  # x86-64 only
 x86_ia32_handler_of_64bit TCONF  # x86-64 only
+x86_ia32_threads TCONF  # x86-64 only
+x86_ia32_clone_bad_tls TCONF  # x86-64 only
+x86_ia32_futex TCONF  # x86-64 only
+x86_ia32_robust_list TCONF  # x86-64 only

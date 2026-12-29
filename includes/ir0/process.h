@@ -315,6 +315,8 @@ typedef struct process
 	uint64_t utime;
 	uint64_t stime;
 	struct robust_list_head *robust_list;
+	/* The same of set_robust_list(2) by the 32-bit ABI; 0: none. */
+	uint32_t compat_robust_list;
 	
 	/* Root and current directory (Linux fs_struct), shared under CLONE_FS. */
 	struct fs_struct *fs;

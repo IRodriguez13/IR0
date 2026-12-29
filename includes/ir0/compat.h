@@ -43,6 +43,14 @@ struct compat_iovec
 	uint32_t iov_len;
 };
 
+/* struct robust_list_head of set_robust_list(2). */
+struct compat_robust_list_head
+{
+	compat_uptr_t next;
+	int32_t futex_offset;
+	compat_uptr_t list_op_pending;
+};
+
 struct compat_sigaction
 {
 	compat_uptr_t sa_handler;
@@ -85,6 +93,8 @@ struct compat_syscall
 	enum ir0_syscall_id id;
 	/* Make the native arguments of @args, or fail with -errno; may be NULL. */
 	int (*adapt)(uint64_t args[6]);
+	/* 1: its time structures are those of 32 bits, that end in 2038. */
+	uint8_t time32;
 	/* What runs instead of the native handler, unless NULL. */
 	syscall_handler_t handler;
 };

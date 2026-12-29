@@ -28,7 +28,6 @@
 #include <asm/debug_trap.h>
 #include <asm/segment.h>
 #include <asm/unistd_32.h>
-#include <linux/sched.h>
 #include <asm-generic/ioctls.h>
 #include <fs/io_syscalls.h>
 #include "ia32_syscall.h"
@@ -154,16 +153,13 @@ static int adapt_waitpid(uint64_t args[6])
 	return 0;
 }
 
-/*
- * i386 has the TLS before the child's TID, and it is a struct user_desc *:
- * no thread of its own yet.
- */
+/* i386 has the TLS, a struct user_desc *, before the child's TID. */
 static int adapt_clone(uint64_t args[6])
 {
-	if (args[0] & CLONE_SETTLS)
-		return -ENOSYS;
+	uint64_t tls = args[3];
+
 	args[3] = args[4];
-	args[4] = 0;
+	args[4] = tls;
 	return 0;
 }
 
@@ -265,6 +261,7 @@ static int64_t ia32_llseek(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
 
 #define NATIVE(id_)		{ .id = IR0_SYSCALL_##id_ }
 #define ADAPT(id_, adapt_)	{ .id = IR0_SYSCALL_##id_, .adapt = adapt_ }
+#define TIME32(id_)		{ .id = IR0_SYSCALL_##id_, .time32 = 1 }
 #define IA32(handler_)		{ .handler = handler_ }
 
 /*
@@ -379,6 +376,7 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_readahead] = ADAPT(READAHEAD, adapt_readahead),
 	[__NR_tkill] = NATIVE(TKILL),
 	[__NR_sendfile64] = NATIVE(SENDFILE),
+	[__NR_futex] = TIME32(FUTEX),
 	[__NR_set_thread_area] = IA32(ia32_set_thread_area),
 	[__NR_get_thread_area] = IA32(ia32_get_thread_area),
 	[__NR_exit_group] = NATIVE(EXIT_GROUP),
@@ -398,6 +396,8 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_fchmodat] = NATIVE(FCHMODAT),
 	[__NR_faccessat] = NATIVE(FACCESSAT),
 	[__NR_fallocate] = ADAPT(FALLOCATE, adapt_fallocate),
+	[__NR_set_robust_list] = NATIVE(SET_ROBUST_LIST),
+	[__NR_get_robust_list] = NATIVE(GET_ROBUST_LIST),
 	[__NR_eventfd2] = NATIVE(EVENTFD2),
 	[__NR_epoll_create1] = NATIVE(EPOLL_CREATE1),
 	[__NR_dup3] = NATIVE(DUP3),
@@ -413,7 +413,9 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_statx] = NATIVE(STATX),
 	[__NR_clock_gettime64] = NATIVE(CLOCK_GETTIME),
 	[__NR_clock_getres_time64] = NATIVE(CLOCK_GETRES),
+	[__NR_futex_time64] = NATIVE(FUTEX),
 	[__NR_pidfd_send_signal] = NATIVE(PIDFD_SEND_SIGNAL),
+	[__NR_clone3] = NATIVE(CLONE3),
 	[__NR_close_range] = NATIVE(CLOSE_RANGE),
 	[__NR_faccessat2] = NATIVE(FACCESSAT2),
 };
@@ -422,6 +424,17 @@ static const struct compat_syscall_table ia32_syscall_table = {
 	.calls = ia32_syscalls,
 	.count = sizeof(ia32_syscalls) / sizeof(ia32_syscalls[0]),
 };
+
+int in_time32_syscall(void)
+{
+	const process_t *p = process_get_current();
+	uint64_t nr;
+
+	if (!in_compat_syscall())
+		return 0;
+	nr = syscall_frame_nr(&p->syscall_frame);
+	return nr < ia32_syscall_table.count && ia32_syscalls[nr].time32;
+}
 
 /* The registers of the program, whole: 64-bit code gets them back. */
 static void ia32_frame_capture(syscall_user_frame_t *sf, const uint64_t *stack)

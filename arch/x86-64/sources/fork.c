@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/process.h>
+#include <ir0/compat.h>
 #include <ir0/fork.h>
 #include <ir0/tls.h>
 #include <ir0/errno.h>
@@ -66,6 +67,10 @@ int process_set_tls(struct process *proc, uint64_t tls)
 {
 	if (!proc)
 		return -EINVAL;
+	/* The registers of the caller, GS too, select the entry already. */
+	if (in_compat_syscall())
+		return set_new_tls_ia32(&proc->task,
+					(const struct user_desc *)tls);
 	process_tls_set(proc, tls);
 	/* Linux do_set_thread_area_64(): a base goes with the null selector. */
 	proc->task.arch.fs = 0;

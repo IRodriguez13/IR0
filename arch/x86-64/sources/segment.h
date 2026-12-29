@@ -38,6 +38,12 @@ void segments_start_ia32(struct task *t);
 void segments_restore_ia32(struct task *t, uint16_t ds, uint16_t es,
 			   uint16_t fs, uint16_t gs);
 
+/*
+ * The TLS of a thread the 32-bit clone(2) makes, in one of its three entries
+ * of the GDT; @t has not run yet (Linux set_new_tls()).
+ */
+int set_new_tls_ia32(struct task *t, const struct user_desc *u_info);
+
 /* set_thread_area(2) and get_thread_area(2) of the 32-bit ABI (tls.c). */
 int64_t sys_set_thread_area(struct user_desc *u_info);
 int64_t sys_get_thread_area(struct user_desc *u_info);

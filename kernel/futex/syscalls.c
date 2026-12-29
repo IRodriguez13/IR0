@@ -16,9 +16,11 @@
 
 #include <kernel/process/process_syscalls.h>
 #include <ir0/clock_wait.h>
+#include <ir0/compat.h>
 #include <ir0/copy_user.h>
 #include <ir0/futex.h>
 #include <ir0/pid_namespace.h>
+#include <ir0/time_user.h>
 
 /* Linux ROBUST_LIST_LIMIT: bounds the walk of a corrupt or cyclic list. */
 #define ROBUST_LIST_LIMIT 2048
@@ -41,6 +43,14 @@ int64_t sys_set_robust_list(struct robust_list_head *head, size_t len)
 	if (!process_get_current())
 		return -ESRCH;
 
+	if (in_compat_syscall())
+	{
+		if (len != sizeof(struct compat_robust_list_head))
+			return -EINVAL;
+		process_get_current()->compat_robust_list =
+			(uint32_t)(uintptr_t)head;
+		return 0;
+	}
 	if (len != sizeof(struct robust_list_head))
 		return -EINVAL;
 
@@ -60,6 +70,7 @@ int64_t sys_get_robust_list(int pid, struct robust_list_head **head_ptr,
 	process_t *target = process_get_current();
 	struct robust_list_head *head;
 	size_t len = sizeof(struct robust_list_head);
+	uint32_t compat_len = sizeof(struct compat_robust_list_head);
 
 	if (!process_get_current())
 		return -ESRCH;
@@ -69,6 +80,14 @@ int64_t sys_get_robust_list(int pid, struct robust_list_head **head_ptr,
 		return -EFAULT;
 
 	/* Linux get_robust_list(): the length is written first. */
+	if (in_compat_syscall())
+	{
+		if (copy_to_user(len_ptr, &compat_len, sizeof(compat_len)) != 0 ||
+		    copy_to_user(head_ptr, &target->compat_robust_list,
+				 sizeof(target->compat_robust_list)) != 0)
+			return -EFAULT;
+		return 0;
+	}
 	head = target->robust_list;
 	if (copy_to_user(len_ptr, &len, sizeof(len)) != 0)
 		return -EFAULT;
@@ -116,50 +135,95 @@ static uintptr_t robust_entry(uintptr_t ptr)
 	return ptr & ~(uintptr_t)1;
 }
 
-/*
- * process_exit_robust_list - Linux exit_robust_list(): every robust futex
- * that @p still holds gets FUTEX_OWNER_DIED and one waiter woken; the
- * list_op_pending entry is handled last. All reads and writes go through
- * @p's address space, so @p need not be current.
- */
-void process_exit_robust_list(process_t *p)
+/* A pointer at @from in the memory of @root, of 4 bytes if @compat. */
+static int robust_fetch(address_space_root_t root, uintptr_t from, int compat,
+			uintptr_t *ptr)
 {
+	*ptr = 0;
+	return copy_from_user_mm(root, from, ptr,
+				 compat ? sizeof(compat_uptr_t) : sizeof(*ptr));
+}
+
+/* The head at @from of either ABI. */
+static int robust_fetch_head(address_space_root_t root, uintptr_t from,
+			     int compat, struct robust_list_head *kh)
+{
+	struct compat_robust_list_head ch;
+
+	if (!compat)
+		return copy_from_user_mm(root, from, kh, sizeof(*kh));
+	if (copy_from_user_mm(root, from, &ch, sizeof(ch)) != 0)
+		return -EFAULT;
+	kh->list.next = compat_ptr(ch.next);
+	kh->futex_offset = ch.futex_offset;
+	kh->list_op_pending = compat_ptr(ch.list_op_pending);
+	return 0;
+}
+
+/* The lock of @entry; an address of 32 bits wraps in them. */
+static uintptr_t robust_futex(uintptr_t entry, long offset, int compat)
+{
+	return compat ? (uint32_t)(entry + (uintptr_t)offset)
+		      : entry + (uintptr_t)offset;
+}
+
+/* Linux exit_robust_list() and compat_exit_robust_list(). */
+static void robust_list_walk(process_t *p, uintptr_t head, int compat)
+{
+	const address_space_root_t root = process_pgd(p);
+	/* The locks hold what gettid(2) told the program. */
+	const uint32_t tid = (uint32_t)task_pid_vnr(p);
 	struct robust_list_head kh;
-	address_space_root_t root;
-	uintptr_t head;
 	uintptr_t entry;
 	uintptr_t pending;
 	uintptr_t next;
-	uint32_t tid;
 	int limit = ROBUST_LIST_LIMIT;
 
-	if (!p || !p->robust_list)
+	if (robust_fetch_head(root, head, compat, &kh) != 0)
 		return;
-	head = (uintptr_t)p->robust_list;
-	p->robust_list = NULL;
-	if (p->mode != USER_MODE)
-		return;
-	root = process_pgd(p);
-	if (copy_from_user_mm(root, head, &kh, sizeof(kh)) != 0)
-		return;
-
-	/* The locks hold what gettid(2) told the program. */
-	tid = (uint32_t)task_pid_vnr(p);
 	entry = robust_entry((uintptr_t)kh.list.next);
 	pending = robust_entry((uintptr_t)kh.list_op_pending);
 	while (entry != head)
 	{
-		if (copy_from_user_mm(root, entry, &next, sizeof(next)) != 0)
+		if (robust_fetch(root, entry, compat, &next) != 0)
 			return;
 		if (entry != pending)
-			robust_futex_death(p, root, entry + kh.futex_offset, tid,
-					   0);
+			robust_futex_death(p, root,
+					   robust_futex(entry, kh.futex_offset,
+							compat), tid, 0);
 		entry = robust_entry(next);
 		if (--limit == 0)
 			break;
 	}
 	if (pending)
-		robust_futex_death(p, root, pending + kh.futex_offset, tid, 1);
+		robust_futex_death(p, root,
+				   robust_futex(pending, kh.futex_offset,
+						compat), tid, 1);
+}
+
+/*
+ * process_exit_robust_list - Linux futex_cleanup(): every robust futex that
+ * @p still holds gets FUTEX_OWNER_DIED and one waiter woken; the
+ * list_op_pending entry is handled last. All reads and writes go through
+ * @p's address space, so @p need not be current.
+ */
+void process_exit_robust_list(process_t *p)
+{
+	uintptr_t head;
+	uintptr_t compat_head;
+
+	if (!p)
+		return;
+	head = (uintptr_t)p->robust_list;
+	compat_head = p->compat_robust_list;
+	p->robust_list = NULL;
+	p->compat_robust_list = 0;
+	if (p->mode != USER_MODE)
+		return;
+	if (head)
+		robust_list_walk(p, head, 0);
+	if (compat_head)
+		robust_list_walk(p, compat_head, 1);
 }
 
 /*
@@ -191,7 +255,7 @@ int64_t sys_futex(int *uaddr, int op, int val, const struct timespec *timeout,
 	case FUTEX_WAIT:
 		if (timeout)
 		{
-			if (copy_from_user(&ts, timeout, sizeof(ts)) != 0)
+			if (get_timespec64(&ts, timeout) != 0)
 				return -EFAULT;
 			ret = ir0_clock_deadline_ns(
 				&ts, cmd == FUTEX_WAIT_BITSET,

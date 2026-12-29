@@ -38,6 +38,12 @@ static inline int in_compat_syscall(void)
 	return 0;
 }
 
+/* 1 in one of those whose struct timespec is of 32 bits. */
+static inline int in_time32_syscall(void)
+{
+	return 0;
+}
+
 static inline int cp_stat64(void *ubuf, const stat_t *stat)
 {
 	(void)ubuf;

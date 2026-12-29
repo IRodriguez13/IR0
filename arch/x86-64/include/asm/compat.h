@@ -36,6 +36,8 @@ void set_personality(struct process *p, int compat);
  * the structures it points to have the layouts of i386.
  */
 int in_compat_syscall(void);
+/* 1 in one of those whose struct timespec is of 32 bits. */
+int in_time32_syscall(void);
 
 /* Write @stat as the struct stat64 of i386 to user memory. 0 or -EFAULT. */
 int cp_stat64(void *ubuf, const stat_t *stat);

@@ -56,6 +56,7 @@
 EMBED(regs64);
 EMBED(ia32);
 EMBED(ia32sig);
+EMBED(ia32thr);
 EMBED(ia32dyn);
 EMBED(ia32interp);
 
@@ -167,15 +168,18 @@ struct regs80
 /* int $0x80 with the registers of @regs, which it leaves there after. */
 void int80_regs(struct regs80 *regs);
 
-/* A part of x86/ia32sig.c. */
-static long ia32sig_run(char *part)
+/* A part of x86/<name>.c. */
+#define PART_OF(name, part)                                                  \
+	program_part(#name, conf_##name, conf_##name##_end - conf_##name, part)
+
+static long program_part(char *name, const void *image, long len, char *part)
 {
-	char *argv[] = { "ia32sig", part, 0 };
-	long r = PROGRAM(ia32sig);
+	char *argv[] = { name, part, 0 };
+	long r = program_file(name, image, len);
 
 	if (r == 0)
-		r = program_status("ia32sig", argv, 0);
-	S1(SYS_unlink, "ia32sig");
+		r = program_status(name, argv, 0);
+	S1(SYS_unlink, name);
 	return r;
 }
 
@@ -183,7 +187,7 @@ static long ia32sig_run(char *part)
 int x86_ia32_sigaction(void)
 {
 	EXPECT(ia32_supported(), 0);
-	EXPECT(ia32sig_run("action"), 0);
+	EXPECT(PART_OF(ia32sig, "action"), 0);
 	return CONF_PASS;
 }
 
@@ -191,7 +195,7 @@ int x86_ia32_sigaction(void)
 int x86_ia32_signal_frames(void)
 {
 	EXPECT(ia32_supported(), 0);
-	EXPECT(ia32sig_run("frames"), 0);
+	EXPECT(PART_OF(ia32sig, "frames"), 0);
 	return CONF_PASS;
 }
 
@@ -199,7 +203,7 @@ int x86_ia32_signal_frames(void)
 int x86_ia32_signal_edit(void)
 {
 	EXPECT(ia32_supported(), 0);
-	EXPECT(ia32sig_run("edit"), 0);
+	EXPECT(PART_OF(ia32sig, "edit"), 0);
 	return CONF_PASS;
 }
 
@@ -207,14 +211,14 @@ int x86_ia32_signal_edit(void)
 int x86_ia32_siginfo(void)
 {
 	EXPECT(ia32_supported(), 0);
-	EXPECT(ia32sig_run("siginfo"), 0);
+	EXPECT(PART_OF(ia32sig, "siginfo"), 0);
 	return CONF_PASS;
 }
 
 int x86_ia32_sigaltstack(void)
 {
 	EXPECT(ia32_supported(), 0);
-	EXPECT(ia32sig_run("altstack"), 0);
+	EXPECT(PART_OF(ia32sig, "altstack"), 0);
 	return CONF_PASS;
 }
 
@@ -222,7 +226,7 @@ int x86_ia32_sigaltstack(void)
 int x86_ia32_signal_hostile(void)
 {
 	EXPECT(ia32_supported(), 0);
-	EXPECT(ia32sig_run("hostile"), 0);
+	EXPECT(PART_OF(ia32sig, "hostile"), 0);
 	return CONF_PASS;
 }
 
@@ -292,6 +296,37 @@ int x86_ia32_handler_of_64bit(void)
 		else
 			EXPECT(status, SIGSEGV);
 	}
+	return CONF_PASS;
+}
+
+/* Threads with a TLS of their own, by clone(2) and clone3(2). */
+int x86_ia32_threads(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32thr, "clone"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_clone_bad_tls(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32thr, "clone-bad"), 0);
+	return CONF_PASS;
+}
+
+/* futex(2) with a time of 32 bits, and futex_time64(2). */
+int x86_ia32_futex(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32thr, "futex"), 0);
+	return CONF_PASS;
+}
+
+/* The robust list of i386, and lists that go nowhere. */
+int x86_ia32_robust_list(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32thr, "robust"), 0);
 	return CONF_PASS;
 }
 
@@ -856,5 +891,9 @@ X86_ONLY(x86_ia32_siginfo)
 X86_ONLY(x86_ia32_sigaltstack)
 X86_ONLY(x86_ia32_signal_hostile)
 X86_ONLY(x86_ia32_handler_of_64bit)
+X86_ONLY(x86_ia32_threads)
+X86_ONLY(x86_ia32_clone_bad_tls)
+X86_ONLY(x86_ia32_futex)
+X86_ONLY(x86_ia32_robust_list)
 
 #endif

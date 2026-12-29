@@ -125,3 +125,7 @@ x86_ia32_siginfo TCONF  # hosted runs programs of the native ABI only
 x86_ia32_sigaltstack TCONF  # hosted runs programs of the native ABI only
 x86_ia32_signal_hostile TCONF  # hosted runs programs of the native ABI only
 x86_ia32_handler_of_64bit TCONF  # hosted runs programs of the native ABI only
+x86_ia32_threads TCONF  # hosted runs programs of the native ABI only
+x86_ia32_clone_bad_tls TCONF  # hosted runs programs of the native ABI only
+x86_ia32_futex TCONF  # hosted runs programs of the native ABI only
+x86_ia32_robust_list TCONF  # hosted runs programs of the native ABI only

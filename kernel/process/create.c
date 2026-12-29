@@ -219,6 +219,7 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 	if (process_signals_init(proc) != 0)
 		goto fail_proc;
 	proc->robust_list = NULL;
+	proc->compat_robust_list = 0;
 
 	/* Private kernel stack for syscall/IRQ entry (see IR0_PROC_KSTACK_SIZE). */
 	if (process_kernel_stack_alloc(proc) != 0)
