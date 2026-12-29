@@ -8,8 +8,8 @@ use crate::errno::{
     Result, EAGAIN, EBADFD, EBUSY, EFAULT, EINVAL, ENOENT, ENOMEM, ENOPROTOOPT, ENOTTY, ENXIO, EPERM,
 };
 use crate::heap::KVec;
-use crate::snd::ioctl::{ior, iow, iowr, put_str};
-use crate::snd::params::{get32, put32};
+use crate::snd::ioctl::{get32, ior, iow, iowr, put32, put_str};
+use crate::snd::made::{check_id, Made};
 use crate::snd::{Card, NO_CARD};
 use crate::snd::pcm::Dir;
 use crate::sound::{snd_ctl_card_info, snd_ctl_elem_id, snd_ctl_elem_list, snd_pcm_info};
@@ -30,7 +30,12 @@ const ELEM_WRITE: u32 = iowr(b'U', 0x13, VALUE_LEN);
 const ELEM_LOCK: u32 = iow(b'U', 0x14, ID_LEN);
 const ELEM_UNLOCK: u32 = iow(b'U', 0x15, ID_LEN);
 const SUBSCRIBE_EVENTS: u32 = iowr(b'U', 0x16, 4);
+const ELEM_ADD: u32 = iowr(b'U', 0x17, INFO_LEN);
+const ELEM_REPLACE: u32 = iowr(b'U', 0x18, INFO_LEN);
+const ELEM_REMOVE: u32 = iowr(b'U', 0x19, ID_LEN);
 const TLV_READ: u32 = iowr(b'U', 0x1a, 8);
+const TLV_WRITE: u32 = iowr(b'U', 0x1b, 8);
+const TLV_COMMAND: u32 = iowr(b'U', 0x1c, 8);
 const HWDEP_NEXT_DEVICE: u32 = iowr(b'U', 0x20, 4);
 const PCM_NEXT_DEVICE: u32 = ior(b'U', 0x30, 4);
 const PCM_INFO: u32 = iowr(b'U', 0x31, size_of::<snd_pcm_info>());
@@ -44,28 +49,32 @@ const POWER_STATE: u32 = ior(b'U', 0xd1, 4);
 const ID_LEN: usize = size_of::<snd_ctl_elem_id>();
 
 // struct snd_ctl_elem_info, after its id.
-const INFO_LEN: usize = 272;
-const INFO_TYPE: usize = 64;
+pub const INFO_LEN: usize = 272;
+pub const INFO_TYPE: usize = 64;
 const INFO_ACCESS: usize = 68;
-const INFO_COUNT: usize = 72;
+pub const INFO_COUNT: usize = 72;
 const INFO_OWNER: usize = 76;
-const INFO_VALUE: usize = 80;
+pub const INFO_VALUE: usize = 80;
 
 // struct snd_ctl_elem_value, after its id.
 const VALUE_LEN: usize = 1224;
 const VALUE: usize = 72;
 
 const EVENT_LEN: usize = 8 + ID_LEN;
-const EVENT_MASK_VALUE: u32 = 1;
+const EVENT_MASK_VALUE: u32 = 1 << 0;
+const EVENT_MASK_INFO: u32 = 1 << 1;
+const EVENT_MASK_ADD: u32 = 1 << 2;
+const EVENT_MASK_TLV: u32 = 1 << 3;
+const EVENT_MASK_REMOVE: u32 = u32::MAX;
 
 pub const IFACE_MIXER: i32 = 2;
 
-const TYPE_BOOLEAN: u32 = 1;
-const TYPE_INTEGER: u32 = 2;
+pub const TYPE_BOOLEAN: u32 = 1;
+pub const TYPE_INTEGER: u32 = 2;
 
-const ACCESS_READ: u32 = 1;
-const ACCESS_WRITE: u32 = 2;
-const ACCESS_TLV_READ: u32 = 1 << 4;
+pub const ACCESS_READ: u32 = 1;
+pub const ACCESS_WRITE: u32 = 2;
+pub const ACCESS_TLV_READ: u32 = 1 << 4;
 const ACCESS_LOCK: u32 = 1 << 9;
 const ACCESS_OWNER: u32 = 1 << 10;
 
@@ -120,6 +129,22 @@ impl Elem {
         ACCESS_READ | write | tlv
     }
 
+    /// Its struct snd_ctl_elem_info without id, access and owner.
+    fn info(&self) -> [u8; INFO_LEN] {
+        let mut raw = [0u8; INFO_LEN];
+        let (kind, range) = match self.kind {
+            Kind::Boolean => (TYPE_BOOLEAN, [0, 1, 0]),
+            Kind::Integer(min, max, step) => (TYPE_INTEGER, [min, max, step]),
+        };
+        put32(&mut raw, INFO_TYPE, kind);
+        put32(&mut raw, INFO_COUNT, self.count as u32);
+        for (n, v) in range.iter().enumerate() {
+            let off = INFO_VALUE + n * 8;
+            raw[off..off + 8].copy_from_slice(&v.to_ne_bytes());
+        }
+        raw
+    }
+
     fn fits(&self, value: i64) -> bool {
         match self.kind {
             Kind::Boolean => (0..=1).contains(&value),
@@ -136,8 +161,8 @@ fn value_at(arg: u64, n: usize) -> u64 {
 
 struct File {
     subscribed: bool,
-    /// (numid, what changed) not yet read; one for each element.
-    events: KVec<(u32, u32)>,
+    /// (element, what changed) not yet read; one for each element.
+    events: KVec<(snd_ctl_elem_id, u32)>,
 }
 
 pub struct State {
@@ -148,58 +173,70 @@ pub struct State {
 
 /// The part of a card that its control device needs.
 pub struct Control {
-    pub elems: KVec<Elem>,
-    /// One caller of the ElemOps at a time.
-    io: Mutex<()>,
+    /// Those of the card. The elements that programs add come after.
+    elems: KVec<Elem>,
+    /// Also: one caller of the ElemOps at a time.
+    made: Mutex<Made>,
     state: SpinLock<State>,
     queue: WaitQueue,
 }
 
-fn numid_of(elems: &[Elem], id: &snd_ctl_elem_id) -> Result<(usize, u32)> {
-    let index = if id.numid != 0 {
-        id.numid as usize - 1
-    } else {
-        let end = id.name.iter().position(|&c| c == 0).unwrap_or(id.name.len());
-        let same = |e: &Elem| {
-            e.iface == id.iface as i32
-                && id.device == 0
-                && id.subdevice == 0
-                && e.index == id.index
-                && e.name.as_bytes() == &id.name[..end]
-        };
-        elems.iter().position(same).ok_or(ENOENT)?
-    };
-    if index < elems.len() { Ok((index, index as u32 + 1)) } else { Err(ENOENT) }
+/// The name of an element, without its NUL.
+pub fn id_bytes(id: &snd_ctl_elem_id) -> &[u8] {
+    let end = id.name.iter().position(|&c| c == 0).unwrap_or(id.name.len());
+    &id.name[..end]
+}
+
+/// Whether both name the same element, whatever their numids.
+pub fn same_id(a: &snd_ctl_elem_id, b: &snd_ctl_elem_id) -> bool {
+    (a.iface, a.device, a.subdevice, a.index) == (b.iface, b.device, b.subdevice, b.index)
+        && id_bytes(a) == id_bytes(b)
 }
 
 impl Control {
     pub fn new(elems: KVec<Elem>) -> Self {
+        let made = Made::new(elems.len() as u32 + 1);
         Self {
             elems,
-            io: Mutex::new(()),
+            made: Mutex::new(made),
             state: SpinLock::new(State { files: KVec::new(), owners: KVec::new() }),
             queue: WaitQueue::new(),
         }
     }
 
-    fn find(&self, id: &snd_ctl_elem_id) -> Result<(&Elem, u32)> {
-        let (index, numid) = numid_of(&self.elems, id)?;
-        Ok((&self.elems[index], numid))
+    /// The element `numid` of the card itself.
+    fn fixed(&self, numid: u32) -> Option<&Elem> {
+        self.elems.get((numid as usize).checked_sub(1)?)
+    }
+
+    fn ids<'a>(&'a self, made: &'a Made) -> impl Iterator<Item = snd_ctl_elem_id> + 'a {
+        let fixed = self.elems.iter().zip(1..).map(|(e, numid)| e.id(numid));
+        fixed.chain(made.elems.iter().map(|e| e.id))
+    }
+
+    /// The whole id of the element that `id` names, by numid if it has one.
+    fn find(&self, made: &Made, id: &snd_ctl_elem_id) -> Result<snd_ctl_elem_id> {
+        let is = |e: &snd_ctl_elem_id| if id.numid != 0 { e.numid == id.numid } else { same_id(e, id) };
+        self.ids(made).find(is).ok_or(ENOENT)
     }
 
     fn owner(&self, numid: u32) -> Option<(usize, i32)> {
         self.state.lock().owners.iter().find(|o| o.0 == numid).map(|o| (o.1, o.2))
     }
 
-    /// Tell the subscribers that the value of an element is another.
-    fn changed(&self, numid: u32) {
+    fn locked_by_other(&self, numid: u32, file: usize) -> bool {
+        self.owner(numid).is_some_and(|(by, _)| by != file)
+    }
+
+    /// Tell the subscribers what became of an element.
+    fn notify(&self, id: &snd_ctl_elem_id, mask: u32) {
         {
             let mut state = self.state.lock();
             for file in state.files.iter_mut().flatten().filter(|f| f.subscribed) {
-                match file.events.iter_mut().find(|e| e.0 == numid) {
-                    Some(event) => event.1 |= EVENT_MASK_VALUE,
+                match file.events.iter_mut().find(|e| e.0.numid == id.numid) {
+                    Some(event) => event.1 |= mask,
                     // Without memory the event is lost, as in Linux.
-                    None => drop(file.events.push((numid, EVENT_MASK_VALUE))),
+                    None => drop(file.events.push((*id, mask))),
                 }
             }
         }
@@ -209,85 +246,91 @@ impl Control {
     fn list(&self, arg: u64) -> Result {
         let mut list: snd_ctl_elem_list = read(arg)?;
         let to = list.pids as usize as u64;
-        list.count = self.elems.len() as u32;
+        let made = self.made.lock();
+        list.count = (self.elems.len() + made.elems.len()) as u32;
         list.used = 0;
-        for (i, elem) in self.elems.iter().enumerate().skip(list.offset as usize) {
-            if list.used >= list.space {
-                break;
-            }
-            write(to.wrapping_add(list.used as u64 * ID_LEN as u64), &elem.id(i as u32 + 1))?;
+        for id in self.ids(&made).skip(list.offset as usize).take(list.space as usize) {
+            write(to.wrapping_add(list.used as u64 * ID_LEN as u64), &id)?;
             list.used += 1;
         }
         write(arg, &list)
     }
 
     fn info(&self, file: usize, arg: u64) -> Result {
-        let mut raw = [0u8; INFO_LEN];
-        let (elem, numid) = self.find(&read(arg)?)?;
-        let mut access = elem.access();
+        let mut asked = [0u8; INFO_LEN];
+        copy_from_user(&mut asked, arg)?;
+        let mut made = self.made.lock();
+        let id = self.find(&made, &read(arg)?)?;
+        let (mut raw, mut access) = match self.fixed(id.numid) {
+            Some(elem) => (elem.info(), elem.access()),
+            None => {
+                let elem = made.get(id.numid)?;
+                // Of an enumeration the program asks for the name of one.
+                (elem.info(get32(&asked, INFO_VALUE + 4)), elem.access)
+            }
+        };
         let mut owner = -1;
-        if let Some((by, pid)) = self.owner(numid) {
+        if let Some((by, pid)) = self.owner(id.numid) {
             access |= ACCESS_LOCK | if by == file { ACCESS_OWNER } else { 0 };
             owner = pid;
         }
-        let kind = match elem.kind {
-            Kind::Boolean => TYPE_BOOLEAN,
-            Kind::Integer(..) => TYPE_INTEGER,
-        };
-        put32(&mut raw, INFO_TYPE, kind);
         put32(&mut raw, INFO_ACCESS, access);
-        put32(&mut raw, INFO_COUNT, elem.count as u32);
         put32(&mut raw, INFO_OWNER, owner as u32);
-        let range = match elem.kind {
-            Kind::Integer(min, max, step) => [min, max, step],
-            Kind::Boolean => [0, 1, 0],
-        };
-        for (n, v) in range.iter().enumerate() {
-            let off = INFO_VALUE + n * 8;
-            raw[off..off + 8].copy_from_slice(&v.to_ne_bytes());
-        }
         copy_to_user(arg, &raw)?;
-        write(arg, &elem.id(numid))
+        write(arg, &id)
     }
 
     fn get(&self, arg: u64) -> Result {
-        let (elem, numid) = self.find(&read(arg)?)?;
+        let mut made = self.made.lock();
+        let id = self.find(&made, &read(arg)?)?;
+        let Some(elem) = self.fixed(id.numid) else {
+            let elem = made.get(id.numid)?;
+            if elem.access & ACCESS_READ == 0 {
+                return Err(EPERM);
+            }
+            elem.get(value_at(arg, 0))?;
+            return write(arg, &id);
+        };
         let mut values = [0i64; VALUES];
-        {
-            let _one = self.io.lock();
-            elem.ops.get(elem.key, &mut values[..elem.count])?;
-        }
-        write(arg, &elem.id(numid))?;
+        elem.ops.get(elem.key, &mut values[..elem.count])?;
         for (n, value) in values[..elem.count].iter().enumerate() {
             write(value_at(arg, n), value)?;
         }
-        Ok(())
+        write(arg, &id)
     }
 
     fn put(&self, file: usize, arg: u64) -> Result {
-        let (elem, numid) = self.find(&read(arg)?)?;
-        if !elem.writable || self.owner(numid).is_some_and(|(by, _)| by != file) {
+        let mut made = self.made.lock();
+        let id = self.find(&made, &read(arg)?)?;
+        let access = match self.fixed(id.numid) {
+            Some(elem) => elem.access(),
+            None => made.get(id.numid)?.access,
+        };
+        if access & ACCESS_WRITE == 0 || self.locked_by_other(id.numid, file) {
             return Err(EPERM);
         }
-        let mut values = [0i64; VALUES];
-        for (n, value) in values[..elem.count].iter_mut().enumerate() {
-            *value = read(value_at(arg, n))?;
-            if !elem.fits(*value) {
-                return Err(EINVAL);
+        let changed = match self.fixed(id.numid) {
+            Some(elem) => {
+                let mut values = [0i64; VALUES];
+                for (n, value) in values[..elem.count].iter_mut().enumerate() {
+                    *value = read(value_at(arg, n))?;
+                    if !elem.fits(*value) {
+                        return Err(EINVAL);
+                    }
+                }
+                elem.ops.put(elem.key, &values[..elem.count])?
             }
-        }
-        let changed = {
-            let _one = self.io.lock();
-            elem.ops.put(elem.key, &values[..elem.count])?
+            None => made.get(id.numid)?.put(value_at(arg, 0))?,
         };
         if changed {
-            self.changed(numid);
+            self.notify(&id, EVENT_MASK_VALUE);
         }
-        write(arg, &elem.id(numid))
+        write(arg, &id)
     }
 
     fn lock(&self, file: usize, arg: u64) -> Result {
-        let (_, numid) = self.find(&read(arg)?)?;
+        let made = self.made.lock();
+        let numid = self.find(&made, &read(arg)?)?.numid;
         let mut state = self.state.lock();
         if state.owners.iter().any(|o| o.0 == numid) {
             return Err(EBUSY);
@@ -296,13 +339,68 @@ impl Control {
     }
 
     fn unlock(&self, file: usize, arg: u64) -> Result {
-        let (_, numid) = self.find(&read(arg)?)?;
+        let made = self.made.lock();
+        let numid = self.find(&made, &read(arg)?)?.numid;
         let mut state = self.state.lock();
         let at = state.owners.iter().position(|o| o.0 == numid).ok_or(EINVAL)?;
         if state.owners[at].1 != file {
             return Err(EPERM);
         }
         state.owners.remove(at);
+        Ok(())
+    }
+
+    /// ELEM_ADD and ELEM_REPLACE. The new elements are locked by `file`.
+    fn add(&self, file: usize, arg: u64, replace: bool) -> Result {
+        let mut info = [0u8; INFO_LEN];
+        copy_from_user(&mut info, arg)?;
+        let mut id: snd_ctl_elem_id = read(arg)?;
+        check_id(&id)?;
+        id.numid = 0;
+        let mut made = self.made.lock();
+        if replace {
+            self.remove_set(&mut made, file, &id)?;
+        }
+        let count = get32(&info, INFO_OWNER);
+        let fixed = |e: snd_ctl_elem_id| {
+            let last = id.index.saturating_add(count.max(1) - 1);
+            same_id(&snd_ctl_elem_id { index: id.index, ..e }, &id) && (id.index..=last).contains(&e.index)
+        };
+        if self.elems.iter().any(|e| fixed(e.id(0))) {
+            return Err(EBUSY);
+        }
+        let set = made.add(&info, id, count, get32(&info, INFO_ACCESS))?;
+        id.numid = set;
+        let locked = {
+            let mut state = self.state.lock();
+            let pid = task::current_pid();
+            made.in_set(set).try_for_each(|e| state.owners.push((e.id.numid, file, pid)))
+        };
+        if let Err(err) = locked.and_then(|()| write(arg, &id)) {
+            self.state.lock().disown(|numid| numid >= set);
+            made.drop_set(set);
+            return Err(err);
+        }
+        made.in_set(set).for_each(|e| self.notify(&e.id, EVENT_MASK_ADD));
+        Ok(())
+    }
+
+    fn remove(&self, file: usize, arg: u64) -> Result {
+        let mut made = self.made.lock();
+        self.remove_set(&mut made, file, &read(arg)?)
+    }
+
+    fn remove_set(&self, made: &mut Made, file: usize, id: &snd_ctl_elem_id) -> Result {
+        // EINVAL: an element of the card.
+        let set = made.set_of(self.find(made, id)?.numid)?;
+        if made.in_set(set).any(|e| self.locked_by_other(e.id.numid, file)) {
+            return Err(EBUSY);
+        }
+        for elem in made.in_set(set) {
+            self.state.lock().disown(|numid| numid == elem.id.numid);
+            self.notify(&elem.id, EVENT_MASK_REMOVE);
+        }
+        made.drop_set(set);
         Ok(())
     }
 
@@ -323,24 +421,55 @@ impl Control {
         if on < 0 { write(arg, &(was as i32)) } else { Ok(()) }
     }
 
-    fn tlv(&self, arg: u64) -> Result {
+    /// TLV_READ, TLV_WRITE and TLV_COMMAND: struct snd_ctl_tlv, a numid, a
+    /// length and that many bytes.
+    fn tlv(&self, file: usize, cmd: u32, arg: u64) -> Result {
         let mut header = [0u8; 8];
         copy_from_user(&mut header, arg)?;
-        let (numid, room) = (get32(&header, 0), get32(&header, 4) as usize);
-        if numid == 0 || room < 8 {
+        let (numid, len) = (get32(&header, 0), get32(&header, 4) as usize);
+        let data = arg.wrapping_add(8);
+        if numid == 0 || len < 8 {
             return Err(EINVAL);
         }
-        let elem = self.elems.get(numid as usize - 1).ok_or(ENOENT)?;
-        if elem.tlv.is_empty() {
+        let mut made = self.made.lock();
+        let Some(elem) = self.fixed(numid) else {
+            let elem = made.get(numid)?;
+            let id = elem.id;
+            if cmd == TLV_READ {
+                return elem.read_tlv(data, len);
+            }
+            if cmd != TLV_WRITE {
+                return Err(ENXIO);
+            }
+            if self.locked_by_other(numid, file) {
+                return Err(EPERM);
+            }
+            if let Some(first) = made.write_tlv(numid, data, len)? {
+                let info = if first { EVENT_MASK_INFO } else { 0 };
+                let set = made.set_of(id.numid)?;
+                made.in_set(set).for_each(|e| self.notify(&e.id, EVENT_MASK_TLV | info));
+            }
+            return Ok(());
+        };
+        if cmd != TLV_READ || elem.tlv.is_empty() {
             return Err(ENXIO);
         }
-        if room < elem.tlv.len() * 4 {
+        if len < elem.tlv.len() * 4 {
             return Err(ENOMEM);
         }
         for (i, word) in elem.tlv.iter().enumerate() {
-            write(arg.wrapping_add(8 + i as u64 * 4), word)?;
+            write(data.wrapping_add(i as u64 * 4), word)?;
         }
         Ok(())
+    }
+}
+
+impl State {
+    /// Unlock the elements whose numid `which` takes.
+    fn disown(&mut self, which: impl Fn(u32) -> bool) {
+        while let Some(at) = self.owners.iter().position(|o| which(o.0)) {
+            self.owners.remove(at);
+        }
     }
 }
 
@@ -405,7 +534,7 @@ impl CharDevice for Card {
     fn read(&self, file: usize, to: &mut Iter<'_>) -> Result<usize> {
         let mut done = 0;
         loop {
-            let (numid, mask) = {
+            let (id, mask) = {
                 let mut state = self.control.state.lock();
                 let file = state.files.get_mut(file).and_then(Option::as_mut).ok_or(EBADFD)?;
                 if !file.subscribed {
@@ -420,11 +549,12 @@ impl CharDevice for Card {
                     None => return Err(EAGAIN),
                 }
             };
-            let id = self.control.elems[numid as usize - 1].id(numid);
             let mut event = [0u8; EVENT_LEN];
             put32(&mut event, 4, mask);
             put32(&mut event, 8, id.numid);
             put32(&mut event, 12, id.iface as u32);
+            put32(&mut event, 16, id.device);
+            put32(&mut event, 20, id.subdevice);
             event[24..24 + id.name.len()].copy_from_slice(&id.name);
             put32(&mut event, 24 + id.name.len(), id.index);
             if to.write(&event) != EVENT_LEN {
@@ -450,7 +580,9 @@ impl CharDevice for Card {
             ELEM_LOCK => control.lock(file, arg)?,
             ELEM_UNLOCK => control.unlock(file, arg)?,
             SUBSCRIBE_EVENTS => control.subscribe(file, arg)?,
-            TLV_READ => control.tlv(arg)?,
+            ELEM_ADD | ELEM_REPLACE => control.add(file, arg, cmd == ELEM_REPLACE)?,
+            ELEM_REMOVE => control.remove(file, arg)?,
+            TLV_READ | TLV_WRITE | TLV_COMMAND => control.tlv(file, cmd, arg)?,
             PCM_NEXT_DEVICE => self.next_pcm(arg)?,
             PCM_INFO => self.pcm_info(arg)?,
             // Each device has one subdevice.

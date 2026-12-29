@@ -28,3 +28,14 @@ pub fn put_str(field: &mut [c_uchar], s: &str) {
     let n = s.len().min(field.len() - 1);
     field[..n].copy_from_slice(&s.as_bytes()[..n]);
 }
+
+/// The u32 at byte `off` of a struct of the ABI.
+pub fn get32(raw: &[u8], off: usize) -> u32 {
+    let mut b = [0u8; 4];
+    b.copy_from_slice(&raw[off..off + 4]);
+    u32::from_ne_bytes(b)
+}
+
+pub fn put32(raw: &mut [u8], off: usize, value: u32) {
+    raw[off..off + 4].copy_from_slice(&value.to_ne_bytes());
+}

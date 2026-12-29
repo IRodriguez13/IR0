@@ -265,6 +265,93 @@ int snd_ctl_elems(void)
 	return CONF_PASS;
 }
 
+/* A program adds a volume to the card, as alsa-lib does for one it scales. */
+int snd_ctl_elem_add(void)
+{
+	static const char names[] = "Off\0On\0Automatic";
+	struct snd_ctl_elem_info info;
+	struct snd_ctl_elem_info mode;
+	struct snd_ctl_elem_list list = { 0 };
+	struct snd_ctl_elem_value value;
+	struct snd_ctl_event event;
+	unsigned int tlv[6] = { 0, 16, 1, 8, 1234, 50 };
+	int on = 1;
+	long a;
+	long b;
+
+	OK(a, snd_open(CTL, O_RDWR));
+	OK(b, snd_open(CTL, O_RDWR | O_NONBLOCK));
+	EXPECT(S3(SYS_ioctl, b, SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS, &on), 0);
+	rt_fill(&info, 0, sizeof(info));
+	info.id.iface = SNDRV_CTL_ELEM_IFACE_MIXER;
+	info.type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+	info.access = SNDRV_CTL_ELEM_ACCESS_READWRITE | SNDRV_CTL_ELEM_ACCESS_TLV_READWRITE;
+	info.count = 2;
+	info.value.integer.max = 255;
+	/* It needs a name, and one that the card does not have. */
+	EXPECT_ERR(S3(SYS_ioctl, a, SNDRV_CTL_IOCTL_ELEM_ADD, &info), EINVAL);
+	rt_copy(info.id.name, "Master Volume", 14);
+	EXPECT_ERR(S3(SYS_ioctl, a, SNDRV_CTL_IOCTL_ELEM_ADD, &info), EBUSY);
+	EXPECT_ERR(S3(SYS_ioctl, a, SNDRV_CTL_IOCTL_ELEM_REMOVE, &info.id), EINVAL);
+	rt_copy(info.id.name, "Conf Volume", 12);
+	EXPECT_ERR(S3(SYS_ioctl, a, SNDRV_CTL_IOCTL_ELEM_REMOVE, &info.id), ENOENT);
+	EXPECT(S3(SYS_ioctl, a, SNDRV_CTL_IOCTL_ELEM_ADD, &info), 0);
+	CHECK(info.id.numid > 2);
+	EXPECT(S3(SYS_read, b, &event, sizeof(event)), sizeof(event));
+	CHECK(event.data.elem.mask == SNDRV_CTL_EVENT_MASK_ADD);
+	CHECK(rt_streq((char *)event.data.elem.id.name, "Conf Volume"));
+	EXPECT(S3(SYS_ioctl, b, SNDRV_CTL_IOCTL_ELEM_LIST, &list), 0);
+	CHECK(list.count == 3);
+
+	/* Locked by who made it, until it unlocks it. */
+	rt_fill(&value, 0, sizeof(value));
+	value.id = info.id;
+	value.value.integer.value[1] = 200;
+	EXPECT_ERR(S3(SYS_ioctl, b, SNDRV_CTL_IOCTL_ELEM_WRITE, &value), EPERM);
+	EXPECT(S3(SYS_ioctl, a, SNDRV_CTL_IOCTL_ELEM_UNLOCK, &info.id), 0);
+	EXPECT(S3(SYS_ioctl, b, SNDRV_CTL_IOCTL_ELEM_WRITE, &value), 0);
+	value.value.integer.value[1] = 256;
+	EXPECT_ERR(S3(SYS_ioctl, b, SNDRV_CTL_IOCTL_ELEM_WRITE, &value), EINVAL);
+	EXPECT(S3(SYS_ioctl, a, SNDRV_CTL_IOCTL_ELEM_READ, &value), 0);
+	CHECK(value.value.integer.value[0] == 0 && value.value.integer.value[1] == 200);
+
+	tlv[0] = info.id.numid;
+	EXPECT_ERR(S3(SYS_ioctl, a, SNDRV_CTL_IOCTL_TLV_READ, tlv), ENXIO);
+	EXPECT(S3(SYS_ioctl, a, SNDRV_CTL_IOCTL_TLV_WRITE, tlv), 0);
+	tlv[4] = 0;
+	EXPECT(S3(SYS_ioctl, b, SNDRV_CTL_IOCTL_TLV_READ, tlv), 0);
+	CHECK(tlv[4] == 1234);
+	info.access = 0;
+	EXPECT(S3(SYS_ioctl, b, SNDRV_CTL_IOCTL_ELEM_INFO, &info), 0);
+	CHECK(info.access & SNDRV_CTL_ELEM_ACCESS_USER);
+	CHECK(info.access & SNDRV_CTL_ELEM_ACCESS_TLV_READ);
+
+	/* An enumeration brings its names. */
+	rt_fill(&mode, 0, sizeof(mode));
+	mode.id.iface = SNDRV_CTL_ELEM_IFACE_MIXER;
+	rt_copy(mode.id.name, "Conf Mode", 10);
+	mode.type = SNDRV_CTL_ELEM_TYPE_ENUMERATED;
+	mode.count = 1;
+	mode.value.enumerated.items = 4;
+	mode.value.enumerated.names_ptr = (unsigned long)names;
+	mode.value.enumerated.names_length = sizeof(names);
+	EXPECT_ERR(S3(SYS_ioctl, a, SNDRV_CTL_IOCTL_ELEM_ADD, &mode), EINVAL);
+	mode.value.enumerated.items = 3;
+	EXPECT(S3(SYS_ioctl, a, SNDRV_CTL_IOCTL_ELEM_ADD, &mode), 0);
+	mode.value.enumerated.item = 2;
+	EXPECT(S3(SYS_ioctl, a, SNDRV_CTL_IOCTL_ELEM_INFO, &mode), 0);
+	CHECK(rt_streq(mode.value.enumerated.name, "Automatic"));
+
+	/* Of the program that has it locked, no other removes it. */
+	EXPECT_ERR(S3(SYS_ioctl, b, SNDRV_CTL_IOCTL_ELEM_REMOVE, &mode.id), EBUSY);
+	EXPECT(S1(SYS_close, a), 0);
+	EXPECT(S3(SYS_ioctl, b, SNDRV_CTL_IOCTL_ELEM_REMOVE, &mode.id), 0);
+	EXPECT(S3(SYS_ioctl, b, SNDRV_CTL_IOCTL_ELEM_REMOVE, &info.id), 0);
+	EXPECT_ERR(S3(SYS_ioctl, b, SNDRV_CTL_IOCTL_ELEM_READ, &value), ENOENT);
+	EXPECT(S1(SYS_close, b), 0);
+	return CONF_PASS;
+}
+
 /* The configuration space narrows as Linux narrows it. */
 int snd_pcm_hw_params(void)
 {

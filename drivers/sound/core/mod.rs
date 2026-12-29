@@ -5,6 +5,7 @@
 
 pub mod control;
 mod ioctl;
+mod made;
 pub mod params;
 pub mod pcm;
 mod pcm_dev;

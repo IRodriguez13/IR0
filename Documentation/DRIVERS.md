@@ -58,11 +58,13 @@ IR0 uses a centralized registry and bootstrap path for core and optional drivers
   `prepare`, `trigger`, `pointer`), an `ElemOps` for its volumes, and calls
   `Stream::period_elapsed()` from its interrupt. It never sees a user address
   or an ioctl.
+- `control.rs` has the elements of the card, `made.rs` those that programs add
+  (alsa-lib keeps there a volume that it scales itself).
 - `drivers/sound/dummy.rs` is a card without hardware (Linux snd-dummy), only
   there with `snd_dummy.enable=1`; the conformance runs boot with it.
 - Not there: linked streams (LINK), non-interleaved access, read(2) and
-  write(2) on a PCM, ioctls of 32-bit programs, user-made controls, the
-  global timer.
+  write(2) on a PCM, ioctls of 32-bit programs, the global
+  timer.
 
 ## Audio (SB16 / Adlib)
 

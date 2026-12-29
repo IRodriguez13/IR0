@@ -547,6 +547,7 @@ impl Stream {
             if rt.state != State::Open {
                 self.stop(&mut rt, State::Setup);
             }
+            self.period_ns.store(0, Ordering::Relaxed);
             rt.config.take()
         };
         if last.is_some() {
@@ -691,6 +692,7 @@ impl Stream {
             self.ops.hw_free();
             let mut rt = self.rt.lock();
             rt.config = None;
+            self.period_ns.store(0, Ordering::Relaxed);
             self.set_state(&mut rt, State::Open);
             Ok(())
         })

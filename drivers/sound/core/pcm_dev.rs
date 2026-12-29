@@ -4,7 +4,7 @@
 use crate::chrdev::{Access, CharDevice, Dir as Side, POLLERR, POLLIN, POLLOUT, POLLRDNORM, POLLWRNORM};
 use crate::errno::{Errno, Result, EAGAIN, EBADFD, EBUSY, EINVAL, ENOSYS, ENOTTY, ENXIO};
 use crate::page::{Frame, PAGE_SIZE};
-use crate::snd::ioctl::{io, ior, iow, iowr, put_str};
+use crate::snd::ioctl::{get32, io, ior, iow, iowr, put_str};
 use crate::snd::params::{HwParams, RAW_LEN};
 use crate::snd::pcm::{Dir, Positions, Stream};
 use crate::sound::{
@@ -111,7 +111,7 @@ impl Stream {
     fn do_sync_ptr(&self, arg: u64) -> Result {
         let mut raw = [0u8; SYNC_PTR_LEN];
         copy_from_user(&mut raw, arg)?;
-        let flags = crate::snd::params::get32(&raw, 0);
+        let flags = get32(&raw, 0);
         let appl = (flags & SYNC_PTR_APPL == 0).then(|| get64(&raw, SYNC_CONTROL));
         let avail_min = (flags & SYNC_PTR_AVAIL_MIN == 0).then(|| get64(&raw, SYNC_CONTROL + 8));
         self.sync_ptr(flags & SYNC_PTR_HWSYNC != 0, appl, avail_min)?.store(&mut raw);

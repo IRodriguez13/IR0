@@ -6,6 +6,7 @@
 //! picks one value of each.
 
 use crate::errno::{Result, EINVAL};
+use crate::snd::ioctl::{get32, put32};
 use crate::snd::pcm::{Hardware, ACCESS_MMAP_INTERLEAVED, ACCESS_RW_INTERLEAVED};
 
 // SNDRV_PCM_HW_PARAM_*: the sets of numbers, then the ranges.
@@ -329,16 +330,6 @@ impl Interval {
         put32(raw, 4, self.max);
         put32(raw, 8, bits);
     }
-}
-
-pub fn get32(raw: &[u8], off: usize) -> u32 {
-    let mut b = [0u8; 4];
-    b.copy_from_slice(&raw[off..off + 4]);
-    u32::from_ne_bytes(b)
-}
-
-pub fn put32(raw: &mut [u8], off: usize, value: u32) {
-    raw[off..off + 4].copy_from_slice(&value.to_ne_bytes());
 }
 
 /// How one parameter follows from others.
