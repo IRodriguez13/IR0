@@ -1122,8 +1122,7 @@ static int name_move(struct vfs_name *old, struct vfs_name *new)
     ret = inode_rename(name_dir(old), old->nd.last, name_dir(new), new->nd.last);
     if (ret != 0)
         return ret;
-    d_drop_tree(old->dentry);
-    (void)name_reload(new);
+    d_move(old->dentry, new->dentry);
     fsnotify_move(old->path, new->path, &obj, &gone);
     return 0;
 }

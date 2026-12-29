@@ -259,7 +259,6 @@ void chroot_fs_refs(const struct path *old_root, const struct path *new_root)
  */
 int d_absolute_path(const struct path *path, char *buf, size_t size)
 {
-	const struct dentry *d;
 	const char *mp = "/";
 	size_t pos = size;
 	size_t mlen;
@@ -271,18 +270,11 @@ int d_absolute_path(const struct path *path, char *buf, size_t size)
 	vfs_fs_op_acquire();
 	if (path->mnt && path->dentry)
 	{
-		for (d = path->dentry; d != path->mnt->mnt_root && d->d_parent;
-		     d = d->d_parent)
-		{
-			if (pos < d->d_namelen + 1)
-			{
-				ret = -ENAMETOOLONG;
-				goto out;
-			}
-			pos -= d->d_namelen;
-			memcpy(buf + pos, d->d_name, d->d_namelen);
-			buf[--pos] = '/';
-		}
+		ret = dentry_path(path->dentry, path->mnt->mnt_root, buf, pos);
+		if (ret < 0)
+			goto out;
+		pos = (size_t)ret;
+		ret = 0;
 		mp = path->mnt->path;
 	}
 	mlen = strlen(mp);

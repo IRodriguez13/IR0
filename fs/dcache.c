@@ -14,6 +14,7 @@
  */
 
 #include <ir0/dcache.h>
+#include <ir0/errno.h>
 #include <ir0/inode.h>
 #include <ir0/kmem.h>
 #include <ir0/spinlock.h>
@@ -105,6 +106,35 @@ static int d_unhash(struct dentry *d)
 	return --d->d_count == 0;
 }
 
+static void d_free(struct dentry *d)
+{
+	if (d->d_name != d->d_iname)
+		kfree(d->d_name);
+	kfree(d);
+}
+
+/* A dentry of no directory yet, or NULL. */
+static struct dentry *d_alloc(struct super_block *sb, const char *name,
+			      size_t len)
+{
+	struct dentry *d = kcalloc(1, sizeof(*d));
+
+	if (!d)
+		return NULL;
+	d->d_name = len < DNAME_INLINE_LEN ? d->d_iname : kmalloc(len + 1);
+	if (!d->d_name)
+	{
+		kfree(d);
+		return NULL;
+	}
+	memcpy(d->d_name, name, len);
+	d->d_name[len] = '\0';
+	d->d_namelen = len;
+	d->d_sb = sb;
+	d->d_count = 1;
+	return d;
+}
+
 /* Free @d, whose last reference went, then drop its parent's. No lock held. */
 static void d_kill(struct dentry *d)
 {
@@ -114,7 +144,7 @@ static void d_kill(struct dentry *d)
 		unsigned long flags;
 
 		iput(d->d_inode);
-		kfree(d);
+		d_free(d);
 		if (!parent)
 			return;
 		flags = ir0_spin_lock_irqsave(&dcache_lock);
@@ -141,12 +171,9 @@ struct dentry *d_alloc_root(struct inode *inode)
 
 	if (!inode)
 		return NULL;
-	d = kcalloc(1, sizeof(*d) + 1);
-	if (!d)
-		return NULL;
-	d->d_sb = inode->i_sb;
-	d->d_inode = inode;
-	d->d_count = 1;
+	d = d_alloc(inode->i_sb, "", 0);
+	if (d)
+		d->d_inode = inode;
 	return d;
 }
 
@@ -231,6 +258,25 @@ static struct dentry *d_evict_one(const struct dentry *keep)
 	return NULL;
 }
 
+/*
+ * dcache_lock held. Put @d where d_lookup() finds it, if its filesystem is
+ * cached: only a name under a reachable parent is worth keeping.
+ */
+static void d_rehash(struct dentry *d)
+{
+	unsigned int b = d->d_hash % DCACHE_BUCKETS;
+
+	if ((d->d_sb->s_flags & SB_NOCACHE) ||
+	    (!(d->d_parent->d_flags & DCACHE_HASHED) && d->d_parent->d_parent))
+		return;
+	d->d_hnext = dcache[b];
+	dcache[b] = d;
+	d->d_flags |= DCACHE_HASHED;
+	d->d_count++;
+	d_lru_add(d);
+	dcache_nr++;
+}
+
 struct dentry *d_add(struct dentry *parent, const char *name, size_t len,
 		     struct inode *inode)
 {
@@ -245,19 +291,15 @@ struct dentry *d_add(struct dentry *parent, const char *name, size_t len,
 		iput(inode);
 		return NULL;
 	}
-	d = kcalloc(1, sizeof(*d) + len + 1);
+	d = d_alloc(parent->d_sb, name, len);
 	if (!d)
 	{
 		iput(inode);
 		return NULL;
 	}
 	d->d_parent = parent;
-	d->d_sb = parent->d_sb;
 	d->d_inode = inode;
-	d->d_count = 1;
 	d->d_hash = hash;
-	d->d_namelen = len;
-	memcpy(d->d_name, name, len);
 
 	flags = ir0_spin_lock_irqsave(&dcache_lock);
 	found = d_find(parent, name, len, hash);
@@ -267,25 +309,13 @@ struct dentry *d_add(struct dentry *parent, const char *name, size_t len,
 		found->d_count++;
 		ir0_spin_unlock_irqrestore(&dcache_lock, flags);
 		iput(inode);
-		kfree(d);
+		d_free(d);
 		return found;
 	}
 	parent->d_count++;
-	/* Only a name under a reachable parent is worth keeping. */
-	if (!(d->d_sb->s_flags & SB_NOCACHE) &&
-	    ((parent->d_flags & DCACHE_HASHED) || !parent->d_parent))
-	{
-		unsigned int b = hash % DCACHE_BUCKETS;
-
-		d->d_hnext = dcache[b];
-		dcache[b] = d;
-		d->d_flags |= DCACHE_HASHED;
-		d->d_count++;
-		d_lru_add(d);
-		dcache_nr++;
-		if (dcache_nr > DCACHE_MAX)
-			victim = d_evict_one(d);
-	}
+	d_rehash(d);
+	if (dcache_nr > DCACHE_MAX)
+		victim = d_evict_one(d);
 	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
 	d_kill_list(victim);
 	return d;
@@ -302,27 +332,98 @@ static int d_is_below(const struct dentry *d, const struct dentry *ancestor)
 	return 0;
 }
 
-void d_drop_tree(struct dentry *dentry)
+/* dcache_lock held. Unhash @top and what is below; returns what to kill. */
+static struct dentry *d_unhash_tree(struct dentry *top)
 {
 	struct dentry *kill = NULL;
-	struct dentry *d;
 	struct dentry *next;
-	unsigned long flags;
+	struct dentry *d;
 
-	if (!dentry)
-		return;
-	flags = ir0_spin_lock_irqsave(&dcache_lock);
 	for (d = dcache_lru_head; d; d = next)
 	{
 		next = d->d_lru_next;
-		if (d_is_below(d, dentry) && d_unhash(d))
+		if (d_is_below(d, top) && d_unhash(d))
 		{
 			d->d_hnext = kill;
 			kill = d;
 		}
 	}
+	return kill;
+}
+
+void d_drop_tree(struct dentry *dentry)
+{
+	struct dentry *kill;
+	unsigned long flags;
+
+	if (!dentry)
+		return;
+	flags = ir0_spin_lock_irqsave(&dcache_lock);
+	kill = d_unhash_tree(dentry);
 	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
 	d_kill_list(kill);
+}
+
+/* dcache_lock held. Each of @a and @b has the name of the other. */
+static void d_swap_names(struct dentry *a, struct dentry *b)
+{
+	char iname[DNAME_INLINE_LEN];
+	char *a_name = a->d_name == a->d_iname ? b->d_iname : a->d_name;
+	char *b_name = b->d_name == b->d_iname ? a->d_iname : b->d_name;
+	size_t len = a->d_namelen;
+
+	memcpy(iname, a->d_iname, sizeof(iname));
+	memcpy(a->d_iname, b->d_iname, sizeof(iname));
+	memcpy(b->d_iname, iname, sizeof(iname));
+	a->d_name = b_name;
+	b->d_name = a_name;
+	a->d_namelen = b->d_namelen;
+	b->d_namelen = len;
+}
+
+void d_move(struct dentry *dentry, struct dentry *target)
+{
+	struct dentry *parent;
+	struct dentry *kill;
+	unsigned long flags;
+
+	flags = ir0_spin_lock_irqsave(&dcache_lock);
+	kill = d_unhash_tree(target);
+	/* The caller holds both: neither goes here. */
+	(void)d_unhash(dentry);
+	d_swap_names(dentry, target);
+	parent = dentry->d_parent;
+	dentry->d_parent = target->d_parent;
+	target->d_parent = parent;
+	dentry->d_hash = d_hash_of(dentry->d_parent, dentry->d_name,
+				   dentry->d_namelen);
+	d_rehash(dentry);
+	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
+	d_kill_list(kill);
+}
+
+int dentry_path(const struct dentry *dentry, const struct dentry *root,
+		char *buf, size_t size)
+{
+	const struct dentry *d;
+	unsigned long flags;
+	size_t pos = size;
+	int ret = 0;
+
+	flags = ir0_spin_lock_irqsave(&dcache_lock);
+	for (d = dentry; d != root && d->d_parent; d = d->d_parent)
+	{
+		if (pos < d->d_namelen + 1)
+		{
+			ret = -ENAMETOOLONG;
+			break;
+		}
+		pos -= d->d_namelen;
+		memcpy(buf + pos, d->d_name, d->d_namelen);
+		buf[--pos] = '/';
+	}
+	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
+	return ret != 0 ? ret : (int)pos;
 }
 
 void d_prune_sb(struct super_block *sb)

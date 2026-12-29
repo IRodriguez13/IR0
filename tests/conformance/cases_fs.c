@@ -4027,3 +4027,74 @@ int fs_rename_replaces(void)
 	}
 	return CONF_PASS;
 }
+
+/* The name of the current directory ends with @want. */
+static int cwd_ends(const char *want)
+{
+	char cwd[256];
+	long n = S2(SYS_getcwd, cwd, sizeof(cwd));
+	long len = (long)rt_strlen(want);
+
+	return n > len && rt_streq(cwd + n - 1 - len, want);
+}
+
+/* A name longer than any kept inside a dentry, and one that MINIX takes. */
+#define CWD_LONG "a-name-that-is-longer-than-forty-characters-for-sure"
+#define CWD_SHORT "of-the-root"
+#define RENAME_CWD_IN(name) \
+	rename_cwd_in("a/" name, "b/moved/" name, "b/moved/" name "/sub")
+
+static int rename_cwd_in(const char *in_a, const char *moved, const char *sub)
+{
+	char home[256];
+	struct stat st;
+	long fd;
+
+	OK(fd, S2(SYS_getcwd, home, sizeof(home)));
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t/a", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t/b", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t/a/in", 0755), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "t", O_RDONLY | O_DIRECTORY, 0));
+	EXPECT(S1(SYS_chdir, "t/a/in"), 0);
+	/* The directory itself. */
+	EXPECT(S4(SYS_renameat, fd, "a/in", fd, in_a), 0);
+	CHECK(cwd_ends(in_a));
+	/* One above it, to another parent. */
+	EXPECT(S4(SYS_renameat, fd, "a", fd, "b/moved"), 0);
+	CHECK(cwd_ends(moved));
+	/* Relative names go on from there. */
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "sub", 0755), 0);
+	EXPECT(S4(SYS_newfstatat, fd, sub, &st, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "../../../b", &st, 0), 0);
+	EXPECT(S4(SYS_newfstatat, fd, "a", &st, 0), -ENOENT);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "sub", AT_REMOVEDIR), 0);
+	EXPECT(S4(SYS_renameat, fd, moved, fd, "short"), 0);
+	CHECK(cwd_ends("/t/short"));
+	EXPECT(S1(SYS_chdir, home), 0);
+	EXPECT(S3(SYS_unlinkat, fd, "short", AT_REMOVEDIR), 0);
+	EXPECT(S3(SYS_unlinkat, fd, "b/moved", AT_REMOVEDIR), 0);
+	EXPECT(S3(SYS_unlinkat, fd, "b", AT_REMOVEDIR), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/*
+ * The current directory of a process, or one above it, is renamed: getcwd(2)
+ * gives the new name and relative names still work. On the root and tmpfs.
+ */
+int fs_rename_cwd(void)
+{
+	int r;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t", 0755), 0);
+	r = RENAME_CWD_IN(CWD_SHORT);
+	if (r == CONF_PASS && S5(SYS_mount, "none", "t", "tmpfs", 0, 0) == 0)
+	{
+		r = RENAME_CWD_IN(CWD_LONG);
+		if (r == CONF_PASS)
+			EXPECT(S2(SYS_umount2, "t", 0), 0);
+	}
+	if (r == CONF_PASS)
+		EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t", AT_REMOVEDIR), 0);
+	return r;
+}

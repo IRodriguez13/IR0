@@ -19,6 +19,9 @@ struct super_block;
 /* d_flags */
 #define DCACHE_HASHED 1u /* reachable by d_lookup(); the hash holds a ref */
 
+/* Names up to this long, with their NUL, live in the dentry itself. */
+#define DNAME_INLINE_LEN 40
+
 /*
  * One name in one directory of a filesystem with inode operations. A
  * positive dentry holds a reference on its inode; a negative one
@@ -26,8 +29,11 @@ struct super_block;
  * a reference on its parent, so the chain to the root of its filesystem
  * stays valid while it lives. A mount root has no parent.
  *
- * dcache_lock (fs/dcache.c) guards the hash, the LRU, d_count and
- * d_flags; the rest is fixed for the dentry's life.
+ * A directory has one dentry while anything holds it: a rename moves it, with
+ * all that is below.
+ *
+ * dcache_lock (fs/dcache.c) guards everything but d_sb and d_inode, which are
+ * fixed for the dentry's life.
  */
 struct dentry
 {
@@ -41,7 +47,8 @@ struct dentry
 	struct dentry *d_lru_prev;
 	struct dentry *d_lru_next;
 	size_t d_namelen;
-	char d_name[];
+	char *d_name; /* d_iname, or its own memory for a long one */
+	char d_iname[DNAME_INLINE_LEN];
 };
 
 /*
@@ -70,6 +77,20 @@ void dput(struct dentry *dentry);
  * d_invalidate()): the name changed in the filesystem.
  */
 void d_drop_tree(struct dentry *dentry);
+
+/*
+ * @dentry is the name @target was, of the same filesystem, and @target, with
+ * whatever it held, is out of the cache (Linux d_move()).
+ */
+void d_move(struct dentry *dentry, struct dentry *target);
+
+/*
+ * The names from @root, or the root of the filesystem, down to @dentry, each
+ * after a '/', at the end of the @size bytes of @buf. Returns where they
+ * start, or -ENAMETOOLONG.
+ */
+int dentry_path(const struct dentry *dentry, const struct dentry *root,
+		char *buf, size_t size);
 
 /* Forget every cached name of @sb (umount, shrink_dcache_sb()). */
 void d_prune_sb(struct super_block *sb);
