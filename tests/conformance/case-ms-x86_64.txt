@@ -817,3 +817,11 @@ x86_seg_ptrace 55
 x86_ldt_churn 263
 x86_seg_core_dump 60
 x86_exec_registers 7
+x86_ia32_static 8
+x86_ia32_start 7
+x86_ia32_address_limit 9
+x86_ia32_children 8
+x86_ia32_interpreter 14
+x86_ia32_bad_elf 400
+x86_int80_from_64bit 6
+x86_ia32_restart 260

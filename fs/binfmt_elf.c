@@ -25,6 +25,7 @@
 #include <ir0/ktm/klog.h>
 #include <ir0/pmm.h>
 #include <ir0/clock.h>
+#include <ir0/compat.h>
 #include <ir0/copy_user.h>
 #include <ir0/mm_struct.h>
 #include <ir0/oops.h>
@@ -96,6 +97,7 @@ struct exec_setid
 struct exec_image
 {
 	struct file *file;
+	int compat; /* a 32-bit file, its headers widened */
 	struct elf64_hdr hdr;
 	struct elf64_phdr *phdrs;
 };
@@ -283,19 +285,57 @@ fail:
     return NULL;
 }
 
+/* The program headers of a 32-bit file, as the 64-bit ones of @image. */
+static int elf32_read_phdrs(struct exec_image *image)
+{
+	size_t size = (size_t)image->hdr.e_phnum * sizeof(struct elf32_phdr);
+	uint8_t *raw __free(kfree) = kmalloc(size);
+	int ret;
+
+	if (!raw)
+		return -ENOMEM;
+	ret = exec_read(image->file, raw, size, image->hdr.e_phoff);
+	if (ret != 0)
+		return ret;
+	ret = elf32_widen_phdrs(raw, size, (uint8_t *)image->phdrs,
+				(size_t)image->hdr.e_phnum *
+					sizeof(struct elf64_phdr));
+	return ret < 0 ? ret : 0;
+}
+
+/* 0 when this CPU runs @hdr, of a file of the class of @image. */
+static int elf_check_arch(const struct exec_image *image,
+			  const struct elf64_hdr *hdr)
+{
+	return (image->compat ? compat_elf_check_arch(hdr->e_machine) :
+				elf_machine_supported(hdr->e_machine)) ?
+		       0 : -ENOEXEC;
+}
+
 /* Read the headers of @image. -ENOEXEC when it is nothing this CPU runs. */
 static int elf_read_headers(struct exec_image *image)
 {
 	struct elf64_hdr *hdr = &image->hdr;
+	uint8_t raw[sizeof(*hdr)];
 	size_t size;
-	int ret = exec_read(image->file, hdr, sizeof(*hdr), 0);
+	int ret = exec_read(image->file, raw, sizeof(raw), 0);
 
 	if (ret != 0)
 		return ret;
-	if (memcmp(hdr->e_ident, ELFMAG, SELFMAG) != 0 ||
-	    hdr->e_ident[EI_CLASS] != ELFCLASS64 ||
-	    (hdr->e_type != ET_EXEC && hdr->e_type != ET_DYN) ||
-	    !elf_machine_supported(hdr->e_machine) ||
+	if (memcmp(raw, ELFMAG, SELFMAG) != 0)
+		return -ENOEXEC;
+	image->compat = raw[EI_CLASS] == ELFCLASS32;
+	if (image->compat)
+		ret = elf32_widen_ehdr(raw, sizeof(raw), (uint8_t *)hdr,
+				       sizeof(*hdr));
+	else if (raw[EI_CLASS] == ELFCLASS64)
+		memcpy(hdr, raw, sizeof(*hdr));
+	else
+		return -ENOEXEC;
+	if (ret < 0)
+		return ret;
+	if ((hdr->e_type != ET_EXEC && hdr->e_type != ET_DYN) ||
+	    elf_check_arch(image, hdr) != 0 ||
 	    hdr->e_phentsize != sizeof(struct elf64_phdr))
 		return -ENOEXEC;
 	size = (size_t)hdr->e_phnum * sizeof(struct elf64_phdr);
@@ -304,8 +344,10 @@ static int elf_read_headers(struct exec_image *image)
 	image->phdrs = kmalloc(size);
 	if (!image->phdrs)
 		return -ENOMEM;
-	return exec_read(image->file, image->phdrs, size, hdr->e_phoff) == 0 ?
-		       0 : -ENOEXEC;
+	ret = image->compat ? elf32_read_phdrs(image) :
+			      exec_read(image->file, image->phdrs, size,
+					hdr->e_phoff);
+	return ret == 0 || ret == -ENOMEM ? ret : -ENOEXEC;
 }
 
 static uint64_t elf_page_down(uint64_t va)
@@ -463,7 +505,9 @@ static void elf_set_layout(struct mm_layout *layout,
 static int elf_map_program(process_t *p, struct exec_program *prog)
 {
 	const struct exec_image *image = &prog->main;
-	uint64_t bias = image->hdr.e_type == ET_DYN ? IR0_ARCH_ELF_ET_DYN_BASE : 0;
+	uint64_t base = image->compat ? COMPAT_ELF_ET_DYN_BASE :
+					IR0_ARCH_ELF_ET_DYN_BASE;
+	uint64_t bias = image->hdr.e_type == ET_DYN ? base : 0;
 	uint64_t start;
 	uint64_t end;
 	int ret = elf_map_image(p, image, bias);
@@ -528,6 +572,13 @@ static void exec_set_comm(process_t *proc, const char *filename)
 	proc->comm[sizeof(proc->comm) - 1] = '\0';
 }
 
+/* Write @value as a word of the program: @word bytes of it. */
+static int elf_put_word(address_space_root_t root, uint64_t va, uint64_t value,
+			size_t word)
+{
+	return copy_to_user_mm(root, va, &value, word);
+}
+
 /**
  * elf_setup_stack - argc/argv/envp + auxv (SysV ABI stack; ISA-neutral).
  * @process: Process to set up stack for
@@ -541,18 +592,23 @@ static void exec_set_comm(process_t *proc, const char *filename)
 static int elf_setup_stack(process_t *process, char *const argv[], char *const envp[],
                            const struct exec_program *prog, const char *filename)
 {
+    const size_t word = prog->main.compat ? sizeof(compat_uptr_t) :
+                                            sizeof(uint64_t);
+    const char *platform = prog->main.compat ? COMPAT_ELF_PLATFORM :
+                                               get_arch_uname_machine();
     int vdso_ok;
 
     if (!process || process->mode != USER_MODE)
         return -1;
 
-    vdso_ok = (vdso_map(process) == 0);
-    if (!vdso_ok)
+    /* The vDSO and the trampoline are code of the kernel's own ABI. */
+    vdso_ok = !prog->main.compat && vdso_map(process) == 0;
+    if (!vdso_ok && !prog->main.compat)
     {
         klog_debug("ELF", "vDSO map failed (continuing without AT_SYSINFO_EHDR)");
     }
     /* -ENOSYS: the ISA requires SA_RESTORER (x86-64), nothing to map. */
-    if (sigtramp_map(process) < 0 && sigtramp_addr() != 0)
+    if (!prog->main.compat && sigtramp_map(process) < 0 && sigtramp_addr() != 0)
         klog_debug("ELF", "sigreturn trampoline map failed");
 
     /* Count arguments; sys_exec() bounded them by the argument space. */
@@ -615,17 +671,17 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
     
     if (elf_stack_add_size(&strings_size, strlen(filename) + 1) != 0 ||
         elf_stack_add_size(&strings_size,
-                           strlen(get_arch_uname_machine()) + 1) != 0)
+                           strlen(platform) + 1) != 0)
         return -E2BIG;
 
     /* Total size: argc slot + argv[] + envp[] + auxv[] + strings + alignment */
-    stack_size = sizeof(uint64_t);
+    stack_size = word;
     if (elf_stack_add_size(&stack_size,
-                           (size_t)(argc + 1) * sizeof(uint64_t)) != 0 ||
+                           (size_t)(argc + 1) * word) != 0 ||
         elf_stack_add_size(&stack_size,
-                           (size_t)(envc + 1) * sizeof(uint64_t)) != 0 ||
+                           (size_t)(envc + 1) * word) != 0 ||
         elf_stack_add_size(&stack_size,
-                           (size_t)ELF_AUXV_PAIRS * 2 * sizeof(uint64_t)) != 0 ||
+                           (size_t)ELF_AUXV_PAIRS * 2 * word) != 0 ||
         elf_stack_add_size(&stack_size, ELF_AT_RANDOM_BYTES) != 0 ||
         elf_stack_add_size(&stack_size, strings_size) != 0 ||
         elf_stack_add_size(&stack_size, 16) != 0)
@@ -689,10 +745,10 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
     mmap_write_unlock(process->mm);
 
     argc_slot = stack_base;
-    argv_array = argc_slot + sizeof(uint64_t);
-    envp_array = argv_array + (argc + 1) * sizeof(uint64_t);
-    auxv_base = envp_array + (envc + 1) * sizeof(uint64_t);
-    random_base = auxv_base + ELF_AUXV_PAIRS * 2 * sizeof(uint64_t);
+    argv_array = argc_slot + word;
+    envp_array = argv_array + (argc + 1) * word;
+    auxv_base = envp_array + (envc + 1) * word;
+    random_base = auxv_base + ELF_AUXV_PAIRS * 2 * word;
     strings_base = random_base + ELF_AT_RANDOM_BYTES;
 
     /* Copy argv/env strings into userspace */
@@ -748,8 +804,8 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
     }
     /* Linux ELF_PLATFORM, after the name: what uname(2) calls the machine. */
     platform_ptr = current_string_ptr + strlen(filename) + 1;
-    if (copy_to_user_mm(root, platform_ptr, get_arch_uname_machine(),
-                        strlen(get_arch_uname_machine()) + 1) != 0)
+    if (copy_to_user_mm(root, platform_ptr, platform,
+                        strlen(platform) + 1) != 0)
     {
         kfree(argv_ptrs);
         kfree(envp_ptrs);
@@ -758,8 +814,7 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
 
     /* argc at [RSP+0] per SysV ABI process entry stack contract. */
     {
-        uint64_t argc_q = (uint64_t)argc;
-        if (copy_to_user_mm(root, argc_slot, &argc_q, sizeof(uint64_t)) != 0)
+        if (elf_put_word(root, argc_slot, (uint64_t)argc, word) != 0)
         {
             kfree(argv_ptrs);
             kfree(envp_ptrs);
@@ -770,11 +825,8 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
     /* argv[] */
     for (int i = 0; i < argc; i++)
     {
-        uint64_t ptr = argv_ptrs[i];
-
-        if (copy_to_user_mm(root,
-                argv_array + (size_t)i * sizeof(uint64_t),
-                &ptr, sizeof(uint64_t)) != 0)
+        if (elf_put_word(root, argv_array + (size_t)i * word,
+                         argv_ptrs[i], word) != 0)
         {
             kfree(argv_ptrs);
             kfree(envp_ptrs);
@@ -783,11 +835,8 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
     }
 
     {
-        uint64_t zero = 0;
-
-        if (copy_to_user_mm(root,
-                argv_array + (size_t)argc * sizeof(uint64_t),
-                &zero, sizeof(uint64_t)) != 0)
+        if (elf_put_word(root, argv_array + (size_t)argc * word, 0,
+                         word) != 0)
         {
             kfree(argv_ptrs);
             kfree(envp_ptrs);
@@ -798,11 +847,8 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
     /* envp[] */
     for (int i = 0; i < envc; i++)
     {
-        uint64_t ptr = envp_ptrs[i];
-
-        if (copy_to_user_mm(root,
-                envp_array + (size_t)i * sizeof(uint64_t),
-                &ptr, sizeof(uint64_t)) != 0)
+        if (elf_put_word(root, envp_array + (size_t)i * word,
+                         envp_ptrs[i], word) != 0)
         {
             kfree(argv_ptrs);
             kfree(envp_ptrs);
@@ -811,11 +857,8 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
     }
 
     {
-        uint64_t zero = 0;
-
-        if (copy_to_user_mm(root,
-                envp_array + (size_t)envc * sizeof(uint64_t),
-                &zero, sizeof(uint64_t)) != 0)
+        if (elf_put_word(root, envp_array + (size_t)envc * word, 0,
+                         word) != 0)
         {
             kfree(argv_ptrs);
             kfree(envp_ptrs);
@@ -848,7 +891,8 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
             uint64_t a_val;
         } auxv[ELF_AUXV_PAIRS] = {
             { AT_PHDR, prog->at_phdr },
-            { AT_PHENT, sizeof(struct elf64_phdr) },
+            { AT_PHENT, prog->main.compat ? sizeof(struct elf32_phdr) :
+                                            sizeof(struct elf64_phdr) },
             { AT_PHNUM, prog->main.hdr.e_phnum },
             { AT_UID, from_kuid_munged(process->user_ns, process->uid) },
             { AT_EUID, from_kuid_munged(process->user_ns, process->euid) },
@@ -878,13 +922,10 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
             memcpy(process->mm->saved_auxv, auxv, sizeof(auxv));
         for (i = 0; i < ELF_AUXV_PAIRS; i++)
         {
-            uint64_t off = i * 2 * sizeof(uint64_t);
+            uint64_t pair = auxv_base + i * 2 * word;
 
-            if (copy_to_user_mm(root, auxv_base + off,
-                    &auxv[i].a_type, sizeof(uint64_t)) != 0 ||
-                copy_to_user_mm(root,
-                    auxv_base + off + sizeof(uint64_t),
-                    &auxv[i].a_val, sizeof(uint64_t)) != 0)
+            if (elf_put_word(root, pair, auxv[i].a_type, word) != 0 ||
+                elf_put_word(root, pair + word, auxv[i].a_val, word) != 0)
             {
                 kfree(argv_ptrs);
                 kfree(envp_ptrs);
@@ -910,10 +951,14 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
     syscall_frame_set_sp(&process->syscall_frame, argc_slot);
     task_set_frame_pointer(&process->task, argc_slot);
 
+    /* i386 starts with them at 0: EDX is a function for its atexit(). */
     /* SysV entry: arg0=argc, arg1=argv, arg2=envp (x86 rdi/rsi/rdx, ARM x0/x1/x2). */
-    task_set_arg0(&process->task, (uint64_t)argc);
-    task_set_arg1(&process->task, argv_array);
-    task_set_arg2(&process->task, envp_array);
+    if (!prog->main.compat)
+    {
+        task_set_arg0(&process->task, (uint64_t)argc);
+        task_set_arg1(&process->task, argv_array);
+        task_set_arg2(&process->task, envp_array);
+    }
     process->exec_envp_user = envp_array;
 
     kfree(argv_ptrs);
@@ -1122,6 +1167,8 @@ static int exec_open_interp(struct exec_program *prog)
 	if (ret != 0)
 		return ret;
 	ret = elf_read_headers(&prog->interp);
+	if (ret == 0 && prog->interp.compat != prog->main.compat)
+		ret = -ENOEXEC;
 	return ret == -ENOEXEC ? -ELIBBAD : ret;
 }
 
@@ -1150,9 +1197,10 @@ static int exec_program_load(struct exec_program *prog, const char *path,
 	return prog->path ? 0 : -ENOMEM;
 }
 
-/* Empty the address space for @exe: no mapping, no heap, a fresh stack. */
-static int exec_flush_mm(process_t *proc, struct file *exe)
+/* Empty the address space for @image: no mapping, no heap, a fresh stack. */
+static int exec_flush_mm(process_t *proc, const struct exec_image *image)
 {
+	uint64_t stack_top = image->compat ? COMPAT_TASK_SIZE : USER_STACK_TOP;
 	struct file *old;
 	long ret;
 
@@ -1162,10 +1210,12 @@ static int exec_flush_mm(process_t *proc, struct file *exe)
 	vma_free_list(process_mmap_list(proc));
 	process_mm_set_mmap_list(proc, NULL);
 	old = proc->mm->exe_file;
-	proc->mm->exe_file = get_file(exe);
+	proc->mm->exe_file = get_file(image->file);
+	proc->mm->task_size = image->compat ? COMPAT_TASK_SIZE :
+					      mm_user_va_end();
 	process_set_heap_start(proc, 0);
 	process_set_heap_end(proc, 0);
-	process_set_stack_layout(proc, USER_STACK_TOP - USER_STACK_SIZE,
+	process_set_stack_layout(proc, stack_top - USER_STACK_SIZE,
 				 USER_STACK_SIZE);
 	ret = mm_mmap_region(proc, NULL, process_stack_start(proc),
 			     process_stack_size(proc), PROT_READ | PROT_WRITE,
@@ -1183,6 +1233,7 @@ static int exec_program_setup(process_t *proc, struct exec_program *prog,
 {
 	int ret;
 
+	set_personality(proc, prog->main.compat);
 	mmap_write_lock(proc->mm);
 	ret = elf_map_program(proc, prog);
 	mmap_write_unlock(proc->mm);
@@ -1214,7 +1265,7 @@ int kexecve(const char *path, char *const argv[], char *const envp[])
 	if (ret == 0)
 		ret = process_set_exe_path(process, prog.path);
 	if (ret == 0)
-		ret = exec_flush_mm(process, prog.main.file);
+		ret = exec_flush_mm(process, &prog.main);
 	if (ret == 0)
 		ret = exec_program_setup(process, &prog, path, argv, envp);
 	exec_program_release(&prog);
@@ -1285,7 +1336,7 @@ int exec_replace_current(const char *path, const char *filename,
 	do_close_on_exec(proc->files);
 	process_exe_path_replace(proc, prog.path);
 	prog.path = NULL;
-	ret = exec_flush_mm(proc, prog.main.file);
+	ret = exec_flush_mm(proc, &prog.main);
 	exec_flush_thread(proc);
 	if (ret == 0)
 	{

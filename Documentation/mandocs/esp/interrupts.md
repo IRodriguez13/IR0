@@ -14,7 +14,7 @@
 El manejo de interrupciones x86-64 usa una IDT de 256 entradas, PIC 8259 dual
 (IRQ 0–15 → vectores 32–47), stubs en ensamblador y handlers C en
 `isr_handler64`. Las syscalls entran sólo por la
-instrucción **`syscall`** (ABI musl/Linux); `int $0x80` es `#GP`. Las excepciones de CPU se mapean a
+instrucción **`syscall`**, o `int $0x80` con la ABI de i386 (syscalls.md). Las excepciones de CPU se mapean a
 señales para tareas de usuario o panic para fallos en kernel.
 
 ## 2. Arquitectura interna
@@ -60,7 +60,7 @@ señales para tareas de usuario o panic para fallos en kernel.
 ## 5. Límites del subsistema
 
 - El código portable no debe cabeceras del backend de interrupciones de arch — usar fachadas y arch_port.
-- El vector 0x80 tiene el gate por defecto, sólo kernel: `int $0x80` desde usuario es `#GP`.
+- El vector 0x80 es un gate de usuario: `ia32_syscall()`, que hace su propio trabajo de salida.
 - Sin APIC/IOAPIC como path primario — solo PIC legacy.
 
 ## 6. Relación con otros subsistemas

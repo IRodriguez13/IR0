@@ -44,14 +44,16 @@ static inline int mm_user_root_slot(unsigned index)
 void mm_copy_kernel_half(address_space_root_t dst_root,
 			 const uint64_t *src_root);
 
-/*
- * Nonzero when userspace may map, unmap or reprotect [addr, addr + size)
- * (Linux: above mmap_min_addr and below TASK_SIZE). mmap(2), munmap(2) and
- * mprotect(2) use this; a user pointer is checked with access_ok().
- */
-int mm_user_range_mappable(uintptr_t addr, size_t size);
-
 struct process;
+
+/*
+ * Nonzero when @p may map, unmap or reprotect [addr, addr + size) (Linux:
+ * above mmap_min_addr and below TASK_SIZE, which is mm->task_size). mmap(2),
+ * munmap(2) and mprotect(2) use this; a user pointer is checked with
+ * access_ok().
+ */
+int mm_user_range_mappable(const struct process *p, uintptr_t addr,
+			   size_t size);
 
 /*
  * Linux get_unmapped_area(): top-down placement of @length bytes for

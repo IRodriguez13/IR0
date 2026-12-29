@@ -15,6 +15,15 @@
 
 struct process;
 
+/*
+ * The headers of a 32-bit ELF file as Elf64_Ehdr and Elf64_Phdr (fs/elf32.rs).
+ * They return the bytes written, or -ENOEXEC when they are none.
+ */
+int elf32_widen_ehdr(const uint8_t *in, size_t in_len, uint8_t *out,
+		     size_t out_len);
+int elf32_widen_phdrs(const uint8_t *in, size_t in_len, uint8_t *out,
+		      size_t out_len);
+
 int kexecve(const char *path, char *const argv[], char *const envp[]);
 /*
  * Replace the calling task's image with the file at @path, which the caller

@@ -12,13 +12,30 @@
 ## 1. Visión general
 
 Los programas de usuario alcanzan el kernel mediante syscalls numeradas al estilo
-Linux en x86-64. La única entrada es la instrucción **`syscall`**
-(ABI musl); `int $0x80` desde usuario es `#GP` → SIGSEGV. El despacho está
+Linux en x86-64. La entrada es la instrucción **`syscall`**;
+`int $0x80` toma los números de i386 (sección 2.1). El despacho está
 centralizado en `syscall_dispatch()` con una tabla de handlers `__NR_*` que
 llena `syscalls_init()` (`syscall_dispatch.c`). Los handlers viven en archivos
 por dominio bajo their owner (`fs/<x>_sys.c`, `mm/<x>_sys.c`, `net/socket_sys.c`, `kernel/process/syscalls.c`, ...).
 
 ## 2. Arquitectura interna
+
+### 2.1 La ABI de 32 bits
+
+`int $0x80` usa `ia32_syscalls[]` (`arch/x86-64/sources/ia32_syscall.c`), la
+tabla de Linux `syscall_32.tbl`, con el mismo despachador. Una entrada es la
+identidad del handler nativo y, si hace falta, una función que adapta los
+argumentos. Una estructura en memoria de usuario la convierte la única función
+que la copia, que consulta `in_compat_syscall()` (`<ir0/compat.h>`). Lo que aún
+no se convierte es `-ENOSYS`: handlers de señales, `futex`, hilos con TLS,
+sockets con `msghdr` u opciones, tiempos de 32 bits. `SYSCALL` y `SYSENTER` de
+32 bits están cerrados: no hay vDSO de 32 bits.
+
+Un ELF de 32 bits pasa por el cargador de `fs/binfmt_elf.c`, con las cabeceras
+ensanchadas por `fs/elf32.rs`. `mm->task_size` limita todo mapeo de su programa,
+sea cual sea la ABI de sus llamadas.
+
+### 2.2 Piezas
 
 | Pieza | Rol |
 |-------|-----|

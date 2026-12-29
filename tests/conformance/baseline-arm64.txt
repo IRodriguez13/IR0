@@ -80,3 +80,11 @@ x86_seg_ptrace TCONF  # x86-64 only
 x86_ldt_churn TCONF  # x86-64 only
 x86_seg_core_dump TCONF  # x86-64 only
 x86_exec_registers TCONF  # x86-64 only
+x86_ia32_static TCONF  # x86-64 only
+x86_ia32_start TCONF  # x86-64 only
+x86_ia32_address_limit TCONF  # x86-64 only
+x86_ia32_children TCONF  # x86-64 only
+x86_ia32_interpreter TCONF  # x86-64 only
+x86_ia32_bad_elf TCONF  # x86-64 only
+x86_int80_from_64bit TCONF  # x86-64 only
+x86_ia32_restart TCONF  # x86-64 only

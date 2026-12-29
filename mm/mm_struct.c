@@ -36,6 +36,7 @@ mm_struct_t *mm_create(void)
 	init_rwsem(&mm->mmap_lock);
 	mutex_init(&mm->page_table_lock);
 	mm_context_init(mm);
+	mm->task_size = mm_user_va_end();
 	return mm;
 }
 

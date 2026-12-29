@@ -179,6 +179,7 @@ static int fork_child_mm_create(process_t *child, process_t *parent)
 			return ret;
 		}
 		mmap_write_lock(parent->mm);
+		mm->task_size = parent->mm->task_size;
 		mm->heap_start = parent->mm->heap_start;
 		mm->heap_end = parent->mm->heap_end;
 		mm->stack_start = parent->mm->stack_start;

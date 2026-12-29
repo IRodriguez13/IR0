@@ -135,6 +135,10 @@ mod cgroup_core;
 #[path = "../../kernel/nsproxy/idmap.rs"]
 mod idmap_core;
 
+#[deny(unsafe_code)]
+#[path = "../../fs/elf32.rs"]
+mod elf32;
+
 #[cfg(ir0_net)]
 #[deny(unsafe_code)]
 #[path = "../../net/nlmsg.rs"]

@@ -167,7 +167,7 @@ void idt_set_gate64(uint8_t num, uint64_t handler,
 3. The entry switches to the task's kernel stack and captures the frame
 4. syscall_dispatch() runs the handler, then exit_to_user_mode()
 5. Return value placed in RAX; sysretq (or iretq) returns to user mode
-(int 0x80 has no user gate: from userspace it is #GP, SIGSEGV.)
+(int 0x80 has a user gate: the i386 ABI, arch/x86-64/sources/ia32_syscall.c.)
 ```
 
 ## IDT Entry Format (x86-64)

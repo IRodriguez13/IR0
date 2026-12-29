@@ -29,6 +29,9 @@ void segments_set_tls(struct task *t, unsigned int entry, uint64_t desc);
 /* DS and ES again, where they select from the LDT, that has changed. */
 void segments_refresh_ldt(void);
 
+/* DS and ES of a task without any become the flat data segment. */
+void segments_start_ia32(struct task *t);
+
 /* set_thread_area(2) and get_thread_area(2) of the 32-bit ABI (tls.c). */
 int64_t sys_set_thread_area(struct user_desc *u_info);
 int64_t sys_get_thread_area(struct user_desc *u_info);

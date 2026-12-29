@@ -62,9 +62,15 @@ CC := $(X86_CC)
 CFLAGS := $(COMMON_CFLAGS) -static -fno-pie -no-pie -Os \
 	-nostdinc -isystem /usr/include/x86_64-linux-musl
 # Programs without a C library that cases_x86_ia32.c holds as bytes.
-X86_PROGS := $(BUILD_DIR)/x86-regs64
-CONF_PROGS := $(X86_PROGS)
-CONF_PROG_DEFS := -DX86_REGS64='"$(BUILD_DIR)/x86-regs64"'
+CONF_PROGS := $(addprefix $(BUILD_DIR)/x86-,regs64 ia32 ia32dyn ia32interp)
+CONF_PROG_DEFS := -DX86_PROG_DIR='"$(BUILD_DIR)/x86-"'
+# i386 without its C library: only the compiler's and the kernel's headers.
+IA32_CFLAGS := -m32 -march=i686 -std=gnu11 -Wall -Wextra -Os -ffreestanding \
+	-nostdinc -isystem $(shell $(CC) -print-file-name=include) \
+	-I$(KERNEL_ROOT)/arch/x86-64/include/uapi -I$(KERNEL_ROOT)/includes/uapi \
+	-fno-stack-protector -fcf-protection=none \
+	-fno-asynchronous-unwind-tables -nostdlib -Wl,--build-id=none \
+	-Wl,-z,noexecstack
 LDLIBS := $(X86_MUSL_LIB)/crt1.o $(X86_MUSL_LIB)/crti.o \
 	-nostdlib -L$(X86_MUSL_LIB) -lc -lgcc $(X86_MUSL_LIB)/crtn.o
 endif
@@ -119,6 +125,19 @@ $(CONF_FS_LIST): suite.h cases.h $(RED_DIR)/linux_abi_fs.h Makefile | $(BUILD_DI
 $(BUILD_DIR)/x86-regs64: x86/regs64.S Makefile | $(BUILD_DIR)
 	@$(CC) -nostdlib -static -no-pie -o $@.$$PPID $<
 	$(call install_static,$@)
+
+$(BUILD_DIR)/x86-ia32: x86/ia32.c Makefile | $(BUILD_DIR)
+	@$(CC) $(IA32_CFLAGS) -fno-pic -no-pie -static -o $@.$$PPID $<
+	$(call install_static,$@)
+
+$(BUILD_DIR)/x86-ia32dyn: x86/ia32dyn.c Makefile | $(BUILD_DIR)
+	@$(CC) $(IA32_CFLAGS) -fpie -pie -Wl,-dynamic-linker,ia32interp \
+		-o $@.$$PPID $<
+	@mv -f $@.$$PPID $@
+
+$(BUILD_DIR)/x86-ia32interp: x86/ia32dyn.c Makefile | $(BUILD_DIR)
+	@$(CC) $(IA32_CFLAGS) -fpic -shared -Wl,-e,_start -o $@.$$PPID $<
+	@mv -f $@.$$PPID $@
 
 $(CONF_FS_BIN): $(CONF_PROGS) $(CONF_FS_LIST) $(CONF_SRCS) $(RT_SRCS) $(CONF_HDRS) Makefile | $(BUILD_DIR)
 	$(need_cc)

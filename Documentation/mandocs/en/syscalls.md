@@ -12,13 +12,32 @@
 ## 1. Overview
 
 User programs reach the kernel through Linux-numbered syscalls on x86-64.
-The only entry is the **`syscall` instruction** (musl ABI); `int $0x80` from
-userspace is `#GP` → SIGSEGV, as on Linux without IA32 emulation. Dispatch is centralized in
+The entry is the **`syscall` instruction**; `int $0x80` takes the i386 numbers
+(section 2.1). Dispatch is centralized in
 `syscall_dispatch()` with a table of `__NR_*` handlers, filled by
 `syscalls_init()` (`syscall_dispatch.c`). Handlers live in files
 under their owner (`fs/<x>_sys.c`, `mm/<x>_sys.c`, `net/socket_sys.c`, `kernel/process/syscalls.c`, ...).
 
 ## 2. Internal architecture
+
+### 2.1 The 32-bit ABI
+
+`int $0x80` runs `ia32_syscalls[]` (`arch/x86-64/sources/ia32_syscall.c`), the
+table of Linux `syscall_32.tbl`, through the same dispatcher. An entry is the
+identity of the native handler plus, when needed, a function that adapts the
+arguments. A structure in user memory is converted by the one function that
+copies it, which asks `in_compat_syscall()` (`<ir0/compat.h>`):
+`import_iovec()`, `ir0_copy_stat_to_user()`, the vectors of `execve`. A new call
+joins the table once all it takes is the same in both ABIs or converted; until
+then it is `-ENOSYS`: signal handlers, `futex`, threads with TLS, sockets with
+`msghdr` or options, 32-bit times. 32-bit `SYSCALL` and `SYSENTER` are closed, as
+there is no 32-bit vDSO.
+
+A 32-bit ELF file goes through the loader of `fs/binfmt_elf.c`, its headers
+widened by `fs/elf32.rs`. `mm->task_size` bounds every mapping of its program
+(4 GiB less two pages), whichever ABI its calls use.
+
+### 2.2 Pieces
 
 | Piece | Role |
 |-------|------|

@@ -61,7 +61,7 @@ static int mm_mmap_place(process_t *p, uintptr_t addr, size_t len, int flags,
 	{
 		if (hint != addr)
 			return -EINVAL;
-		if (hint && !mm_user_range_mappable(hint, len))
+		if (hint && !mm_user_range_mappable(p, hint, len))
 			return -ENOMEM;
 		if (!mm_mmap_addr_allowed(hint))
 			return -EPERM;
@@ -77,7 +77,7 @@ static int mm_mmap_place(process_t *p, uintptr_t addr, size_t len, int flags,
 	if (hint && hint < MMAP_MIN_ADDR)
 		hint = MMAP_MIN_ADDR;
 	if (hint && hint + len >= hint && hint + len <= USER_MMAP_END &&
-	    mm_user_range_mappable(hint, len) &&
+	    mm_user_range_mappable(p, hint, len) &&
 	    !process_user_va_range_overlaps(p, hint, len))
 	{
 		*out = hint;
@@ -336,7 +336,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
 static int mm_va_free(process_t *p, uintptr_t start, size_t len)
 {
 	return start + len >= start && start + len <= USER_MMAP_END &&
-	       mm_user_range_mappable(start, len) &&
+	       mm_user_range_mappable(p, start, len) &&
 	       !process_user_va_range_overlaps(p, start, len);
 }
 
@@ -376,13 +376,13 @@ long mm_mremap(uintptr_t addr, size_t old_len, size_t new_len, int flags,
 	if (flags & MREMAP_FIXED)
 	{
 		if ((new_addr & (PAGE_SIZE_4KB - 1)) ||
-		    !mm_user_range_mappable(new_addr, new_len) ||
+		    !mm_user_range_mappable(p, new_addr, new_len) ||
 		    (new_addr < addr + old_len && addr < new_addr + new_len))
 			return -EINVAL;
 		if (!mm_mmap_addr_allowed(new_addr))
 			return -EPERM;
 	}
-	vma = mm_user_range_mappable(addr, old_len) ? find_vma(p, addr) : NULL;
+	vma = mm_user_range_mappable(p, addr, old_len) ? find_vma(p, addr) : NULL;
 	if (!vma || addr + old_len > vma_end(vma))
 		return -EFAULT;
 	if (new_len > old_len)
@@ -468,7 +468,7 @@ int mm_msync(void *addr, size_t len, int flags)
 		return -ENOMEM;
 	if (end == start)
 		return 0;
-	if (!mm_user_range_mappable(start, len))
+	if (!mm_user_range_mappable(process_get_current(), start, len))
 		return -ENOMEM;
 
 	for (va = start; va < end;)
@@ -514,7 +514,7 @@ int mm_munmap(void *addr, size_t length)
   end_page = start_page + aligned_length;
 
   /* Linux: munmap outside the user address space is EINVAL. */
-  if (!mm_user_range_mappable(start_page, aligned_length))
+  if (!mm_user_range_mappable(process_get_current(), start_page, aligned_length))
     return -EINVAL;
 
   paging_ir0_mm_checkpoint("munmap-before", (int32_t)process_get_pid());
@@ -568,7 +568,7 @@ int mm_mprotect(void *addr, size_t len, int prot)
   prot &= ~PROT_SEM;
 
   /* Linux: mprotect outside the user address space is ENOMEM. */
-  if (!mm_user_range_mappable(range_start, len))
+  if (!mm_user_range_mappable(p, range_start, len))
     return -ENOMEM;
 
   for (va = range_start; va < range_end;)

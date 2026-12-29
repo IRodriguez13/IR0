@@ -109,3 +109,11 @@ x86_seg_hostile_flags TCONF  # a program's NT, AC or IOPL stops hosted (backlog)
 x86_seg_ptrace TCONF  # hosted does not keep a program's segments
 x86_seg_core_dump TCONF  # hosted does not keep a program's segments
 x86_ldt_churn TCONF  # hosted does not keep a program's segments
+x86_ia32_static TCONF  # hosted runs programs of the native ABI only
+x86_ia32_start TCONF  # hosted runs programs of the native ABI only
+x86_ia32_address_limit TCONF  # hosted runs programs of the native ABI only
+x86_ia32_children TCONF  # hosted runs programs of the native ABI only
+x86_ia32_interpreter TCONF  # hosted runs programs of the native ABI only
+x86_ia32_bad_elf TCONF  # hosted runs programs of the native ABI only
+x86_int80_from_64bit TCONF  # hosted runs programs of the native ABI only
+x86_ia32_restart TCONF  # hosted runs programs of the native ABI only

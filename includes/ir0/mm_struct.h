@@ -65,6 +65,12 @@ typedef struct mm_struct
 	 */
 	struct mutex page_table_lock;
 	uint64_t *page_directory;
+	/*
+	 * Where its user addresses end (Linux mm->task_size): lower for a
+	 * 32-bit program. Bounds what is mapped, and so what is there to
+	 * read or write.
+	 */
+	uint64_t task_size;
 	uint8_t owns_tables;
 	struct mmap_region *mmap_list;
 	struct rb_root mm_rb;	/* the same regions, for lookups */

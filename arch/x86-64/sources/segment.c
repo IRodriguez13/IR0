@@ -357,6 +357,21 @@ int elf_core_set_thread_gregs(struct task *t, const void *in)
 	return 0;
 }
 
+/* 32-bit code addresses its memory through them (Linux compat_start_thread()). */
+void segments_start_ia32(struct task *t)
+{
+	unsigned long flags = irq_save();
+
+	t->arch.ds = USER_DATA_SEL;
+	t->arch.es = USER_DATA_SEL;
+	if (task_to_process(t) == process_get_current())
+	{
+		SEGMENT_LOAD(ds, USER_DATA_SEL);
+		SEGMENT_LOAD(es, USER_DATA_SEL);
+	}
+	irq_restore(flags);
+}
+
 /*
  * Linux start_thread(): a new image starts with null selectors, zero bases
  * and no LDT. The address space is its own by now: the one it had, emptied,

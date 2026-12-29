@@ -175,7 +175,7 @@ int mm_madvise(void *addr, size_t len, int advice)
 		return -EINVAL;
 	if (end == start)
 		return 0;
-	if (!mm_user_range_mappable(start, len))
+	if (!mm_user_range_mappable(p, start, len))
 		return -ENOMEM;
 
 	/* Mapped parts take the advice; a hole makes the result ENOMEM. */

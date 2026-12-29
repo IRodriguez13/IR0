@@ -58,19 +58,20 @@ static void user_frame_check(const task_t *task)
  */
 void switch_to_user(uintptr_t entry, uintptr_t stack_top)
 {
+    process_t *p = process_get_current();
     const syscall_user_frame_t start = {
         .rip = entry,
         .rsp = stack_top,
         .rflags = RFLAGS_IF,
-        .cs = USER_CODE_SEL,
-        .ss = USER_DATA_SEL,
+        /* Of 32 or 64 bits: set_personality(). */
+        .cs = p->syscall_frame.cs,
+        .ss = p->syscall_frame.ss,
     };
-    task_t *task = &process_get_current()->task;
 
     /* No switch may save a kernel context over the user state. */
     disable_interrupts();
-    process_apply_syscall_frame_to_task(task, &start, 0);
-    switch_to_user_task(task);
+    process_apply_syscall_frame_to_task(&p->task, &start, 0);
+    switch_to_user_task(&p->task);
 }
 
 void switch_to_user_task(const task_t *task)

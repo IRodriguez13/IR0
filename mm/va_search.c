@@ -21,10 +21,10 @@
 #include <ir0/vma.h>
 #include <asm/pgtable.h>
 
-int mm_user_range_mappable(uintptr_t addr, size_t size)
+int mm_user_range_mappable(const process_t *p, uintptr_t addr, size_t size)
 {
 	return mm_user_range_ok(addr, size, mm_user_va_start(),
-				mm_user_va_end());
+				p->mm ? p->mm->task_size : mm_user_va_end());
 }
 
 /* The top of [lo, hi) clipped to [low, high) if @length fits there, else 0. */

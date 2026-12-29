@@ -46,7 +46,7 @@ int64_t mm_brk(void *addr)
 	old = process_heap_end(p);
 	/* brk(2) never returns an error: the break stays where it was. */
 	if (brk < start || brk > start + USER_HEAP_MAX_SIZE ||
-	    !mm_user_range_mappable(brk, 0))
+	    !mm_user_range_mappable(p, brk, 0))
 		return (int64_t)old;
 	process_set_heap_end(p, brk);
 	brk = page_up(brk);

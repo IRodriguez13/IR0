@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /*
- * Programs with a start code of their own (x86/): what a new image finds in
- * its registers. x86-64 only: the other ISAs report TCONF.
+ * Programs with a start code of their own (x86/), and the 32-bit ABI: i386
+ * programs, int $0x80 from 64-bit code, and what a hostile one tries.
+ * x86-64 only: the other ISAs report TCONF.
  */
 
 #include "conf.h"
@@ -10,17 +11,32 @@
 
 #define WAIT_MS 10000L
 
+/* Numbers of i386. */
+#define NR32_FORK		2
+#define NR32_READ		3
+#define NR32_WRITE		4
+#define NR32_WRITEV		146
+#define NR32_MMAP2		192
+#define NR32_STAT64		195
+#define NR32_EXIT_GROUP		252
+
+/* What no 32-bit call may let through. */
+#define HIGH_JUNK		0xdeadbeef00000000UL
+
 /* A program of x86/, linked in as bytes: conf_<name> up to conf_<name>_end. */
-#define EMBED(name, path)                                                    \
+#define EMBED(name)                                                          \
 	__asm__(".pushsection .rodata\n"                                     \
 		".globl conf_" #name ", conf_" #name "_end\n"                \
 		"conf_" #name ":\n"                                          \
-		"	.incbin \"" path "\"\n"                              \
+		"	.incbin \"" X86_PROG_DIR #name "\"\n"                         \
 		"conf_" #name "_end:\n"                                      \
 		".popsection\n");                                            \
 	extern const unsigned char conf_##name[], conf_##name##_end[]
 
-EMBED(regs64, X86_REGS64);
+EMBED(regs64);
+EMBED(ia32);
+EMBED(ia32dyn);
+EMBED(ia32interp);
 
 /* Write @len bytes of a program to @path. */
 static long program_file(const char *path, const void *image, long len)
@@ -45,7 +61,7 @@ static long program_file(const char *path, const void *image, long len)
 	return len == 0 ? 0 : -EIO;
 }
 
-/* Run it: its wait status, or -errno; 126 is the exit of a failed exec. */
+/* Run it: its wait status, or -errno. A failed exec exits with its errno. */
 static long program_status(const char *path, char *const argv[],
 			   char *const envp[])
 {
@@ -57,8 +73,8 @@ static long program_status(const char *path, char *const argv[],
 		return pid;
 	if (pid == 0)
 	{
-		S3(SYS_execve, path, argv, envp);
-		rt_exit(126);
+		r = S3(SYS_execve, path, argv, envp);
+		rt_exit((int)-r);
 	}
 	r = conf_child_status(pid, &status, WAIT_MS);
 	return r < 0 ? r : status;
@@ -76,6 +92,358 @@ int x86_exec_registers(void)
 	return CONF_PASS;
 }
 
+#define PROGRAM(name)                                                        \
+	program_file(#name, conf_##name, conf_##name##_end - conf_##name)
+
+/*
+ * 0 where the kernel has the CPU to itself. ENOSYS, a TCONF, on IR0 hosted,
+ * which runs on another one and has the native ABI only.
+ */
+static long ia32_supported(void)
+{
+	return S3(SYS_modify_ldt, 0, 0, 0);
+}
+
+/* A part of x86/ia32.c, which prints the line of the check that failed. */
+static long ia32_run(char *part, char *arg)
+{
+	char *argv[] = { "ia32", part, arg, 0 };
+	char *envp[] = { "NAME=value", 0 };
+	long r = PROGRAM(ia32);
+
+	if (r == 0)
+		r = PROGRAM(regs64);
+	if (r == 0)
+		r = program_status("ia32", argv, envp);
+	S1(SYS_unlink, "ia32");
+	S1(SYS_unlink, "regs64");
+	return r;
+}
+
+/* write, brk, mmap2, open, read, stat64 and the stack a program starts with. */
+int x86_ia32_static(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(ia32_run("basic", "arg"), 0);
+	return CONF_PASS;
+}
+
+/* Every register at 0, those of 64-bit code too, and flat segments. */
+int x86_ia32_start(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(ia32_run("start", 0), 0);
+	return CONF_PASS;
+}
+
+/* No mapping and no buffer past 4 GiB, by the calls of either ABI. */
+int x86_ia32_address_limit(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(ia32_run("limit", 0), 0);
+	return CONF_PASS;
+}
+
+/* fork, waitpid and execve, to a 64-bit program and to a 32-bit one. */
+int x86_ia32_children(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(ia32_run("child", 0), 0);
+	return CONF_PASS;
+}
+
+/* ET_DYN, and an interpreter: both where a 32-bit program reaches. */
+int x86_ia32_interpreter(void)
+{
+	char *argv[] = { "ia32dyn", 0 };
+
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PROGRAM(ia32dyn), 0);
+	EXPECT(PROGRAM(ia32interp), 0);
+	EXPECT(program_status("ia32dyn", argv, 0), 0);
+	EXPECT(program_status("ia32interp", argv, 0), 0);
+	/* One of the other ABI is no library of this program. */
+	EXPECT(program_file("ia32interp", conf_regs64,
+			    conf_regs64_end - conf_regs64), 0);
+	EXPECT(program_status("ia32dyn", argv, 0), ELIBBAD << 8);
+	S1(SYS_unlink, "ia32dyn");
+	S1(SYS_unlink, "ia32interp");
+	return CONF_PASS;
+}
+
+/* Bytes of x86/ia32.c changed, and how its exec ends. */
+struct bad_elf
+{
+	unsigned int off;
+	unsigned int size;
+	unsigned int value;
+	int err;	/* of execve(2); 0: the program dies of a signal */
+};
+
+#define PHDR32(n, field) (52 + (n) * 32 + (field))
+
+/* A 32-bit file whose headers lie: refused, or fatal to its program only. */
+int x86_ia32_bad_elf(void)
+{
+	static const struct bad_elf bad[] = {
+		{ 4, 1, 2, ENOEXEC },			/* class: 64 bits */
+		{ 4, 1, 3, ENOEXEC },			/* class: none */
+		{ 16, 2, 1, ENOEXEC },			/* a relocatable */
+		{ 18, 2, 62, ENOEXEC },			/* x32 */
+		{ 18, 2, 40, ENOEXEC },			/* ARM */
+		{ 28, 4, 0xfffffff0U, ENOEXEC },	/* e_phoff */
+		{ 42, 2, 56, ENOEXEC },			/* e_phentsize */
+		{ 44, 2, 0, ENOEXEC },			/* e_phnum */
+		{ 44, 2, 0xffff, ENOEXEC },
+		{ 24, 4, 0xfffffff0U, 0 },		/* e_entry */
+		{ 24, 4, 0, 0 },
+		{ PHDR32(1, 8), 4, 0xfffff000U, 0 },	/* p_vaddr */
+		{ PHDR32(1, 8), 4, 0xffffd000U, 0 },
+		{ PHDR32(1, 8), 4, 0, 0 },
+		{ PHDR32(1, 4), 4, 0x1001, 0 },		/* p_offset */
+		{ PHDR32(1, 20), 4, 0xffffffffU, 0 },	/* p_memsz */
+		{ PHDR32(1, 16), 4, 0xffffffffU, 0 },	/* p_filesz */
+	};
+	char *argv[] = { "ia32", "start", 0 };
+	unsigned int i;
+
+	EXPECT(ia32_supported(), 0);
+	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+	{
+		long fd;
+		long status;
+
+		EXPECT(PROGRAM(ia32), 0);
+		OK(fd, S3(SYS_open, "ia32", O_WRONLY, 0));
+		EXPECT(S4(SYS_pwrite64, fd, &bad[i].value, bad[i].size,
+			  bad[i].off), bad[i].size);
+		EXPECT(S1(SYS_close, fd), 0);
+		status = program_status("ia32", argv, 0);
+		if (bad[i].err)
+			EXPECT(status, bad[i].err << 8);
+		else
+			CHECK(status > 0 && (status & 0x7f) != 0);
+	}
+	/* The program headers are not there. */
+	EXPECT(PROGRAM(ia32), 0);
+	EXPECT(S2(SYS_truncate, "ia32", 70), 0);
+	EXPECT(program_status("ia32", argv, 0), ENOEXEC << 8);
+	S1(SYS_unlink, "ia32");
+	return CONF_PASS;
+}
+
+/* All of them but RSP, in the order int80_regs() goes through. */
+struct regs80
+{
+	unsigned long ax, bx, cx, dx, si, di, bp;
+	unsigned long r[8];
+};
+
+/* int $0x80 with the registers of @regs, which it leaves there after. */
+void int80_regs(struct regs80 *regs);
+__asm__(".text\n"
+	"int80_regs:\n"
+	"	push %rbx\n"
+	"	push %rbp\n"
+	"	push %r12\n"
+	"	push %r13\n"
+	"	push %r14\n"
+	"	push %r15\n"
+	"	push %rdi\n"
+	"	mov %rdi, %rax\n"
+	"	mov 8(%rax), %rbx\n"
+	"	mov 16(%rax), %rcx\n"
+	"	mov 24(%rax), %rdx\n"
+	"	mov 32(%rax), %rsi\n"
+	"	mov 40(%rax), %rdi\n"
+	"	mov 48(%rax), %rbp\n"
+	"	mov 56(%rax), %r8\n"
+	"	mov 64(%rax), %r9\n"
+	"	mov 72(%rax), %r10\n"
+	"	mov 80(%rax), %r11\n"
+	"	mov 88(%rax), %r12\n"
+	"	mov 96(%rax), %r13\n"
+	"	mov 104(%rax), %r14\n"
+	"	mov 112(%rax), %r15\n"
+	"	mov (%rax), %rax\n"
+	"	int $0x80\n"
+	"	push %rax\n"
+	"	mov 8(%rsp), %rax\n"
+	"	mov %rbx, 8(%rax)\n"
+	"	mov %rcx, 16(%rax)\n"
+	"	mov %rdx, 24(%rax)\n"
+	"	mov %rsi, 32(%rax)\n"
+	"	mov %rdi, 40(%rax)\n"
+	"	mov %rbp, 48(%rax)\n"
+	"	mov %r8, 56(%rax)\n"
+	"	mov %r9, 64(%rax)\n"
+	"	mov %r10, 72(%rax)\n"
+	"	mov %r11, 80(%rax)\n"
+	"	mov %r12, 88(%rax)\n"
+	"	mov %r13, 96(%rax)\n"
+	"	mov %r14, 104(%rax)\n"
+	"	mov %r15, 112(%rax)\n"
+	"	pop (%rax)\n"
+	"	pop %rdi\n"
+	"	pop %r15\n"
+	"	pop %r14\n"
+	"	pop %r13\n"
+	"	pop %r12\n"
+	"	pop %rbp\n"
+	"	pop %rbx\n"
+	"	ret\n");
+
+/* The registers of a call whose upper halves are all junk. */
+static struct regs80 junk_call(unsigned long nr, unsigned long a,
+			       unsigned long b, unsigned long c)
+{
+	struct regs80 regs;
+	int i;
+
+	regs.ax = HIGH_JUNK | nr;
+	regs.bx = HIGH_JUNK | (unsigned int)a;
+	regs.cx = HIGH_JUNK | (unsigned int)b;
+	regs.dx = HIGH_JUNK | (unsigned int)c;
+	regs.si = HIGH_JUNK;
+	regs.di = HIGH_JUNK;
+	regs.bp = HIGH_JUNK;
+	for (i = 0; i < 8; i++)
+		regs.r[i] = HIGH_JUNK + 0x11 * (unsigned long)(i + 1);
+	return regs;
+}
+
+/* What it returns; the other registers are to come back whole. */
+static long int80_junk(unsigned long nr, unsigned long a, unsigned long b,
+		       unsigned long c, int *kept)
+{
+	struct regs80 before = junk_call(nr, a, b, c);
+	struct regs80 after = before;
+
+	int80_regs(&after);
+	*kept = rt_memeq((char *)&before + sizeof(before.ax),
+			 (char *)&after + sizeof(after.ax),
+			 sizeof(before) - sizeof(before.ax));
+	return (long)after.ax;
+}
+
+/*
+ * int $0x80 in 64-bit code: the number and the arguments are the low halves,
+ * the structures those of i386, and nothing of that stays for the next call.
+ */
+int x86_int80_from_64bit(void)
+{
+	static struct { unsigned int base, len; } iov32[2];
+	static char text[] = "ia32";
+	static char buf[128];
+	static char low_stat[96];
+	char high_stat[96];
+	struct { void *base; unsigned long len; } iov64 = { text, 4 };
+	struct regs80 regs;
+	long pid;
+	long r;
+	int fds[2];
+	int kept = 0;
+	int status = 0;
+	unsigned int i;
+
+	EXPECT(ia32_supported(), 0);
+	/* This program is linked below 4 GiB; its stack is not. */
+	CHECK((unsigned long)buf < 1UL << 32);
+	CHECK((unsigned long)high_stat >= 1UL << 32);
+	EXPECT(S1(SYS_pipe, fds), 0);
+	EXPECT(int80_junk(NR32_WRITE, fds[1], (unsigned long)text, 4, &kept),
+	       4);
+	CHECK(kept);
+	EXPECT(int80_junk(NR32_READ, fds[0], (unsigned long)buf, 4, &kept), 4);
+	CHECK(kept && rt_memeq(buf, text, 4));
+
+	iov32[0].base = (unsigned int)(unsigned long)text;
+	iov32[0].len = 2;
+	iov32[1].base = (unsigned int)(unsigned long)text + 2;
+	iov32[1].len = 2;
+	EXPECT(int80_junk(NR32_WRITEV, fds[1], (unsigned long)iov32, 2, &kept),
+	       4);
+	/* The SYSCALL after it is of the native ABI again. */
+	EXPECT(S3(SYS_writev, fds[1], &iov64, 1), 4);
+	EXPECT(S3(SYS_read, fds[0], buf, sizeof(buf)), 8);
+
+	/* A pointer over 4 GiB is another one here: its page is not ours. */
+	for (i = 0; i < sizeof(high_stat); i++)
+		high_stat[i] = 0x5a;
+	EXPECT(int80_junk(NR32_STAT64, (unsigned long)"/",
+			  (unsigned long)low_stat, 0, &kept), 0);
+	r = int80_junk(NR32_STAT64, (unsigned long)"/", 0xfffff000UL, 0, &kept);
+	EXPECT(r, -EFAULT);
+	EXPECT(S3(SYS_write, fds[1], text, 4), 4);
+	EXPECT(int80_junk(NR32_READ, fds[0], 0xffffffffUL, 4, &kept), -EFAULT);
+	for (i = 0; i < sizeof(high_stat); i++)
+		CHECK(high_stat[i] == 0x5a);
+
+	/* A number past the table, with and without the junk. */
+	EXPECT(int80_junk(0x7fffffff, 0, 0, 0, &kept), -ENOSYS);
+	EXPECT(int80_junk(0xffffffff, 0, 0, 0, &kept), -ENOSYS);
+	CHECK(kept);
+
+	/* The mapping is one the 32-bit result can name. */
+	regs = junk_call(NR32_MMAP2, 0, 4096, 3);
+	regs.si |= 0x22;
+	regs.di |= 0xffffffffUL;
+	int80_regs(&regs);
+	CHECK((long)regs.ax > 0 && regs.ax < 1UL << 32);
+	*(volatile char *)regs.ax = 1;
+	EXPECT(S2(SYS_munmap, regs.ax, 4096), 0);
+
+	pid = int80_junk(NR32_FORK, 0, 0, 0, &kept);
+	if (pid == 0)
+		rt_exit(kept && S0(SYS_getppid) > 0 ? 0 : 1);
+	CHECK(pid > 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	S1(SYS_close, fds[0]);
+	S1(SYS_close, fds[1]);
+	return CONF_PASS;
+}
+
+/* A read that a stop interrupts goes on after it: int $0x80 runs again. */
+int x86_ia32_restart(void)
+{
+	char *argv[] = { "ia32", "read", 0 };
+	int status = 0;
+	int fds[2];
+	long pid;
+	int i;
+
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PROGRAM(ia32), 0);
+	EXPECT(S1(SYS_pipe, fds), 0);
+	pid = rt_fork();
+	CHECK(pid >= 0);
+	if (pid == 0)
+	{
+		S2(SYS_dup2, fds[0], 0);
+		S1(SYS_close, fds[0]);
+		S1(SYS_close, fds[1]);
+		S3(SYS_execve, "ia32", argv, 0);
+		rt_exit(126);
+	}
+	for (i = 0; i < 3; i++)
+	{
+		rt_sleep_ms(50);
+		EXPECT(S2(SYS_kill, pid, SIGSTOP), 0);
+		rt_sleep_ms(20);
+		EXPECT(S2(SYS_kill, pid, SIGCONT), 0);
+	}
+	rt_sleep_ms(20);
+	EXPECT(S4(SYS_wait4, pid, &status, 1, 0), 0);
+	EXPECT(S3(SYS_write, fds[1], "x", 1), 1);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	S1(SYS_close, fds[0]);
+	S1(SYS_close, fds[1]);
+	S1(SYS_unlink, "ia32");
+	return CONF_PASS;
+}
+
 #else
 
 #define X86_ONLY(name)                                                       \
@@ -85,5 +453,13 @@ int x86_exec_registers(void)
 	}
 
 X86_ONLY(x86_exec_registers)
+X86_ONLY(x86_ia32_static)
+X86_ONLY(x86_ia32_start)
+X86_ONLY(x86_ia32_address_limit)
+X86_ONLY(x86_ia32_children)
+X86_ONLY(x86_ia32_interpreter)
+X86_ONLY(x86_ia32_bad_elf)
+X86_ONLY(x86_int80_from_64bit)
+X86_ONLY(x86_ia32_restart)
 
 #endif

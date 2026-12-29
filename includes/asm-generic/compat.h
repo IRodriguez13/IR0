@@ -3,11 +3,30 @@
 
 #pragma once
 
+#include <stdint.h>
 #include <ir0/errno.h>
 #include <ir0/stat.h>
 
 /* No address is of a 32-bit program. */
 #define COMPAT_TASK_SIZE 0UL
+#define COMPAT_ELF_ET_DYN_BASE 0UL
+#define COMPAT_ELF_PLATFORM ""
+
+struct process;
+
+/* 1 when the ISA runs 32-bit programs of the ELF machine @machine. */
+static inline int compat_elf_check_arch(uint16_t machine)
+{
+	(void)machine;
+	return 0;
+}
+
+/* The task runs a new program next, of the 32-bit ABI if @compat. */
+static inline void set_personality(struct process *p, int compat)
+{
+	(void)p;
+	(void)compat;
+}
 
 /* 1 in a system call of the 32-bit ABI, 0 in one of the kernel's own. */
 static inline int in_compat_syscall(void)

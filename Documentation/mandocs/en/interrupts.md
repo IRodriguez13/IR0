@@ -13,7 +13,7 @@
 
 x86-64 interrupt handling uses a 256-entry IDT, dual 8259 PIC (IRQ 0–15 → vectors
 32–47), assembly stubs, and C handlers in `isr_handler64`. Syscalls enter via
-the **`syscall` insn** only (musl/Linux ABI); `int $0x80` is `#GP`. CPU
+the **`syscall` insn**, or `int $0x80` with the i386 ABI (syscalls.md). CPU
 exceptions map to signals for user tasks or panic for kernel faults.
 
 ## 2. Internal architecture
@@ -59,7 +59,7 @@ exceptions map to signals for user tasks or panic for kernel faults.
 ## 5. Subsystem boundaries
 
 - Portable code must not arch interrupt backend headers — use facades and arch_port.
-- Vector 0x80 has the kernel-only default gate: `int $0x80` from userspace is `#GP`.
+- Vector 0x80 is a user gate: `ia32_syscall()`, which does its own exit work.
 - No APIC/IOAPIC primary path — legacy PIC only.
 
 ## 6. Relations to other subsystems

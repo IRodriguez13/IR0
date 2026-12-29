@@ -68,6 +68,19 @@ int in_compat_syscall(void)
 	return p && p->syscall_frame.ia32;
 }
 
+void set_personality(struct process *p, int compat)
+{
+	uint16_t cs = compat ? USER32_CODE_SEL : USER_CODE_SEL;
+
+	p->task.arch.cs = cs;
+	p->task.arch.ss = USER_DATA_SEL;
+	p->syscall_frame.cs = cs;
+	p->syscall_frame.ss = USER_DATA_SEL;
+	p->syscall_frame.ia32 = 0;
+	if (compat)
+		segments_start_ia32(&p->task);
+}
+
 /* A 64-bit argument comes in two registers, the low half first. */
 static uint64_t arg_u64(uint64_t lo, uint64_t hi)
 {

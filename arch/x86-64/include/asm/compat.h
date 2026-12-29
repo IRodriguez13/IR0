@@ -3,10 +3,29 @@
 
 #pragma once
 
+#include <stdint.h>
 #include <ir0/stat.h>
 
 /* Linux IA32_PAGE_OFFSET: where the addresses of a 32-bit program end. */
 #define COMPAT_TASK_SIZE 0xffffe000UL
+/* Where a 32-bit ET_DYN program goes, a third of the way up. */
+#define COMPAT_ELF_ET_DYN_BASE 0x56555000UL
+#define COMPAT_ELF_PLATFORM "i686"
+#define COMPAT_ELF_MACHINE 3	/* EM_386 */
+
+struct process;
+
+static inline int compat_elf_check_arch(uint16_t machine)
+{
+	return machine == COMPAT_ELF_MACHINE;
+}
+
+/*
+ * @p runs a new program next: 32-bit code on the flat segments if @compat,
+ * 64-bit code if not. What is left of the execve(2) belongs to no ABI
+ * (Linux SET_PERSONALITY2() and start_thread()).
+ */
+void set_personality(struct process *p, int compat);
 
 /*
  * 1 in a system call of the 32-bit ABI (int $0x80), whatever the program is:
