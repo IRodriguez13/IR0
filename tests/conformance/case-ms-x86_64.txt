@@ -754,6 +754,7 @@ sysfs_input_mousedev 49
 sysfs_uevent_seqnum 1
 procfs_comm_write 2
 procfs_nr_open 20
+procfs_file_max 5
 sysfs_links_walk 16
 sysfs_pci_devices 79
 time_clock_errors 10

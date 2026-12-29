@@ -16,6 +16,7 @@
 
 #include <ir0/sync_file.h>
 #include <ir0/copy_user.h>
+#include <ir0/err.h>
 #include <ir0/file.h>
 #include <ir0/kmem.h>
 #include <ir0/timekeeping.h>
@@ -99,8 +100,9 @@ static int64_t sync_file_do_merge(struct ir0_sync_file *s, void *arg)
 	if (!merged)
 		goto out_fd;
 	f = file_alloc(&sync_file_fops, merged, O_RDWR, NULL);
-	if (!f)
+	if (IS_ERR(f))
 	{
+		ret = (int)PTR_ERR(f);
 		kfree(merged);
 		goto out_fd;
 	}

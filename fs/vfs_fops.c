@@ -160,11 +160,7 @@ static const struct file_operations vfs_fops = {
 	.release = vfs_fops_release,
 };
 
-struct file *file_from_vfs(struct vfs_file *vf, int flags)
+struct file *alloc_empty_file(int flags)
 {
-	struct file *f = file_alloc(&vfs_fops, vf, flags, NULL);
-
-	if (!f)
-		vfs_close(vf);
-	return f;
+	return file_alloc(&vfs_fops, NULL, flags, NULL);
 }

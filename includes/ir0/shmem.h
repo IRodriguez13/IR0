@@ -20,7 +20,7 @@ struct vm_operations;
 
 /*
  * A new object of @size bytes, all zeros, open O_RDWR with @flags more, that
- * /proc names @name. NULL without memory. It lives as long as the file.
+ * /proc names @name, or ERR_PTR() (file_alloc()). It lives as long as the file.
  */
 struct file *shmem_file_setup(const char *name, uint64_t size, int flags);
 uint64_t shmem_size(const struct file *f);
@@ -44,7 +44,7 @@ int shmem_get_seals(struct file *f);
 int shmem_add_seals(struct file *f, unsigned int seals);
 /*
  * A new open file of @f's object with the open flags @flags (Linux
- * proc_fd_link() on a memfd). NULL without memory or for another kind.
+ * proc_fd_link() on a memfd), or ERR_PTR(): -ENXIO for another kind.
  */
 struct file *shmem_file_reopen(struct file *f, int flags);
 /*

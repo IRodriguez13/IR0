@@ -793,6 +793,7 @@ LIB_OBJS = \
     $(AUDIO_BACKEND_OBJ) \
     lib/iov_iter.o \
     lib/rbtree.o \
+    lib/percpu_counter.o \
     lib/sort.o \
     lib/string.o
 

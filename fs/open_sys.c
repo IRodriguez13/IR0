@@ -10,6 +10,7 @@
 #include "fs_syscalls_internal.h"
 #include <ir0/capability.h>
 #include <ir0/cpu.h>
+#include <ir0/err.h>
 #include <ir0/file.h>
 #include <ir0/kmem.h>
 #include <ir0/path_user.h>
@@ -113,8 +114,8 @@ static int64_t open_fifo_fd(const char *path, struct inode *inode,
   met = pipe_named_peer_is_open(pipe, end);
   f = pipe_file_alloc(pipe, ir0_flags, path);
   pipe_wait_leave(pipe);
-  if (!f)
-    return -ENOMEM;
+  if (IS_ERR(f))
+    return PTR_ERR(f);
   if (met)
     fd = 0;
   else if (!(ir0_flags & IR0_O_NONBLOCK))
@@ -200,8 +201,8 @@ static int64_t open_proc_fd_link(const char *path, int ir0_flags)
     return 1;
   case FILE_PIPE:
     f = pipe_file_alloc(target->private_data, ir0_flags, file_path(target));
-    if (!f)
-      return -ENOMEM;
+    if (IS_ERR(f))
+      return PTR_ERR(f);
     fd = fd_install_file(f, ir0_flags);
     if (fd < 0)
       fput(f);
@@ -209,8 +210,8 @@ static int64_t open_proc_fd_link(const char *path, int ir0_flags)
   case FILE_SHMEM:
     /* A memfd: the same memory, in the mode asked for (O_TRUNC empties it). */
     f = shmem_file_reopen(target, ir0_flags);
-    if (!f)
-      return -ENXIO;
+    if (IS_ERR(f))
+      return PTR_ERR(f);
     if ((ir0_flags & IR0_O_TRUNC) && (ir0_flags & IR0_O_ACCMODE) != IR0_O_RDONLY)
     {
       int rc = shmem_truncate(f, 0);
@@ -293,20 +294,36 @@ static int64_t open_follow_links(char *path, size_t size, int ir0_flags)
   return -ELOOP;
 }
 
-/*
- * Descriptor @fd, reserved, names the open file @vf: the result @ret of the
- * open(2) that made it, or that one's error.
- */
-static int64_t open_vfs_install(int fd, int ret, struct vfs_file *vf,
-                                int ir0_flags)
+/* A descriptor and a file for open(2), before it looks for the name. */
+static int open_vfs_prepare(int ir0_flags, struct file **f)
 {
-  struct file *f = ret == 0 ? file_from_vfs(vf, ir0_flags) : NULL;
+  int fd = get_unused_fd_flags(0, ir0_flags);
 
-  if (!f)
+  if (fd < 0)
+    return fd;
+  *f = alloc_empty_file(ir0_flags);
+  if (IS_ERR(*f))
   {
     put_unused_fd(fd);
-    return ret ? ret : -ENOMEM;
+    return (int)PTR_ERR(*f);
   }
+  return fd;
+}
+
+/*
+ * What open_vfs_prepare() gave names the open file @vf: the result @ret of
+ * the open(2) that made it, or that one's error.
+ */
+static int64_t open_vfs_install(int fd, struct file *f, int ret,
+                                struct vfs_file *vf)
+{
+  if (ret != 0)
+  {
+    file_free(f);
+    put_unused_fd(fd);
+    return ret;
+  }
+  f->private_data = vf;
   fd_install(fd, f);
   return fd;
 }
@@ -319,6 +336,7 @@ static int64_t open_vfs_install(int fd, int ret, struct vfs_file *vf,
 static int64_t open_tmpfile_fd(const char *dir, int ir0_flags, mode_t mode)
 {
   struct vfs_file *vfs_file = NULL;
+  struct file *f;
   int accmode = ir0_flags & O_ACCMODE;
   int ret;
   int fd;
@@ -327,24 +345,25 @@ static int64_t open_tmpfile_fd(const char *dir, int ir0_flags, mode_t mode)
       (accmode != O_WRONLY && accmode != O_RDWR))
     return -EINVAL;
   ir0_flags &= ~(IR0_O_TMPFILE | IR0_O_DIRECTORY);
-  fd = get_unused_fd_flags(0, ir0_flags);
+  fd = open_vfs_prepare(ir0_flags, &f);
   if (fd < 0)
     return fd;
   ret = vfs_tmpfile(dir, ir0_flags, mode, &vfs_file);
-  return open_vfs_install(fd, ret, vfs_file, ir0_flags);
+  return open_vfs_install(fd, f, ret, vfs_file);
 }
 
 /* open(2) of the name @path as a file or directory; ESTALE when it is neither. */
 static int64_t open_plain(const char *path, int ir0_flags, mode_t mode)
 {
   struct vfs_file *vfs_file = NULL;
-  int fd = get_unused_fd_flags(0, ir0_flags);
+  struct file *f;
+  int fd = open_vfs_prepare(ir0_flags, &f);
   int ret;
 
   if (fd < 0)
     return fd;
   ret = vfs_open(path, ir0_flags, mode, &vfs_file);
-  return open_vfs_install(fd, ret, vfs_file, ir0_flags);
+  return open_vfs_install(fd, f, ret, vfs_file);
 }
 
 /* Resolve the directories of @path, in place. */

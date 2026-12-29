@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "io_syscalls.h"
+#include <ir0/err.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/file.h>
@@ -189,10 +190,10 @@ int anon_file_getfd(const struct file_operations *op, void *private_data,
 	if (fd < 0)
 		return fd;
 	f = file_alloc(op, private_data, flags, NULL);
-	if (!f)
+	if (IS_ERR(f))
 	{
 		put_unused_fd(fd);
-		return -ENOMEM;
+		return (int)PTR_ERR(f);
 	}
 	fd_install(fd, f);
 	return fd;

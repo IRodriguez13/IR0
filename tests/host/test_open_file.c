@@ -8,12 +8,30 @@
  */
 
 #include "test_harness_ir0.h"
+#include <ir0/err.h>
 #include <ir0/file.h>
 #include <ir0/fcntl.h>
+#include <ir0/percpu_counter.h>
 #include <ir0/poll.h>
 #include <string.h>
 
 static int released;
+
+/* A host test has one CPU. */
+void percpu_counter_add(struct percpu_counter *c, int32_t amount)
+{
+	c->cpu[0].n += amount;
+}
+
+int64_t percpu_counter_read_positive(const struct percpu_counter *c)
+{
+	return c->cpu[0].n;
+}
+
+int64_t percpu_counter_sum_positive(const struct percpu_counter *c)
+{
+	return c->cpu[0].n;
+}
 
 static void mock_release(struct file *f)
 {
@@ -32,7 +50,8 @@ void test_open_file(void)
 
 	TEST_BEGIN("open_file_references");
 	f = file_alloc(&ops, &released, O_RDWR | O_CLOEXEC, "/mock");
-	ASSERT(f != NULL);
+	ASSERT(!IS_ERR(f));
+	ASSERT(get_nr_files() == 1);
 	/* FD_CLOEXEC belongs to the descriptor, not to the open file. */
 	ASSERT((f->flags & O_CLOEXEC) == 0);
 	ASSERT(file_is(f, FILE_EVENTFD) && file_vfs(f) == NULL);
@@ -43,5 +62,6 @@ void test_open_file(void)
 	ASSERT(released == 0);
 	fput(f);
 	ASSERT(released == 1);
+	ASSERT(get_nr_files() == 0);
 	TEST_END();
 }

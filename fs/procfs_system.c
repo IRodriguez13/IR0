@@ -1067,6 +1067,34 @@ int proc_sys_fs_nr_open_write(const char *buf, size_t count)
 	return (int)count;
 }
 
+int proc_sys_fs_file_max_read(char *buf, size_t count)
+{
+	return proc_sys_print_ulong(buf, count, sysctl_max_files);
+}
+
+int proc_sys_fs_file_max_write(const char *buf, size_t count)
+{
+	unsigned long v;
+	int err = proc_sys_parse_ulong(buf, count, &v);
+
+	if (err)
+		return err;
+	if (v > INT64_MAX)
+		return -EINVAL;
+	WRITE_ONCE(sysctl_max_files, v);
+	return (int)count;
+}
+
+/* The open files, those free (none since Linux 2.6), and the most. */
+int proc_sys_fs_file_nr_read(char *buf, size_t count)
+{
+	size_t off = 0;
+
+	(void)proc_append(buf, count, &off, "%lu\t0\t%lu\n",
+			  (unsigned long)get_nr_files(), sysctl_max_files);
+	return (int)off;
+}
+
 /* RFC 4122 version 4, as text. */
 static int proc_print_uuid(char *buf, size_t count, const uint8_t id[16])
 {

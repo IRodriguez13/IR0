@@ -8,6 +8,7 @@
  */
 
 #include <ir0/atomic.h>
+#include <ir0/err.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/file.h>
@@ -468,7 +469,7 @@ struct file *shmem_file_setup(const char *name, uint64_t size, int flags)
 	struct file *f;
 
 	if (!m)
-		return NULL;
+		return ERR_PTR(-ENOMEM);
 	mutex_init(&m->write);
 	mutex_init(&m->lock);
 	m->size = size;
@@ -476,7 +477,7 @@ struct file *shmem_file_setup(const char *name, uint64_t size, int flags)
 	m->mode = 0777;
 	refcount_set(&m->files, 1);
 	f = file_alloc(&shmem_fops, m, O_RDWR | flags, name);
-	if (!f)
+	if (IS_ERR(f))
 		kfree(m);
 	return f;
 }
@@ -485,8 +486,8 @@ int shmem_zero_setup(struct mmap_region *vma)
 {
 	struct file *f = shmem_file_setup("/dev/zero (deleted)", vma->length, 0);
 
-	if (!f)
-		return -ENOMEM;
+	if (IS_ERR(f))
+		return (int)PTR_ERR(f);
 	if (vma->file)
 		fput(vma->file);
 	vma->file = f;
@@ -553,14 +554,11 @@ struct file *shmem_file_reopen(struct file *f, int flags)
 	struct file *nf;
 
 	if (!m)
-		return NULL;
+		return ERR_PTR(-ENXIO);
 	refcount_inc(&m->files);
 	nf = file_alloc(&shmem_fops, m, flags & ~O_TRUNC, file_path(f));
-	if (!nf)
-	{
+	if (IS_ERR(nf))
 		(void)refcount_dec_and_test(&m->files);
-		return NULL;
-	}
 	return nf;
 }
 

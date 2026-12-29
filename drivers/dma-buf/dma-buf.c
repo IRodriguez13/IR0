@@ -12,6 +12,7 @@
 
 #include <ir0/dma-buf.h>
 #include <ir0/copy_user.h>
+#include <ir0/err.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/file.h>
@@ -102,7 +103,7 @@ struct dma_buf *dma_buf_export(const struct dma_buf_ops *ops, void *priv, size_t
 	dmabuf->ops = ops;
 	dmabuf->priv = priv;
 	dmabuf->file = file_alloc(&dma_buf_fops, dmabuf, flags & O_ACCMODE, NULL);
-	if (!dmabuf->file)
+	if (IS_ERR(dmabuf->file))
 	{
 		kfree(dmabuf);
 		return NULL;

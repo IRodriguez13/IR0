@@ -11,6 +11,7 @@
 #include "util.h"
 #include <ir0/clock.h>
 #include <ir0/copy_user.h>
+#include <ir0/err.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/file.h>
@@ -181,10 +182,11 @@ static int64_t shm_create(int key, size_t size, int shmflg)
 		return -ENOMEM;
 	snprintf(name, sizeof(name), SHM_NAME_FMT, (unsigned int)key);
 	seg->memory = shmem_file_setup(name, size, 0);
-	if (!seg->memory)
+	if (IS_ERR(seg->memory))
 	{
+		id = (int)PTR_ERR(seg->memory);
 		kfree(seg);
-		return -ENOMEM;
+		return id;
 	}
 	id = ipc_add(current_ipc_ids(IPC_SHM_IDS), &seg->ipc, key, shmflg);
 	if (id < 0)
@@ -278,9 +280,9 @@ static int64_t shm_attach(int shmid, uintptr_t addr, int shmflg)
 		      ~(size_t)(PAGE_SIZE_4KB - 1);
 		f = file_alloc(&shm_attach_fops, seg, write ? O_RDWR : O_RDONLY,
 			       NULL);
-		ret = f ? 0 : -ENOMEM;
+		ret = IS_ERR(f) ? PTR_ERR(f) : 0;
 		/* Counted until the region is, so that IPC_RMID waits. */
-		if (f)
+		if (ret == 0)
 			shm_attach_get(seg);
 	}
 	mutex_unlock(&shm_lock);

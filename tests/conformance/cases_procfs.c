@@ -1652,6 +1652,84 @@ int procfs_nr_open(void)
 	return CONF_PASS;
 }
 
+#define FILE_MAX_FILE "/proc/sys/fs/file-max"
+#define FILE_NR_FILE "/proc/sys/fs/file-nr"
+
+/* As nobody, with the system at its limit: every kind of file is ENFILE. */
+static int no_more_files(const char *path)
+{
+	int fd[2];
+	long p;
+
+	if (S1(SYS_setuid, 65534) != 0)
+		return 2;
+	if (S4(SYS_openat, AT_FDCWD, "/", O_RDONLY | O_DIRECTORY, 0) != -ENFILE ||
+	    S4(SYS_openat, AT_FDCWD, path, O_RDWR | O_CREAT, 0600) != -ENFILE)
+		return 3;
+	if (S2(SYS_pipe2, fd, 0) != -ENFILE || S2(SYS_eventfd2, 0, 0) != -ENFILE ||
+	    S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0) != -ENFILE ||
+	    S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, fd) != -ENFILE ||
+	    S2(SYS_memfd_create, "x", 0) != -ENFILE)
+		return 4;
+	p = S6(SYS_mmap, 0, 4096, PROT_READ, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (p != -ENFILE)
+		return 5;
+	/* None of them left a descriptor behind, and dup(2) makes no file. */
+	p = S1(SYS_dup, 0);
+	return p >= 0 && S1(SYS_dup, 0) == p + 1 ? 0 : 6;
+}
+
+/*
+ * proc(5) file-max and file-nr: past the limit an open is ENFILE for who has
+ * no CAP_SYS_ADMIN, before it makes the file; root goes on.
+ */
+int procfs_file_max(void)
+{
+	const char *path = "/tmp/conf_file_max";
+	char text[32];
+	int status = 0;
+	uint64_t was;
+	uint64_t nr;
+	long fd[200];
+	long pid;
+	int i;
+
+	ensure_proc();
+	(void)S3(SYS_unlinkat, AT_FDCWD, path, 0);
+	CHECK(slurp(FILE_MAX_FILE) > 0);
+	was = parse_num(g_buf, 0);
+	CHECK(was >= 8192);
+	CHECK(slurp(FILE_NR_FILE) > 0);
+	nr = parse_num(g_buf, 0);
+	CHECK(nr > 0 && nr < was);
+	for (i = 0; i < 200; i++)
+		OK(fd[i], S2(SYS_eventfd2, 0, 0));
+	CHECK(slurp(FILE_NR_FILE) > 0);
+	EXPECT(parse_num(g_buf, 0), nr + 200);
+	for (i = 0; i < 200; i++)
+		(void)S1(SYS_close, fd[i]);
+	CHECK(slurp(FILE_NR_FILE) > 0);
+	EXPECT(parse_num(g_buf, 0), nr);
+
+	EXPECT(write_file(FILE_MAX_FILE, "0"), 1);
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(no_more_files(path));
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	fd[0] = S2(SYS_eventfd2, 0, 0);
+	i = 0;
+	do
+		text[sizeof(text) - 1 - ++i] = (char)('0' + was % 10);
+	while ((was /= 10) != 0);
+	text[sizeof(text) - 1] = '\0';
+	EXPECT(write_file(FILE_MAX_FILE, text + sizeof(text) - 1 - i), i);
+	EXPECT(status, 0);
+	CHECK(fd[0] >= 0);
+	(void)S1(SYS_close, fd[0]);
+	EXPECT_ERR(S3(SYS_unlinkat, AT_FDCWD, path, 0), ENOENT);
+	return CONF_PASS;
+}
+
 /* Write @name to /proc/<pid>/task/<tid>/comm: what write(2) or open(2) say. */
 static long comm_write(long pid, long tid, const char *name)
 {

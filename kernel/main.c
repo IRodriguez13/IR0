@@ -18,6 +18,7 @@
 
 #include <ir0/device.h>
 #include <ir0/driver.h>
+#include <ir0/file.h>
 #include <ir0/kernel.h>
 #include <ir0/percpu.h>
 #include <ir0/random.h>
@@ -57,6 +58,7 @@ void kmain(uintptr_t firmware_handle)
 	/* The clocksource and the tick, before interrupts. */
 	boot_clock_init();
 
+	files_maxfiles_init();
 	/* Processes, IPC, scheduler, system calls. */
 	boot_process_init();
 	boot_sched_init();

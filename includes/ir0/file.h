@@ -131,12 +131,18 @@ struct file
 };
 
 /*
- * A new open file with one reference, or NULL. @path names the files that
- * are not FILE_VFS, and may be NULL. On failure @private_data stays the
- * caller's.
+ * A new open file with one reference, or ERR_PTR(): -ENFILE at the limit of
+ * the system, -ENOMEM. @path names the files that are not FILE_VFS, and may
+ * be NULL. On failure @private_data stays the caller's.
  */
 struct file *file_alloc(const struct file_operations *op, void *private_data,
 			int flags, const char *path);
+/* A file of file_alloc() that nobody else saw, without its release(). */
+void file_free(struct file *f);
+/* /proc/sys/fs/file-max, for who has no CAP_SYS_ADMIN, and the open files. */
+extern unsigned long sysctl_max_files;
+void files_maxfiles_init(void);
+int64_t get_nr_files(void);
 struct file *get_file(struct file *f);
 /*
  * A reference to @f unless its last one is gone (Linux get_file_active()):

@@ -61,5 +61,8 @@ struct vfs_file
 };
 
 struct vfs_file *vfs_file_alloc(const char *path, int flags);
-/* The open file of @vf, or NULL after closing @vf (no memory). */
-struct file *file_from_vfs(struct vfs_file *vf, int flags);
+/*
+ * The struct file of an open(2), or ERR_PTR() (file_alloc()). It comes before
+ * the open, which may make a name: private_data is for the vfs_file.
+ */
+struct file *alloc_empty_file(int flags);

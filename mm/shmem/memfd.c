@@ -8,6 +8,7 @@
  */
 
 #include <ir0/copy_user.h>
+#include <ir0/err.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/file.h>
@@ -44,8 +45,8 @@ int64_t sys_memfd_create(const char *uname, unsigned int flags)
 		return -EINVAL;
 	memcpy(name + at + len, suffix, sizeof(suffix));
 	f = shmem_file_setup(name, 0, 0);
-	if (!f)
-		return -ENOMEM;
+	if (IS_ERR(f))
+		return PTR_ERR(f);
 	/*
 	 * Linux memfd_create(): sealable with MFD_ALLOW_SEALING, and
 	 * MFD_NOEXEC_SEAL is that and F_SEAL_EXEC.

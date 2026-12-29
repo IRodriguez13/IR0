@@ -14,6 +14,7 @@
  *              and its number is given to another.
  */
 
+#include <ir0/err.h>
 #include <ir0/pidfd.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
@@ -118,10 +119,10 @@ int pidfd_prepare(unsigned int flags, struct file **out)
 			  O_RDWR | ((flags & PIDFD_NONBLOCK) ? O_NONBLOCK : 0) |
 				  ((flags & PIDFD_THREAD) ? O_EXCL : 0),
 			  NULL);
-	if (!*out)
+	if (IS_ERR(*out))
 	{
 		put_unused_fd(fd);
-		return -ENOMEM;
+		return (int)PTR_ERR(*out);
 	}
 	return fd;
 }

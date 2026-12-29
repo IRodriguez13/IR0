@@ -16,6 +16,7 @@
 #include "pipe_file.h"
 #include <ir0/console.h>
 #include <ir0/copy_user.h>
+#include <ir0/err.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/file.h>
@@ -329,7 +330,7 @@ struct file *pipe_file_alloc(pipe_t *pipe, int flags, const char *path)
 	if (accmode != O_RDONLY)
 		pipe_acquire_end(pipe, 1);
 	f = file_alloc(&pipe_fops, pipe, flags, path);
-	if (!f)
+	if (IS_ERR(f))
 		pipe_put_ends(pipe, flags);
 	return f;
 }
@@ -350,12 +351,12 @@ static int create_pipe_files(struct file **res, int flags)
 	/* Both allocations may fail: hold the pipe over the first. */
 	pipe_wait_enter(pipe);
 	res[0] = pipe_file_alloc(pipe, flags | O_RDONLY, NULL);
-	res[1] = res[0] ? pipe_file_alloc(pipe, flags | O_WRONLY, NULL)
-			: NULL;
-	if (res[0] && !res[1])
+	res[1] = IS_ERR(res[0]) ? res[0]
+				: pipe_file_alloc(pipe, flags | O_WRONLY, NULL);
+	if (!IS_ERR(res[0]) && IS_ERR(res[1]))
 		fput(res[0]);
 	pipe_wait_leave(pipe);
-	return res[1] ? 0 : -ENOMEM;
+	return IS_ERR(res[1]) ? (int)PTR_ERR(res[1]) : 0;
 }
 
 int64_t sys_pipe2(int pipefd[2], int flags)

@@ -17,6 +17,7 @@
 
 #include <ir0/nsproxy.h>
 #include <ir0/dcache.h>
+#include <ir0/err.h>
 #include <ir0/errno.h>
 #include <ir0/file.h>
 #include <ir0/inode.h>
@@ -192,10 +193,10 @@ int ns_open_inode(struct inode *inode, int flags)
 
 	ihold(inode);
 	f = file_alloc(&ns_file_operations, inode, flags, NULL);
-	if (!f)
+	if (IS_ERR(f))
 	{
 		iput(inode);
-		return -ENOMEM;
+		return (int)PTR_ERR(f);
 	}
 	fd = fd_install_file(f, flags);
 	if (fd < 0)

@@ -51,6 +51,7 @@
 #include <ir0/sigtramp.h>
 #include <ir0/errno.h>
 #include <ir0/elf_loader.h>
+#include <ir0/err.h>
 #include <ir0/file.h>
 #include <ir0/mman.h>
 #include <ir0/overflow.h>
@@ -1058,13 +1059,21 @@ static void exec_program_release(struct exec_program *prog)
 
 static int exec_open(const char *path, struct file **file)
 {
+	struct file *f = alloc_empty_file(IR0_O_RDONLY);
 	struct vfs_file *vf;
-	int ret = vfs_open_exec(path, &vf);
+	int ret;
 
+	if (IS_ERR(f))
+		return (int)PTR_ERR(f);
+	ret = vfs_open_exec(path, &vf);
 	if (ret != 0)
+	{
+		file_free(f);
 		return ret;
-	*file = file_from_vfs(vf, IR0_O_RDONLY);
-	return *file ? 0 : -ENOMEM;
+	}
+	f->private_data = vf;
+	*file = f;
+	return 0;
 }
 
 /* The same of a file the program names: from the caller's root and cwd. */

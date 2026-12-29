@@ -20,6 +20,7 @@
 #include <ir0/console_backend.h>
 #include <ir0/copy_user.h>
 #include <ir0/devfs.h>
+#include <ir0/err.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/file.h>
@@ -386,12 +387,11 @@ struct file *console_file_open(void)
 	struct file *f = file_alloc(&tty_fops, &console_tty, O_RDWR,
 				    "/dev/console");
 
-	if (f)
-	{
-		f->dev_node = &dev_console;
-		/* Its release closes the terminal like any other open. */
-		(void)con_open(&console_tty);
-	}
+	if (IS_ERR(f))
+		return NULL;
+	f->dev_node = &dev_console;
+	/* Its release closes the terminal like any other open. */
+	(void)con_open(&console_tty);
 	return f;
 }
 

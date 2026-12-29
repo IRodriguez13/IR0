@@ -38,6 +38,7 @@
 #include <linux/vt.h>
 #include "vfs.h"
 #include <ir0/devfs.h>
+#include <ir0/err.h>
 #include <ir0/spinlock.h>
 
 pid_t devfs_current_pid(void)
@@ -319,14 +320,14 @@ int devfs_file_open(const char *path, devfs_node_t *node, int flags,
 	struct file *f = file_alloc(node->file_ops, NULL, flags, path);
 	int ret;
 
-	if (!f)
-		return -ENOMEM;
+	if (IS_ERR(f))
+		return (int)PTR_ERR(f);
 	f->dev_node = node;
 	ret = f->op->open ? f->op->open(f) : 0;
 	if (ret < 0)
 	{
 		/* Not open: nothing to release but the file. */
-		kfree(f);
+		file_free(f);
 		return ret;
 	}
 	*out = f;

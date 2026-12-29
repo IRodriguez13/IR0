@@ -43,6 +43,7 @@
 #include <ir0/vfs.h>
 #include <ir0/sysfs.h>
 #include <ir0/boot_firmware_sysfs.h>
+#include <ir0/err.h>
 #include <string.h>
 
 static int count_tabs(const char *line)
@@ -1130,7 +1131,7 @@ static struct file *ktest_bdev_open(devfs_node_t *node, struct bdev_node *ctx)
 {
 	struct file *f = file_alloc(&bdev_fops, NULL, O_RDWR, NULL);
 
-	if (!f)
+	if (IS_ERR(f))
 		return NULL;
 	memset(node, 0, sizeof(*node));
 	node->entry.driver_data = ctx;

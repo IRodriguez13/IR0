@@ -19,6 +19,7 @@
 #include <ir0/compat.h>
 #include <ir0/copy_user.h>
 #include <ir0/cred.h>
+#include <ir0/err.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/file.h>
@@ -355,10 +356,10 @@ static int mq_install(struct mqueue *q, int flags)
 	if (fd < 0)
 		return fd;
 	f = file_alloc(&mq_fops, q, flags & (O_ACCMODE | O_NONBLOCK), NULL);
-	if (!f)
+	if (IS_ERR(f))
 	{
 		put_unused_fd(fd);
-		return -ENOMEM;
+		return (int)PTR_ERR(f);
 	}
 	get_ipc_ns(q->ns);
 	fd_install(fd, f);

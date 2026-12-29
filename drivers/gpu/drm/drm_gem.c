@@ -13,6 +13,7 @@
 #include "drm_internal.h"
 
 #include <drm/drm_mode.h>
+#include <ir0/err.h>
 #include <ir0/errno.h>
 #include <ir0/file.h>
 #include <ir0/kmem.h>
@@ -127,7 +128,7 @@ struct drm_gem_object *drm_gem_create(struct drm_device *dev, uint64_t size)
 	if (!obj)
 		return NULL;
 	obj->filp = shmem_file_setup("drm mm object", size, 0);
-	if (!obj->filp)
+	if (IS_ERR(obj->filp))
 	{
 		kfree(obj);
 		return NULL;

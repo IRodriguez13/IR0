@@ -21,6 +21,7 @@
 #include <ir0/compat.h>
 #include <ir0/console.h>
 #include <ir0/copy_user.h>
+#include <ir0/err.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/file.h>
@@ -200,7 +201,7 @@ void sock_fini(struct socket *sock)
 	put_net(sock->net);
 }
 
-/* A file for @sock, which is released when there is none. */
+/* A file for @sock, which is released when this is an ERR_PTR(). */
 static struct file *sock_alloc_file(struct socket *sock, int type_flags)
 {
 	int flags = O_RDWR | ((type_flags & SOCK_NONBLOCK) ? O_NONBLOCK : 0);
@@ -211,7 +212,7 @@ static struct file *sock_alloc_file(struct socket *sock, int type_flags)
 	sock->uid = cred ? cred->euid : 0;
 	sock->gid = cred ? cred->egid : 0;
 	f = file_alloc(&sock_fops, sock, flags, NULL);
-	if (!f)
+	if (IS_ERR(f))
 		sock->ops->release(sock);
 	else
 		sock->file = f;
@@ -231,10 +232,10 @@ static int sock_map_fd(struct socket *sock, int type_flags)
 		return fd;
 	}
 	f = sock_alloc_file(sock, type_flags);
-	if (!f)
+	if (IS_ERR(f))
 	{
 		put_unused_fd(fd);
-		return -ENFILE;
+		return (int)PTR_ERR(f);
 	}
 	fd_install(fd, f);
 	return fd;
@@ -282,17 +283,17 @@ int64_t sys_socketpair(int domain, int type, int protocol, int *sv)
 	err = a->ops->socketpair ? a->ops->socketpair(a, b) : -EOPNOTSUPP;
 	fa = sock_alloc_file(a, type);
 	fb = sock_alloc_file(b, type);
-	if (err == 0 && fa && fb)
+	if (err == 0 && !IS_ERR(fa) && !IS_ERR(fb))
 	{
 		fd_install(fd[0], fa);
 		fd_install(fd[1], fb);
 		return 0;
 	}
 	if (err == 0)
-		err = -ENFILE;
-	if (fa)
+		err = (int)PTR_ERR(IS_ERR(fa) ? fa : fb);
+	if (!IS_ERR(fa))
 		fput(fa);
-	if (fb)
+	if (!IS_ERR(fb))
 		fput(fb);
 out_fds:
 	put_unused_fd(fd[0]);
@@ -395,10 +396,10 @@ int64_t sys_accept4(int fd, struct sockaddr *addr, socklen_t *addrlen, int flags
 		return err;
 	}
 	newfile = sock_alloc_file(newsock, flags);
-	if (!newfile)
+	if (IS_ERR(newfile))
 	{
 		put_unused_fd(newfd);
-		return -ENFILE;
+		return PTR_ERR(newfile);
 	}
 	if (addr)
 	{

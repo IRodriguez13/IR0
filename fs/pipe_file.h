@@ -20,6 +20,6 @@ struct pipe;
 /*
  * An end of @pipe: the access mode of @flags is the side it is (O_RDWR, a
  * FIFO only, is both). It holds its side of the pipe until its release, and
- * none when this fails with NULL.
+ * none when this fails with ERR_PTR().
  */
 struct file *pipe_file_alloc(struct pipe *pipe, int flags, const char *path);
