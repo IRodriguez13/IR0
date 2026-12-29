@@ -20,6 +20,7 @@
 
 struct stat;
 typedef struct stat stat_t;
+struct open_how;
 
 int64_t sys_read(int fd, void *buf, size_t count);
 int64_t sys_write(int fd, const void *buf, size_t count);
@@ -48,6 +49,8 @@ int64_t sys_vmsplice(int fd, const struct iovec *uvec, unsigned long nr_segs,
 int64_t sys_open(const char *pathname, int flags, mode_t mode);
 int64_t sys_creat(const char *pathname, mode_t mode);
 int64_t sys_openat(int dirfd, const char *pathname, int flags, mode_t mode);
+int64_t sys_openat2(int dirfd, const char *pathname, const struct open_how *uhow,
+                    size_t size);
 int64_t sys_stat(const char *pathname, stat_t *buf);
 int64_t sys_lstat(const char *pathname, stat_t *buf);
 int64_t sys_fstat(int fd, stat_t *buf);

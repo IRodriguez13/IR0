@@ -352,6 +352,7 @@ struct file;
  */
 struct vfs_special
 {
+	unsigned int lookup; /* from the caller: LOOKUP_* of openat2(2), or 0 */
 	struct path path;
 	struct file *file;
 };
@@ -368,10 +369,11 @@ int vfs_open(const struct path *dir, const char *name, int flags, mode_t mode,
  * open(2) O_TMPFILE (Linux do_tmpfile()): an unnamed regular file with
  * @mode (umask applied) on the filesystem of directory @name, opened with
  * @flags. EOPNOTSUPP where the filesystem has no i_op->tmpfile. Without
- * IR0_O_EXCL in @flags, vfs_link_inode() may give it a name.
+ * IR0_O_EXCL in @flags, vfs_link_inode() may give it a name. @lookup: as
+ * struct vfs_special.
  */
-int vfs_tmpfile(const struct path *dir, const char *name, int flags, mode_t mode,
-		struct vfs_file **out);
+int vfs_tmpfile(const struct path *dir, const char *name, unsigned int lookup,
+		int flags, mode_t mode, struct vfs_file **out);
 int vfs_read(struct vfs_file *f, char *buf, size_t count);
 struct iov_iter;
 /*

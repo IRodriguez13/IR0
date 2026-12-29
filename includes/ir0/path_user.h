@@ -45,6 +45,9 @@ struct user_name
 	char *name;
 };
 
+/* For user_name_get(): "/name" too begins at the directory given. */
+#define USER_NAME_IN_ROOT 0x40000000
+
 /*
  * @dirfd is an open directory (-EBADF, -ENOTDIR) or AT_FDCWD. An empty name
  * is -ENOENT but with AT_EMPTY_PATH in @flags: @dirfd itself, any file.

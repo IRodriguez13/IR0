@@ -89,6 +89,6 @@ void test_x86_syscall_decode_contract(void)
 	/* Keep the native ABI catalog and its regression test in lockstep.
 	 * 252 plus the twelve x86_64 xattr syscalls exported for POSIX ACLs
 	 * and modify_ldt, which no other ISA has. */
-	ASSERT(decoded == 277);
+	ASSERT(decoded == 278);
 	TEST_END();
 }

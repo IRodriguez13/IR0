@@ -284,6 +284,7 @@ WRAP3(sys_modify_ldt, int, void *, unsigned long)
 WRAP1(sys_set_tid_address, int *)
 WRAP3(sys_fcntl, int, int, unsigned long)
 WRAP4(sys_openat, int, const char *, int, mode_t)
+WRAP4(sys_openat2, int, const char *, const struct open_how *, size_t)
 WRAP4(sys_newfstatat, int, const char *, stat_t *, int)
 WRAP5(sys_statx, int, const char *, int, unsigned int, void *)
 WRAP2(sys_clock_gettime, int, struct timespec *)
@@ -540,6 +541,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_OPEN] = wrap_sys_open;
   syscall_semantic_table[IR0_SYSCALL_CREAT] = wrap_sys_creat;
   syscall_semantic_table[IR0_SYSCALL_OPENAT] = wrap_sys_openat;
+  syscall_semantic_table[IR0_SYSCALL_OPENAT2] = wrap_sys_openat2;
   syscall_semantic_table[IR0_SYSCALL_PAUSE] = wrap_sys_pause;
   syscall_semantic_table[IR0_SYSCALL_PERSONALITY] = wrap_sys_personality;
   syscall_semantic_table[IR0_SYSCALL_PIPE] = wrap_sys_pipe;

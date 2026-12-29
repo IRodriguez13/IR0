@@ -169,7 +169,8 @@ void propagate_umount(const struct vfs_mount *parent, const struct dentry *dentr
  * for everybody.
  */
 #define LOOKUP_PARENT 2u /* stop at the directory of the last component */
-#define LOOKUP_CACHED 8u /* cached names only; -EAGAIN at the first miss */
+/* Cached names only; -EAGAIN at the first miss, or a link to be read. */
+#define LOOKUP_CACHED 8u
 /*
  * vfs_name_get(): the caller goes on to vfs_name_lock(), so a last name that
  * is not cached is looked up there, once: @dentry is NULL until then.
@@ -184,6 +185,17 @@ void propagate_umount(const struct vfs_mount *parent, const struct dentry *dentr
 #define LOOKUP_NO_EXPIRE 64u
 /* mount_path() */
 #define LOOKUP_DOWN 128u
+/*
+ * openat2(2) RESOLVE_*: no symlink, or no magic one, is followed (ELOOP); no
+ * mount is entered or left (EXDEV); the walk does not leave the directory it
+ * begins at (EXDEV), or takes that for its root.
+ */
+#define LOOKUP_NO_SYMLINKS   256u
+#define LOOKUP_NO_MAGICLINKS 512u
+#define LOOKUP_NO_XDEV       1024u
+#define LOOKUP_BENEATH       2048u
+#define LOOKUP_IN_ROOT       4096u
+#define LOOKUP_IS_SCOPED     (LOOKUP_BENEATH | LOOKUP_IN_ROOT)
 
 struct dentry;
 struct nd_walk;
@@ -212,12 +224,15 @@ struct nameidata
 	 * tree, with a reference: @dentry and @mnt are where the link is.
 	 */
 	struct file *file;
-	/* Walk state. The root of the task; no dentry: the namespace's. */
+	/*
+	 * Walk state. The root of the task, or where a LOOKUP_IS_SCOPED walk
+	 * begins; no dentry: the namespace's.
+	 */
 	struct path root;
 	unsigned int flags;
 	unsigned int links;
-	/* Without references: what d_seq_retry() and mount_seq_retry() ask. */
-	int rcu;
+	int rcu; /* without references */
+	/* Since the walk began: what d_seq_retry() and mount_seq_retry() ask. */
 	unsigned int d_seq;
 	unsigned int m_seq;
 	/* Names, on the heap. */

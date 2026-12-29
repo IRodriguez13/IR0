@@ -62,6 +62,9 @@
 #define LINUX_O_NOATIME   0x040000U /* 01000000 */
 /* __O_TMPFILE; O_TMPFILE is __O_TMPFILE | O_DIRECTORY. */
 #define LINUX___O_TMPFILE 0x400000U /* 020000000 */
+/* O_DSYNC, and O_SYNC, which has it: taken, and not kept. */
+#define LINUX_O_DSYNC     0x001000U /* 010000 */
+#define LINUX_O_SYNC      0x101000U /* 04010000 */
 
 /**
  * linux_open_flags_to_ir0 - Translate Linux open flags to IR0 VFS flags.

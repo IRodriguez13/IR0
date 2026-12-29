@@ -15,10 +15,22 @@
 #include <ir0/file.h>
 #include <ir0/fs_struct.h>
 #include <ir0/kmem.h>
+#include <ir0/paging.h>
 #include <ir0/path_user.h>
 #include <ir0/shmem.h>
 #include "pipe_file.h"
+#include "vfs_internal.h"
+#include <uapi/linux/openat2.h>
 
+/* What an O_PATH open takes, and what any does (Linux VALID_OPEN_FLAGS). */
+#define OPEN_PATH_FLAGS (LINUX_O_PATH | LINUX_O_DIRECTORY | LINUX_O_NOFOLLOW | \
+                         LINUX_O_CLOEXEC)
+#define OPEN_FLAGS (OPEN_PATH_FLAGS | IR0_O_ACCMODE | LINUX_O_CREAT | \
+                    LINUX_O_EXCL | LINUX_O_NOCTTY | LINUX_O_TRUNC | \
+                    LINUX_O_APPEND | LINUX_O_NONBLOCK | LINUX_O_ASYNC | \
+                    LINUX_O_DSYNC | LINUX_O_SYNC | LINUX_O_DIRECT | \
+                    LINUX_O_LARGEFILE | LINUX_O_NOATIME | LINUX___O_TMPFILE)
+#define OPEN_HOW_SIZE_VER0 24U
 
 int file_name_now(const struct file *f, char *buf, size_t size)
 {
@@ -207,7 +219,7 @@ static int64_t open_vfs_install(int fd, struct file *f, int ret,
  * The descriptor is a regular file: it keeps neither flag.
  */
 static int64_t open_tmpfile_fd(const struct path *dir, const char *name,
-                               int ir0_flags, mode_t mode)
+                               unsigned int lookup, int ir0_flags, mode_t mode)
 {
   struct vfs_file *vfs_file = NULL;
   struct file *f;
@@ -222,22 +234,24 @@ static int64_t open_tmpfile_fd(const struct path *dir, const char *name,
   fd = open_vfs_prepare(ir0_flags, &f);
   if (fd < 0)
     return fd;
-  ret = vfs_tmpfile(dir, name, ir0_flags, mode, &vfs_file);
+  ret = vfs_tmpfile(dir, name, lookup, ir0_flags, mode, &vfs_file);
   return open_vfs_install(fd, f, ret, vfs_file);
 }
 
-/* open(2) of @name from @dir on. */
+/* open(2) of @name from @dir on, with the LOOKUP_* of openat2(2) in @lookup. */
 static int64_t open_name(const struct path *dir, const char *name,
-                         int ir0_flags, mode_t mode)
+                         unsigned int lookup, int ir0_flags, mode_t mode)
 {
-  struct vfs_special special = { 0 };
+  struct vfs_special special = { .lookup = lookup };
   struct vfs_file *vfs_file = NULL;
   struct file *f;
   int64_t ret;
   int fd;
 
+  if ((ir0_flags & IR0_O_CREAT) && (ir0_flags & IR0_O_DIRECTORY))
+    return -EINVAL;
   if (ir0_flags & IR0_O_TMPFILE)
-    return open_tmpfile_fd(dir, name, ir0_flags, mode);
+    return open_tmpfile_fd(dir, name, lookup, ir0_flags, mode);
   fd = open_vfs_prepare(ir0_flags, &f);
   if (fd < 0)
     return fd;
@@ -257,7 +271,7 @@ int64_t file_open_fd(const char *kpath, int flags)
 
   if (!ir0_open_flags_ok_for_vfs(ir0_flags))
     return -EINVAL;
-  return open_name(NULL, kpath, ir0_flags, 0);
+  return open_name(NULL, kpath, 0, ir0_flags, 0);
 }
 
 /* Open file and return file descriptor */
@@ -291,7 +305,82 @@ int64_t sys_openat(int dirfd, const char *pathname, int flags, mode_t mode)
   ir0_open_flags_log_translation(flags, ir0_flags);
   if (ret == 0)
     ret = ir0_open_flags_ok_for_vfs(ir0_flags)
-              ? open_name(un.dir, un.name, ir0_flags, mode) : -EINVAL;
+              ? open_name(un.dir, un.name, 0, ir0_flags, mode) : -EINVAL;
+  user_name_put(&un);
+  return ret;
+}
+
+/* The LOOKUP_* flags of the RESOLVE_* in @resolve. */
+static unsigned int resolve_to_lookup(uint64_t resolve)
+{
+  static const struct
+  {
+    unsigned int resolve;
+    unsigned int lookup;
+  } map[] = {
+      {RESOLVE_NO_XDEV, LOOKUP_NO_XDEV},
+      {RESOLVE_NO_MAGICLINKS, LOOKUP_NO_MAGICLINKS},
+      {RESOLVE_NO_SYMLINKS, LOOKUP_NO_SYMLINKS},
+      {RESOLVE_BENEATH, LOOKUP_BENEATH},
+      {RESOLVE_IN_ROOT, LOOKUP_IN_ROOT},
+      {RESOLVE_CACHED, LOOKUP_CACHED},
+  };
+  unsigned int lookup = 0;
+  size_t i;
+
+  for (i = 0; i < sizeof(map) / sizeof(map[0]); i++)
+    if (resolve & map[i].resolve)
+      lookup |= map[i].lookup;
+  return lookup;
+}
+
+/* What open(2) lets pass, openat2(2) refuses (Linux build_open_flags()). */
+static int open_how_check(const struct open_how *how)
+{
+  const uint64_t resolve = RESOLVE_NO_XDEV | RESOLVE_NO_MAGICLINKS |
+                           RESOLVE_NO_SYMLINKS | RESOLVE_BENEATH |
+                           RESOLVE_IN_ROOT | RESOLVE_CACHED;
+  const uint64_t scope = RESOLVE_BENEATH | RESOLVE_IN_ROOT;
+  const uint64_t makes = LINUX_O_CREAT | LINUX___O_TMPFILE;
+
+  if ((how->flags & ~(uint64_t)OPEN_FLAGS) || (how->resolve & ~resolve) ||
+      (how->resolve & scope) == scope)
+    return -EINVAL;
+  if (how->mode & ~(uint64_t)((how->flags & makes) ? 07777 : 0))
+    return -EINVAL;
+  if ((how->flags & LINUX_O_PATH) && (how->flags & ~(uint64_t)OPEN_PATH_FLAGS))
+    return -EINVAL;
+  /* These go to the disk. */
+  if ((how->resolve & RESOLVE_CACHED) && (how->flags & (makes | LINUX_O_TRUNC)))
+    return -EAGAIN;
+  return 0;
+}
+
+int64_t sys_openat2(int dirfd, const char *pathname, const struct open_how *uhow,
+                    size_t size)
+{
+  struct open_how how;
+  struct user_name un;
+  int64_t ret;
+  int flags;
+
+  if (size < OPEN_HOW_SIZE_VER0)
+    return -EINVAL;
+  if (size > PAGE_SIZE_4KB)
+    return -E2BIG;
+  ret = copy_struct_from_user(&how, sizeof(how), uhow, size);
+  if (ret == 0)
+    ret = open_how_check(&how);
+  if (ret != 0)
+    return ret;
+  flags = (int)how.flags;
+  if (!(flags & (int)LINUX_O_PATH))
+    flags |= (int)LINUX_O_LARGEFILE;
+  ret = user_name_get(dirfd, pathname,
+                      (how.resolve & RESOLVE_IN_ROOT) ? USER_NAME_IN_ROOT : 0, &un);
+  if (ret == 0)
+    ret = open_name(un.dir, un.name, resolve_to_lookup(how.resolve),
+                    linux_open_flags_to_ir0(flags), (mode_t)how.mode);
   user_name_put(&un);
   return ret;
 }

@@ -9,15 +9,19 @@
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/ioctl.h>
+#include <linux/openat2.h>
 #include <linux/seccomp.h>
 
+#define E2BIG_		7
 #define EFAULT_		14
+#define EXDEV_		18
 #define EINVAL_		22
 #define EOVERFLOW_	75
 #define SIGUSR1_	10
 #define GUARD		0x5a5a5a5aU
 #define BAD		0xfffffff8U
 #define FILE_NAME	"ia32misc.tmp"
+#define AT_FDCWD_	(-100)
 
 struct iov
 {
@@ -141,6 +145,30 @@ static void run_files(void)
 	count[0] = 0x80000000U;
 	CHECK(SC(__NR_sendfile, fds[1], fd, count, 9, 0, 0) == -EINVAL_);
 	CHECK(SC(__NR_sendfile, fds[1], fd, BAD + 4, 9, 0, 0) == -EFAULT_);
+	CHECK(SC3(__NR_unlink, FILE_NAME, 0, 0) == 0);
+}
+
+/* Its structure has 64-bit fields only: the same as in a 64-bit program. */
+static void run_openat2(void)
+{
+	struct
+	{
+		struct open_how how;
+		uint64_t more;
+	} a = { { 0102, 0600, RESOLVE_BENEATH }, 0 };
+	long fd = SC(__NR_openat2, AT_FDCWD_, FILE_NAME, &a, 24, 0, 0);
+
+	CHECK(fd > 0);
+	CHECK(SC(__NR_openat2, AT_FDCWD_, FILE_NAME, &a, 32, 0, 0) > 0);
+	a.more = 1ULL << 32;
+	CHECK(SC(__NR_openat2, AT_FDCWD_, FILE_NAME, &a, 32, 0, 0) == -E2BIG_);
+	CHECK(SC(__NR_openat2, AT_FDCWD_, "../" FILE_NAME, &a, 24, 0, 0) == -EXDEV_);
+	CHECK(SC(__NR_openat2, AT_FDCWD_, FILE_NAME, &a, 23, 0, 0) == -EINVAL_);
+	CHECK(SC(__NR_openat2, AT_FDCWD_, FILE_NAME, &a, 0xffffffffU, 0, 0) == -E2BIG_);
+	CHECK(SC(__NR_openat2, AT_FDCWD_, FILE_NAME, BAD, 24, 0, 0) == -EFAULT_);
+	CHECK(SC(__NR_openat2, AT_FDCWD_, BAD, &a, 24, 0, 0) == -EFAULT_);
+	a.how.flags = 1ULL << 33;
+	CHECK(SC(__NR_openat2, AT_FDCWD_, FILE_NAME, &a, 24, 0, 0) == -EINVAL_);
 	CHECK(SC3(__NR_unlink, FILE_NAME, 0, 0) == 0);
 }
 
@@ -274,6 +302,8 @@ static __attribute__((used, noreturn)) void start_c(uint32_t *sp)
 		run_task();
 	else if (same(what, "files"))
 		run_files();
+	else if (same(what, "openat2"))
+		run_openat2();
 	else if (same(what, "ldt"))
 		run_ldt();
 	else if (same(what, "seccomp"))

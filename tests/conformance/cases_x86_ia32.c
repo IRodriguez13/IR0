@@ -496,6 +496,7 @@ int x86_ia32_misc_files(void)
 {
 	EXPECT(ia32_supported(), 0);
 	EXPECT(PART_OF(ia32misc, "files"), 0);
+	EXPECT(PART_OF(ia32misc, "openat2"), 0);
 	return CONF_PASS;
 }
 

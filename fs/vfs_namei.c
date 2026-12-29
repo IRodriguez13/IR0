@@ -147,10 +147,17 @@ static int nd_jump_root(struct nameidata *nd)
     struct path root = nd->root;
     int ret = 0;
 
+    if (nd->flags & LOOKUP_BENEATH)
+        return -EXDEV;
     if (!root.dentry)
         ret = nd_ns_root(nd, &root);
     else if (!nd->rcu)
         path_get(&root);
+    if (ret == 0 && (nd->flags & LOOKUP_NO_XDEV) && root.mnt != nd->mnt)
+    {
+        nd_put(nd, root.dentry, root.mnt);
+        return -EXDEV;
+    }
     if (ret == 0)
         nd_enter(nd, root.dentry, root.mnt);
     else
@@ -161,10 +168,12 @@ static int nd_jump_root(struct nameidata *nd)
 /*
  * Where @name begins (Linux path_init()): at @dir. TASK_PATH is the root of
  * the task for "/name" and its cwd for others, NULL the root of the namespace.
+ * That is the root of a scoped walk, for "/name" too.
  */
 static int nd_start(struct nameidata *nd, const struct path *dir,
                     const char *name)
 {
+    const bool scoped = (nd->flags & LOOKUP_IS_SCOPED) != 0;
     struct path pwd;
     struct path start = { 0 };
     int ret = 0;
@@ -176,7 +185,14 @@ static int nd_start(struct nameidata *nd, const struct path *dir,
     if (dir && dir != TASK_PATH)
         start = *dir;
     else if (dir)
-        start = name[0] == '/' ? nd->root : pwd;
+        start = name[0] == '/' && !scoped ? nd->root : pwd;
+    if (scoped)
+    {
+        nd_put(nd, nd->root.dentry, nd->root.mnt);
+        nd->root = start;
+        if (!nd->rcu)
+            path_get(&nd->root);
+    }
     if (!start.dentry)
         ret = nd_ns_root(nd, &start);
     else if (!nd->rcu)
@@ -184,6 +200,8 @@ static int nd_start(struct nameidata *nd, const struct path *dir,
     nd->mnt = start.mnt;
     nd->dentry = start.dentry;
     nd_put(nd, pwd.dentry, pwd.mnt);
+    if (ret == 0 && (nd->flags & LOOKUP_BENEATH) && name[0] == '/')
+        ret = -EXDEV;
     return ret;
 }
 
@@ -237,6 +255,15 @@ static int path_dotdot(const struct path *root, struct path *path)
     return 0;
 }
 
+/* Whether openat2(2) lets ".." of the walk lead to @to: 0 or -EXDEV. */
+static int nd_dotdot_allowed(const struct nameidata *nd, const struct path *to)
+{
+    if ((nd->flags & LOOKUP_BENEATH) && to->mnt == nd->mnt &&
+        to->dentry == nd->dentry)
+        return -EXDEV;
+    return (nd->flags & LOOKUP_NO_XDEV) && to->mnt != nd->mnt ? -EXDEV : 0;
+}
+
 static int nd_dotdot(struct nameidata *nd)
 {
     struct path path;
@@ -250,6 +277,8 @@ static int nd_dotdot(struct nameidata *nd)
         path.mnt = nd->mnt;
         path.dentry = nd->dentry;
         ret = path_dotdot(&nd->root, &path);
+        if (ret == 0)
+            ret = nd_dotdot_allowed(nd, &path);
         nd->mnt = path.mnt;
         nd->dentry = path.dentry;
         return ret;
@@ -269,7 +298,15 @@ static int nd_dotdot(struct nameidata *nd)
         if (!ok)
             path_put(&path);
     } while (!ok);
+    if (ret == 0)
+        ret = nd_dotdot_allowed(nd, &path);
     nd_enter(nd, path.dentry, path.mnt);
+    /*
+     * A rename or a mount since the walk began may have taken it past its root
+     * without meeting that (Linux handle_dots()).
+     */
+    if (ret == 0 && (nd->flags & LOOKUP_IS_SCOPED) && nd_stale(nd))
+        ret = -EAGAIN;
     return ret;
 }
 
@@ -482,11 +519,18 @@ static int nd_jump_link(struct nameidata *nd, struct inode *link,
 
     if (ret != 0)
         return ret;
+    if (nd->flags & LOOKUP_NO_MAGICLINKS)
+        ret = -ELOOP;
+    else if ((nd->flags & LOOKUP_IS_SCOPED) ||
+             ((nd->flags & LOOKUP_NO_XDEV) && to.mnt != nd->mnt))
+        ret = -EXDEV;
     /* What is nowhere in the tree is no directory. */
-    if (*rest && (nd->file || !S_ISDIR(to.dentry->d_inode->i_mode)))
+    else if (*rest && (nd->file || !S_ISDIR(to.dentry->d_inode->i_mode)))
+        ret = -ENOTDIR;
+    if (ret != 0)
     {
         path_put(&to);
-        return -ENOTDIR;
+        return ret;
     }
     memmove(nd->w->todo, rest, strlen(rest) + 1);
     if (!nd->file)
@@ -498,10 +542,16 @@ static int nd_jump_link(struct nameidata *nd, struct inode *link,
 static int nd_follow(struct nameidata *nd, struct dentry *link,
                      struct vfs_mount *m, const char *rest)
 {
-    int ret = ++nd->links > VFS_MAXSYMLINKS ? -ELOOP :
-              nd_jump_link(nd, link->d_inode, rest);
-    const bool text = ret == 1;
+    bool text;
+    int ret;
 
+    if (++nd->links > VFS_MAXSYMLINKS || (nd->flags & LOOKUP_NO_SYMLINKS))
+        ret = -ELOOP;
+    else if (nd->flags & LOOKUP_CACHED)
+        ret = -EAGAIN;
+    else
+        ret = nd_jump_link(nd, link->d_inode, rest);
+    text = ret == 1;
     nd->last_type = LAST_ROOT;
     nd->last[0] = '\0';
     if (text)
@@ -582,6 +632,11 @@ static int nd_walk_names(struct nameidata *nd)
             ret = nd_step(nd, name, len, &m, &child);
             if (ret != 0)
                 return ret;
+            if (m && (flags & LOOKUP_NO_XDEV))
+            {
+                nd_put(nd, child, m);
+                return -EXDEV;
+            }
             inode = child->d_inode;
             follow = inode && S_ISLNK(inode->i_mode) &&
                      (!is_last || slash || (flags & LOOKUP_FOLLOW));
@@ -635,9 +690,9 @@ static int path_walk(const struct path *dir, const char *name,
     {
         rcu_read_lock();
         nd->rcu = 1;
-        nd->m_seq = mount_seq_begin();
-        nd->d_seq = d_seq_begin();
     }
+    nd->m_seq = mount_seq_begin();
+    nd->d_seq = d_seq_begin();
     ret = nd_start(nd, dir, name);
     if (ret == 0)
         ret = nd_walk_names(nd);
@@ -646,9 +701,15 @@ static int path_walk(const struct path *dir, const char *name,
         /* An error: is it one of names and mounts that go together? */
         int stale = ret != 0 && nd_stale(nd);
 
-        /* Who goes on from here (vfs_name_follow()) asks for it again. */
-        nd->root.mnt = NULL;
-        nd->root.dentry = NULL;
+        /*
+         * Who goes on from here (vfs_name_follow()) asks for the root of the
+         * task again; that of a scoped walk stays.
+         */
+        if (ret != 0 || !(flags & LOOKUP_IS_SCOPED))
+        {
+            nd->root.mnt = NULL;
+            nd->root.dentry = NULL;
+        }
         if (ret == 0)
         {
             ret = nd_unlazy(nd);
@@ -776,8 +837,8 @@ static int name_find(struct vfs_name *n)
     if ((n->nd.flags & LOOKUP_LOCK) && !(n->nd.dentry->d_sb->s_flags & SB_NOCACHE))
         n->dentry = d_lookup(n->nd.dentry, n->nd.last, strlen(n->nd.last));
     else
-        ret = lookup_child(n->nd.dentry, n->nd.last, strlen(n->nd.last), 0,
-                           &n->dentry);
+        ret = lookup_child(n->nd.dentry, n->nd.last, strlen(n->nd.last),
+                           n->nd.flags, &n->dentry);
     if (ret != 0 || !n->dentry)
         return ret;
     n->mounted = lookup_mnt(n->nd.mnt, n->dentry);
@@ -786,7 +847,7 @@ static int name_find(struct vfs_name *n)
         dput(n->dentry);
         n->dentry = dget(n->mounted->mnt_root);
     }
-    return 0;
+    return n->mounted && (n->nd.flags & LOOKUP_NO_XDEV) ? -EXDEV : 0;
 }
 
 int vfs_name_get(const struct path *dir, const char *name, unsigned int flags,

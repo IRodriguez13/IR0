@@ -666,6 +666,7 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_pidfd_open] = NATIVE(PIDFD_OPEN),
 	[__NR_clone3] = NATIVE(CLONE3),
 	[__NR_close_range] = NATIVE(CLOSE_RANGE),
+	[__NR_openat2] = NATIVE(OPENAT2),
 	[__NR_pidfd_getfd] = NATIVE(PIDFD_GETFD),
 	[__NR_faccessat2] = NATIVE(FACCESSAT2),
 	[__NR_fchmodat2] = NATIVE(FCHMODAT2),

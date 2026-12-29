@@ -135,7 +135,8 @@ int user_name_get(int dirfd, const char *uname, int flags,
     if (len == 0 && !(flags & IR0_AT_EMPTY_PATH))
         return -ENOENT;
     un->dir = TASK_PATH;
-    return un->name[0] == '/' || dirfd == IR0_AT_FDCWD
+    return (un->name[0] == '/' && !(flags & USER_NAME_IN_ROOT)) ||
+                   dirfd == IR0_AT_FDCWD
                ? 0 : name_from_dirfd(dirfd, un);
 }
 

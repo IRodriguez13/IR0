@@ -114,8 +114,8 @@ static int vfs_file_bind_inode(struct inode *inode, struct vfs_file *f)
     return ret;
 }
 
-int vfs_tmpfile(const struct path *at, const char *dirname, int flags,
-                mode_t mode, struct vfs_file **out)
+int vfs_tmpfile(const struct path *at, const char *dirname, unsigned int lookup,
+                int flags, mode_t mode, struct vfs_file **out)
 {
     const struct ir0_task_cred *cred = ir0_current_cred();
     char *name __free(putname) = __getname();
@@ -135,7 +135,8 @@ int vfs_tmpfile(const struct path *at, const char *dirname, int flags,
         return -EFAULT;
     if (!cred)
         return -ESRCH;
-    ret = filename_lookup(at, dirname, LOOKUP_FOLLOW | LOOKUP_PERM, &nd);
+    ret = filename_lookup(at, dirname, lookup | LOOKUP_PERM |
+                          ((flags & IR0_O_NOFOLLOW) ? 0 : LOOKUP_FOLLOW), &nd);
     if (ret == 0)
     {
         dir = nd.dentry->d_inode;
@@ -362,7 +363,7 @@ static int vfs_open_file(const struct path *dir, const char *name, int flags,
         return -EFAULT;
     if (!ir0_open_flags_ok_for_vfs(flags))
         return -EINVAL;
-    ret = vfs_name_get(dir, name, LOOKUP_PERM |
+    ret = vfs_name_get(dir, name, LOOKUP_PERM | (special ? special->lookup : 0) |
                        ((flags & IR0_O_CREAT) ? LOOKUP_LOCK : 0), &n);
     if (ret == 0)
         ret = open_find(&n, flags, mode);

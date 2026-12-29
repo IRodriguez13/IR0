@@ -109,6 +109,12 @@ cut of the name. An open(2) walks once: `vfs_open()` finds the file, and one
 that opens its own way (a device, a FIFO, what a magic link led to) comes back
 in `struct vfs_special`.
 
+`openat2(2)` gives the walk `LOOKUP_NO_SYMLINKS`, `LOOKUP_NO_XDEV`,
+`LOOKUP_BENEATH` and so on for its `RESOLVE_*`. A scoped walk has the directory
+it begins at as `nd->root`, where `..` stops. A rename can take the directory
+the walk is in out of the scope, so a `..` in one is `-EAGAIN` if
+`dcache_seq` or `mount_seq` moved since the walk began.
+
 ## Walk without references
 
 `vfs_path_walk()` first goes as an RCU reader (`LOOKUP_RCU`, Linux rcu-walk):
