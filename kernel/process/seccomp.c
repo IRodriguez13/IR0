@@ -20,6 +20,7 @@
 #include <ir0/kmem.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/process.h>
+#include <ir0/ptrace.h>
 #include <ir0/refcount.h>
 #include <ir0/signals.h>
 #include <ir0/spinlock.h>
@@ -247,6 +248,7 @@ static int64_t seccomp_get_action_avail(const void *uaction)
 	case SECCOMP_RET_KILL_THREAD:
 	case SECCOMP_RET_TRAP:
 	case SECCOMP_RET_ERRNO:
+	case SECCOMP_RET_TRACE:
 	case SECCOMP_RET_LOG:
 	case SECCOMP_RET_ALLOW:
 		return 0;
@@ -409,13 +411,18 @@ static uint32_t seccomp_run_filters(const struct seccomp_filter *f,
 	return ret;
 }
 
-static int seccomp_filter_syscall(process_t *p)
+/*
+ * The filters on the call in the frame of current @p. @traced: its tracer has
+ * been asked, and may have made another call of it (Linux __seccomp_filter()).
+ */
+static int seccomp_filter_syscall(process_t *p, bool traced)
 {
 	const struct seccomp_filter *match = NULL;
 	struct seccomp_data sd;
 	uint32_t action;
 	uint32_t data;
 	uint32_t ret;
+	int skip;
 
 	seccomp_data_fill(&sd, &p->syscall_frame);
 	ret = seccomp_run_filters(READ_ONCE(p->seccomp.filter), &sd, &match);
@@ -437,8 +444,17 @@ static int seccomp_filter_syscall(process_t *p)
 	case SECCOMP_RET_TRAP:
 		seccomp_trap(p, &sd, data);
 		break;
-	/* Nobody to ask: as without a tracer and without a listener. */
 	case SECCOMP_RET_TRACE:
+		if (traced)
+			return 0;
+		skip = ptrace_report_seccomp(p, data);
+		if (skip == 0)
+			return seccomp_filter_syscall(p, true);
+		if (skip == -ENOSYS)
+			syscall_frame_set_return(&p->syscall_frame,
+						 (uint64_t)-(int64_t)ENOSYS);
+		break;
+	/* As without a listener. */
 	case SECCOMP_RET_USER_NOTIF:
 		syscall_frame_set_return(&p->syscall_frame,
 					 (uint64_t)-(int64_t)ENOSYS);
@@ -487,7 +503,7 @@ int seccomp_syscall_enter(process_t *p)
 	switch (READ_ONCE(p->seccomp.mode))
 	{
 	case SECCOMP_MODE_FILTER:
-		return seccomp_filter_syscall(p);
+		return seccomp_filter_syscall(p, false);
 	case SECCOMP_MODE_STRICT:
 		seccomp_strict_syscall(p);
 		return 0;

@@ -31,7 +31,8 @@
 #define PTRACE_O_SUPPORTED                                                  \
 	(PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | \
 	 PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC |                         \
-	 PTRACE_O_TRACEVFORKDONE | PTRACE_O_TRACEEXIT | PTRACE_O_EXITKILL)
+	 PTRACE_O_TRACEVFORKDONE | PTRACE_O_TRACEEXIT |                     \
+	 PTRACE_O_TRACESECCOMP | PTRACE_O_EXITKILL)
 
 /* NT_PRSTATUS: the general registers regset. */
 
@@ -334,6 +335,24 @@ int ptrace_report_syscall_entry(process_t *p)
 			    PTRACE_STOP_SYSCALL_ENTRY);
 	ptrace_release(p);
 	return syscall_frame_nr(&p->syscall_frame) == (uint64_t)-1;
+}
+
+int ptrace_report_seccomp(process_t *p, uint32_t data)
+{
+	struct ptrace_state *ps = ptrace_of(p);
+
+	if (!ps || !(ps->options & PTRACE_O_TRACESECCOMP))
+		return -ENOSYS;
+	/* PTRACE_SYSCALL from here goes on to the exit stop of this call. */
+	ps->in_syscall = 1;
+	ps->message = data;
+	syscall_frame_trace_entry(&p->syscall_frame);
+	(void)ptrace_notify(p, SIGTRAP, SIGTRAP | (PTRACE_EVENT_SECCOMP << 8),
+			    PTRACE_STOP_SECCOMP);
+	ptrace_release(p);
+	/* A task that dies did not wait for its tracer to see the call. */
+	return ptrace_fatal_pending(p) ||
+	       (int)syscall_frame_nr(&p->syscall_frame) < 0;
 }
 
 void ptrace_report_syscall_exit(process_t *p)
@@ -915,6 +934,15 @@ static int64_t ptrace_syscall_info(process_t *t, uint64_t size, uint64_t udst)
 			info.entry.args[i] = syscall_frame_arg(sf, i);
 		n = offsetof(struct ptrace_syscall_info, entry.args) +
 		    sizeof(info.entry.args);
+		break;
+	case PTRACE_STOP_SECCOMP:
+		info.op = PTRACE_SYSCALL_INFO_SECCOMP;
+		info.seccomp.nr = syscall_frame_nr(sf);
+		for (i = 0; i < 6; i++)
+			info.seccomp.args[i] = syscall_frame_arg(sf, i);
+		info.seccomp.ret_data = (uint32_t)t->ptrace->message;
+		n = offsetof(struct ptrace_syscall_info, seccomp.ret_data) +
+		    sizeof(info.seccomp.ret_data);
 		break;
 	case PTRACE_STOP_SYSCALL_EXIT:
 		info.op = PTRACE_SYSCALL_INFO_EXIT;

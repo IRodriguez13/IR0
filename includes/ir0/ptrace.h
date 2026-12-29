@@ -29,6 +29,7 @@ enum ptrace_stop_kind
 	PTRACE_STOP_SIGNAL,
 	PTRACE_STOP_SYSCALL_ENTRY,
 	PTRACE_STOP_SYSCALL_EXIT,
+	PTRACE_STOP_SECCOMP,
 	PTRACE_STOP_EVENT,
 };
 
@@ -90,6 +91,12 @@ int ptrace_signal(process_t *p, int sig, siginfo_t *info);
  */
 int ptrace_report_syscall_entry(process_t *p);
 void ptrace_report_syscall_exit(process_t *p);
+/*
+ * PTRACE_EVENT_SECCOMP: a filter of @p asks its tracer about the call, with
+ * @data. -ENOSYS without a tracer that wants to know; if not, whether the call
+ * must not run: 1, or 0 for the call that is in the frame now.
+ */
+int ptrace_report_seccomp(process_t *p, uint32_t data);
 
 /*
  * A handler of @p is entered next: the step it was in, if any, ends here, and

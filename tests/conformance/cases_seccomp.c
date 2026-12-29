@@ -13,6 +13,7 @@
 #include "conf.h"
 #include <linux/audit.h>
 #include <linux/filter.h>
+#include <linux/ptrace.h>
 #include <linux/seccomp.h>
 #include <sched.h>
 #include <signal.h>
@@ -465,5 +466,94 @@ int seccomp_inherited(void)
 	EXPECT(filter_nr(SYS_getppid, SECCOMP_RET_ERRNO | DATA_ERRNO), 0);
 	EXPECT(filter_nr(SYS_getsid, SECCOMP_RET_ERRNO | 1), 0);
 	EXPECT(child_status(filters_after_exec), 0);
+	return CONF_PASS;
+}
+
+static void traced_calls(void)
+{
+	long parent = S0(SYS_getppid);
+
+	if (no_new_privs() != 0 ||
+	    filter_nr(SYS_getppid, SECCOMP_RET_TRACE | 0xabc) != 0 ||
+	    filter_nr(SYS_getsid, SECCOMP_RET_ERRNO | 5) != 0)
+		rt_exit(1);
+	/* Without the option it is as without a tracer. */
+	if (S0(SYS_getppid) != -ENOSYS)
+		rt_exit(2);
+	S2(SYS_kill, S0(SYS_getpid), SIGSTOP);
+	/* Left as it is; skipped; another one; and one that is not allowed. */
+	if (S0(SYS_getppid) != parent)
+		rt_exit(3);
+	if (S0(SYS_getppid) != 4242)
+		rt_exit(4);
+	if (S0(SYS_getppid) != S0(SYS_getpid))
+		rt_exit(5);
+	if (S1(SYS_getppid, 0) != -5)
+		rt_exit(6);
+	/* The tracer let go of the call: PTRACE_SYSCALL stops at its exit. */
+	if (S0(SYS_getppid) != parent)
+		rt_exit(7);
+	rt_exit(0);
+}
+
+/* The next stop of @pid after @request: its status >> 8, or its exit. */
+static long next_event(long request, long pid)
+{
+	int status = 0;
+
+	if (S4(SYS_ptrace, request, pid, 0, 0) != 0 ||
+	    conf_child_status(pid, &status, WAIT_MS) != pid)
+		return -1;
+	return (status & 0xff) == 0x7f ? status >> 8 : -2 - status;
+}
+
+/*
+ * SECCOMP_RET_TRACE: a tracer with PTRACE_O_TRACESECCOMP sees the call, may
+ * change it, and the filters judge what it left.
+ */
+int seccomp_trace(void)
+{
+	const long event = SIGTRAP | PTRACE_EVENT_SECCOMP << 8;
+	struct ptrace_syscall_info info;
+	unsigned long message = 0;
+	uint32_t action = SECCOMP_RET_TRACE;
+	int status = 0;
+	long pid;
+
+	EXPECT(seccomp(SECCOMP_GET_ACTION_AVAIL, 0, &action), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (S4(SYS_ptrace, PTRACE_TRACEME, 0, 0, 0) != 0)
+			rt_exit(120);
+		traced_calls();
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, SIGSTOP << 8 | 0x7f);
+	EXPECT(S4(SYS_ptrace, PTRACE_SETOPTIONS, pid, 0,
+		  PTRACE_O_TRACESECCOMP | PTRACE_O_TRACESYSGOOD), 0);
+
+	EXPECT(next_event(PTRACE_CONT, pid), event);
+	EXPECT(S4(SYS_ptrace, PTRACE_GETEVENTMSG, pid, 0, &message), 0);
+	EXPECT(message, 0xabc);
+	EXPECT(S4(SYS_ptrace, PTRACE_GET_SYSCALL_INFO, pid, sizeof(info),
+		  &info), offsetof(struct ptrace_syscall_info, seccomp) + 60);
+	EXPECT(info.op, PTRACE_SYSCALL_INFO_SECCOMP);
+	EXPECT(info.seccomp.nr, SYS_getppid);
+	EXPECT(info.seccomp.ret_data, 0xabc);
+
+	EXPECT(next_event(PTRACE_CONT, pid), event);
+	EXPECT(conf_change_call(pid, -1, 4242), 0);
+	EXPECT(next_event(PTRACE_CONT, pid), event);
+	EXPECT(conf_change_call(pid, SYS_getpid, 0), 0);
+	EXPECT(next_event(PTRACE_CONT, pid), event);
+	EXPECT(conf_change_call(pid, SYS_getsid, 0), 0);
+	EXPECT(next_event(PTRACE_CONT, pid), event);
+	EXPECT(next_event(PTRACE_SYSCALL, pid), SIGTRAP | 0x80);
+	EXPECT(S4(SYS_ptrace, PTRACE_GET_SYSCALL_INFO, pid, sizeof(info),
+		  &info), offsetof(struct ptrace_syscall_info, exit) + 9);
+	EXPECT(info.op, PTRACE_SYSCALL_INFO_EXIT);
+	EXPECT(info.exit.rval, S0(SYS_getpid));
+	EXPECT(next_event(PTRACE_CONT, pid), -2);
 	return CONF_PASS;
 }
