@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! What the inet stack needs of C: the network devices of
-//! `<ir0/netdevice.h>`, the registration of a NIC driven from Rust, a heap
-//! packet buffer,
-//! and the protocols still written in C. net/core.rs, net/arp.rs and
+//! `<ir0/netdevice.h>`, the registration of a NIC driven from Rust, and the
+//! protocols still written in C. The packets are of pktbuf.rs. net/core.rs, net/arp.rs and
 //! net/ipv4.rs see only safe types. IPv4 addresses are `u32` as C keeps
 //! ip4_addr_t: network byte order in memory.
 
@@ -17,6 +16,8 @@ use crate::errno::{from_c, Result, EINVAL, ENOMEM, EOPNOTSUPP};
 use crate::heap::KVec;
 use crate::netns::NetState;
 use crate::sync::{Guard, Mutex};
+
+pub use crate::pktbuf::{Bytes, PacketBuf, HEADROOM};
 
 pub const ETH_ALEN: usize = 6;
 pub const IFNAMSIZ: usize = 16;
@@ -775,62 +776,6 @@ pub fn register<T: Driver>(
         }
         bindings::netif_carrier_on(raw);
         Ok(NetDev(dev))
-    }
-}
-
-/// A frame or packet on the kernel heap, owned by whoever holds it.
-pub struct PacketBuf {
-    ptr: NonNull<u8>,
-    len: usize,
-    /// Its transport checksum is not computed (Linux CHECKSUM_PARTIAL):
-    /// where the segment starts, and where in it the field is, which holds
-    /// the sum of the pseudo-header. Who sends it by a card fills it in; lo
-    /// hands it over as it is, and nobody checks it.
-    partial: Option<(u16, u16)>,
-}
-
-// SAFETY: the buffer is plain heap memory owned by this value alone.
-unsafe impl Send for PacketBuf {}
-
-impl PacketBuf {
-    /// `len` zeroed bytes. kmalloc() also serves interrupt context.
-    pub fn zeroed(len: usize) -> Result<Self> {
-        // An empty datagram is one too, and kmalloc(0) is NULL.
-        // SAFETY: kmalloc() returns NULL or len zeroed bytes.
-        let ptr = unsafe { bindings::kmalloc(len.max(1)) }.cast::<u8>();
-        NonNull::new(ptr).map(|ptr| Self { ptr, len, partial: None }).ok_or(ENOMEM)
-    }
-
-    pub fn copy_from(data: &[u8]) -> Result<Self> {
-        let mut buf = Self::zeroed(data.len())?;
-        buf.as_mut_slice().copy_from_slice(data);
-        Ok(buf)
-    }
-
-    /// See the field.
-    pub fn partial(&self) -> Option<(u16, u16)> {
-        self.partial
-    }
-
-    pub fn set_partial(&mut self, partial: Option<(u16, u16)>) {
-        self.partial = partial;
-    }
-
-    pub fn as_slice(&self) -> &[u8] {
-        // SAFETY: ptr owns len initialized bytes.
-        unsafe { core::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
-    }
-
-    pub fn as_mut_slice(&mut self) -> &mut [u8] {
-        // SAFETY: as in as_slice(), borrowed mutably.
-        unsafe { core::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
-    }
-}
-
-impl Drop for PacketBuf {
-    fn drop(&mut self) {
-        // SAFETY: ptr came from kmalloc() and is freed once.
-        unsafe { bindings::ir0_rust_kfree(self.ptr.as_ptr().cast()) }
     }
 }
 

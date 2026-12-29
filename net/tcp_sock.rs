@@ -16,8 +16,8 @@ use crate::tcp;
 
 /// What one sendmsg() hands the connection at most.
 const SEND_STEP: usize = 32768;
-/// recvmsg() copies through a kernel buffer of this size.
-const RECV_BOUNCE: usize = 16384;
+/// recvmsg() takes this many slices of the receive queue at a time.
+const RECV_PARTS: usize = 16;
 /// Linux net.core.somaxconn.
 const SOMAXCONN: u32 = 4096;
 
@@ -418,11 +418,12 @@ impl<F: Family> Proto for TcpSock<F> {
         if len == 0 {
             return Ok(0);
         }
+        tcp::may_send(id)?;
         let mut buf = PacketBuf::zeroed(len).map_err(|_| ENOBUFS)?;
         msg.read_ahead(buf.as_mut_slice())?;
-        let n = tcp::send(sock.net(), id, buf.as_slice())?;
-        msg.advance(n);
-        Ok(n)
+        tcp::send(sock.net(), id, buf.into_bytes())?;
+        msg.advance(len);
+        Ok(len)
     }
 
     fn recvmsg(&self, sock: &Socket, msg: &mut Msg<'_>) -> Result<usize> {
@@ -441,29 +442,37 @@ impl<F: Family> Proto for TcpSock<F> {
         };
         net::poll_devices();
         let peek = msg.peek();
-        let mut bounce = PacketBuf::zeroed(RECV_BOUNCE).map_err(|_| ENOBUFS)?;
         let mut done = 0;
         while !msg.is_empty() {
-            let len = msg.len().min(RECV_BOUNCE);
-            let b = &mut bounce.as_mut_slice()[..len];
-            let n = match tcp::recv(sock.net(), id, Some(b), len, true) {
+            let mut parts = [const { None }; RECV_PARTS];
+            let n = match tcp::peek(id, msg.len(), &mut parts) {
                 Ok(0) => break,
                 Ok(n) => n,
                 Err(e) if done == 0 => return Err(e),
                 Err(_) => break,
             };
-            if let Err(e) = msg.write(&bounce.as_slice()[..n]) {
-                if done == 0 {
-                    return Err(e);
+            // The copy to the caller's memory is done without the lock.
+            let mut went = Ok(());
+            let mut copied = 0;
+            for p in parts.iter().flatten() {
+                went = msg.write(p);
+                if went.is_err() {
+                    break;
                 }
-                break;
+                copied += p.len();
             }
-            done += n;
-            if peek {
-                break;
-            }
+            done += copied;
             // What was copied out goes from the connection.
-            let _ = tcp::recv(sock.net(), id, None, n, false);
+            if copied != 0 && !peek {
+                drop(parts);
+                tcp::consume(sock.net(), id, copied);
+            }
+            if let (Err(e), 0) = (went, done) {
+                return Err(e);
+            }
+            if peek || copied < n {
+                break;
+            }
         }
         Ok(done)
     }

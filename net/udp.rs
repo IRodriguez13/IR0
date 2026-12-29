@@ -8,7 +8,7 @@ use crate::errno::{Result, EMSGSIZE, ENOMEM};
 use crate::icmp;
 use crate::inet::{self, Endpoint, Ip, RxInfo};
 use crate::ipv4::TxOpt;
-use crate::net::{Dev, PacketBuf};
+use crate::net::{Dev, PacketBuf, HEADROOM};
 use crate::sync::SpinLock;
 
 pub const IPPROTO_UDP: u8 = 17;
@@ -122,11 +122,11 @@ pub fn send(dev: Dev<'_>, src: Ip, dst: Ip, sport: u16, dport: u16, data: &[u8],
         return Err(EMSGSIZE);
     }
     let len = HDR_LEN + data.len();
-    let mut buf = PacketBuf::zeroed(len)?;
+    let mut buf = PacketBuf::with_room(HEADROOM, len)?;
     let b = buf.as_mut_slice();
     b[0..2].copy_from_slice(&sport.to_be_bytes());
     b[2..4].copy_from_slice(&dport.to_be_bytes());
     b[4..6].copy_from_slice(&(len as u16).to_be_bytes());
     b[HDR_LEN..].copy_from_slice(data);
-    inet::send_segment(dev, src, dst, IPPROTO_UDP, b, SUM_AT, opt)
+    inet::send_segment(dev, src, dst, IPPROTO_UDP, buf, SUM_AT, opt)
 }

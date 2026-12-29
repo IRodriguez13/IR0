@@ -47,6 +47,8 @@ pub mod mmio;
 #[macro_use]
 pub mod net;
 #[cfg(ir0_net)]
+pub mod pktbuf;
+#[cfg(ir0_net)]
 pub mod netlink;
 pub mod p9;
 pub mod page;

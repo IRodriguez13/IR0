@@ -13,7 +13,7 @@ use crate::icmpv6;
 use crate::errno::{Result, EEXIST, EINVAL, EMSGSIZE};
 use crate::inet::{Ip, HOP_LIMIT_DEFAULT};
 use crate::ipv4::TxOpt;
-use crate::net::{Dev, DevRef, Net, PacketBuf};
+use crate::net::{Dev, DevRef, Net, PacketBuf, HEADROOM};
 use crate::socket::IP_PMTUDISC_PROBE;
 
 pub const HDR_LEN: usize = 40;
@@ -257,22 +257,24 @@ fn for_us(dev: Dev<'_>, dst: &Ip) -> bool {
 }
 
 /// Linux ipv6_rcv(): the header, then what follows it.
-pub fn rcv(dev: Dev<'_>, pkt: &[u8], sum_good: bool) {
+pub fn rcv(dev: Dev<'_>, pkt: &[u8], packet: &PacketBuf) {
     if pkt.len() < HDR_LEN || pkt[0] >> 4 != 6 {
         return;
     }
     let len = HDR_LEN + usize::from(u16::from_be_bytes([pkt[4], pkt[5]]));
-    if len > pkt.len() {
+    let tail = packet.tail().map_or(0, |t| t.len());
+    if len > pkt.len() + tail || len < HDR_LEN + tail {
         dev.count_rx_dropped();
         return;
     }
-    let pkt = &pkt[..len];
+    // The part of it that is here.
+    let pkt = &pkt[..len - tail];
     let mut dst = Ip::ANY;
     dst.0.copy_from_slice(&pkt[24..40]);
     if !for_us(dev, &dst) {
         return;
     }
-    input(dev, pkt, false, sum_good);
+    input(dev, pkt, false, packet);
 }
 
 /// Linux ip6_parse_tlv(): the options of a hop-by-hop or destination
@@ -315,7 +317,7 @@ fn parse_tlv(net: &Net, pkt: &[u8], at: usize, opts: &[u8], known: &[u8]) -> boo
 /// segment left skipped, fragments to net/reassembly.rs, then the upper
 /// layer, after a copy to the raw sockets of its protocol. `whole`: a
 /// reassembled datagram, which holds no fragment header.
-fn input(dev: Dev<'_>, pkt: &[u8], whole: bool, sum_good: bool) {
+fn input(dev: Dev<'_>, pkt: &[u8], whole: bool, packet: &PacketBuf) {
     let mut src = Ip::ANY;
     let mut dst = Ip::ANY;
     src.0.copy_from_slice(&pkt[8..24]);
@@ -334,7 +336,7 @@ fn input(dev: Dev<'_>, pkt: &[u8], whole: bool, sum_good: bool) {
             if whole {
                 dev.count_rx_dropped();
             } else if let Some(d) = crate::reassembly::add(dev, pkt, off, nh_at) {
-                input(dev, d.as_slice(), true, false);
+                input(dev, d.as_slice(), true, &d);
             }
             return;
         }
@@ -372,11 +374,11 @@ fn input(dev: Dev<'_>, pkt: &[u8], whole: bool, sum_good: bool) {
         off += len;
     }
     let payload = &pkt[off..];
-    let raw = crate::raw_sock::deliver6(dev, next, payload, (src, dst), (tclass, hops), sum_good);
+    let raw = crate::raw_sock::deliver6(dev, next, payload, packet, (src, dst), (tclass, hops));
     match next {
-        NEXTHDR_TCP => crate::tcp::rcv(dev, payload, src, dst, sum_good),
+        NEXTHDR_TCP => crate::tcp::rcv(dev, payload, src, dst, packet),
         NEXTHDR_UDP => {
-            if !crate::udp::rcv6(dev, payload, (src, dst), (tclass, hops), sum_good) {
+            if !crate::udp::rcv6(dev, payload, (src, dst), (tclass, hops), packet.partial().is_some()) {
                 icmpv6::send_error(dev.net(), pkt, icmpv6::DEST_UNREACH, icmpv6::CODE_PORT_UNREACH, 0);
             }
         }
@@ -418,12 +420,9 @@ pub fn send(dev: Dev<'_>, src: Ip, dst: Ip, next: u8, payload: &[u8], opt: TxOpt
     let hop = next_hop(dev, dst);
     let hops = if opt.ttl == 0 { HOP_LIMIT_DEFAULT } else { opt.ttl };
     if whole {
-        let mut pkt = PacketBuf::zeroed(HDR_LEN + payload.len())?;
-        let b = pkt.as_mut_slice();
-        put_header(b, src, dst, next, opt.tos, hops, payload.len());
-        b[HDR_LEN..].copy_from_slice(payload);
-        pkt.set_partial(opt.sum_at.map(|at| (HDR_LEN as u16, at)));
-        return crate::arp::output6(dev, hop, pkt);
+        let mut pkt = PacketBuf::with_room(HEADROOM, payload.len())?;
+        pkt.as_mut_slice().copy_from_slice(payload);
+        return send_whole(dev, src, dst, next, pkt, opt);
     }
     let id = crate::random::get_u32();
     let mut offset = 0;
@@ -444,10 +443,22 @@ pub fn send(dev: Dev<'_>, src: Ip, dst: Ip, next: u8, payload: &[u8], opt: TxOpt
     Ok(())
 }
 
+/// As send(), for a segment that has its buffer and fits in one packet.
+pub fn send_whole(dev: Dev<'_>, src: Ip, dst: Ip, next: u8, mut pkt: PacketBuf, opt: TxOpt) -> Result {
+    let len = pkt.total();
+    if len > MAX_PAYLOAD || HDR_LEN + len > tx_mtu(dev, &opt) {
+        return Err(EMSGSIZE);
+    }
+    let hops = if opt.ttl == 0 { HOP_LIMIT_DEFAULT } else { opt.ttl };
+    put_header(pkt.push(HDR_LEN)?, src, dst, next, opt.tos, hops, len);
+    crate::arp::output6(dev, next_hop(dev, dst), pkt)
+}
+
 /// The IPv6 header of a packet of `len` bytes of payload at `b`.
 fn put_header(b: &mut [u8], src: Ip, dst: Ip, next: u8, tclass: u8, hops: u8, len: usize) {
     b[0] = 0x60 | tclass >> 4;
     b[1] = tclass << 4;
+    b[2..4].fill(0);
     b[4..6].copy_from_slice(&(len as u16).to_be_bytes());
     b[6] = next;
     b[7] = hops;

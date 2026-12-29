@@ -3,11 +3,11 @@
 //! 3.10.7).
 
 use super::output::{self, Outbox, ACK, FIN, RST, SYN};
-use super::{rings, seq_le, seq_lt, State, Tcb, Tcp, STATE, WSCALE};
+use super::{seq_le, seq_lt, State, Tcb, Tcp, STATE, WSCALE};
 use crate::clock;
 use crate::errno::{ECONNREFUSED, ECONNRESET, EPIPE};
 use crate::inet::{self, Ip};
-use crate::net::Dev;
+use crate::net::{Dev, PacketBuf};
 
 struct Seg<'a> {
     seq: u32,
@@ -15,6 +15,8 @@ struct Seg<'a> {
     flags: u8,
     wnd: u32,
     data: &'a [u8],
+    /// What `data` is of.
+    packet: &'a PacketBuf,
     mss: Option<u16>,
     wscale: Option<u8>,
 }
@@ -30,7 +32,7 @@ impl Seg<'_> {
     }
 }
 
-fn parse(b: &[u8]) -> Option<Seg<'_>> {
+fn parse<'a>(b: &'a [u8], packet: &'a PacketBuf) -> Option<Seg<'a>> {
     if b.len() < 20 {
         return None;
     }
@@ -43,7 +45,9 @@ fn parse(b: &[u8]) -> Option<Seg<'_>> {
         ack: u32::from_be_bytes([b[8], b[9], b[10], b[11]]),
         flags: b[13],
         wnd: u32::from(u16::from_be_bytes([b[14], b[15]])),
-        data: &b[hlen..],
+        // The data is behind the header or, all of it, in the tail.
+        data: packet.tail().map_or(&b[hlen..], |t| t),
+        packet,
         mss: None,
         wscale: None,
     };
@@ -70,22 +74,20 @@ fn parse(b: &[u8]) -> Option<Seg<'_>> {
 }
 
 /// Linux tcp_v4_rcv(), tcp_v6_rcv(): `b` is the segment, from `src` to
-/// `dst` (IPv4 ones v4-mapped).
-pub fn rcv(dev: Dev<'_>, b: &[u8], src: Ip, dst: Ip, sum_good: bool) {
+/// `dst` (IPv4 ones v4-mapped), in `packet`.
+pub fn rcv(dev: Dev<'_>, b: &[u8], src: Ip, dst: Ip, packet: &PacketBuf) {
     let v4 = dst.is_v4mapped();
     let not_unicast = dst.is_multicast() || (v4 && crate::ipv4::is_broadcast(dev.net(), dst.v4_addr()));
-    if not_unicast || (!sum_good && inet::l4_checksum(super::IPPROTO_TCP, b, src, dst) != 0) {
+    if not_unicast || (packet.partial().is_none() && inet::l4_checksum(super::IPPROTO_TCP, b, src, dst) != 0) {
         dev.count_rx_dropped();
         return;
     }
-    let Some(seg) = parse(b) else {
+    let Some(seg) = parse(b, packet) else {
         dev.count_rx_dropped();
         return;
     };
     let sport = u16::from_be_bytes([b[0], b[1]]);
     let dport = u16::from_be_bytes([b[2], b[3]]);
-    // A SYN may make a connection: its rings are taken before the lock.
-    let spare = if seg.has(SYN) && !seg.has(ACK) { rings().ok() } else { None };
     let now = clock::uptime_ms();
     let mut out = Outbox::new(Some(dev.net()));
     {
@@ -94,7 +96,7 @@ pub fn rcv(dev: Dev<'_>, b: &[u8], src: Ip, dst: Ip, sum_good: bool) {
         // RFC 9293 3.10.7.4: a new SYN may reopen a TIME_WAIT.
         if let Some(i) = found {
             let reopen = st.conns()[i].as_ref().is_some_and(|t| {
-                t.state == State::TimeWait && spare.is_some() && seq_lt(t.rcv_nxt, seg.seq)
+                t.state == State::TimeWait && seg.has(SYN) && !seg.has(ACK) && seq_lt(t.rcv_nxt, seg.seq)
             });
             if reopen {
                 st.free(i);
@@ -118,8 +120,8 @@ pub fn rcv(dev: Dev<'_>, b: &[u8], src: Ip, dst: Ip, sum_good: bool) {
             }
             None => {
                 let ends = (src, sport, dst, dport);
-                if !passive_open(&mut st, dev, ends, &seg, spare, now, &mut out) {
-                    output::reset_reply(dev.ifindex(), src, dst, b, &mut out);
+                if !passive_open(&mut st, dev, ends, &seg, now, &mut out) {
+                    output::reset_reply(dev.ifindex(), src, dst, b, seg.data.len(), &mut out);
                 }
             }
         }
@@ -135,7 +137,6 @@ fn passive_open(
     dev: Dev<'_>,
     (src, sport, dst, dport): (Ip, u16, Ip, u16),
     seg: &Seg,
-    spare: Option<(super::Ring, super::Ring)>,
     now: u32,
     out: &mut Outbox<'_>,
 ) -> bool {
@@ -153,10 +154,10 @@ fn passive_open(
     if st.queued(lid) > backlog {
         return true;
     }
-    let (Some(r), Some(i)) = (spare, st.slot()) else {
+    let Some(i) = st.slot() else {
         return true;
     };
-    let mut t = Tcb::new(dev, dst, src, sport, dport, r);
+    let mut t = Tcb::new(dev, dst, src, sport, dport);
     t.state = State::SynRcvd;
     t.listener = lid;
     st.accept_seq = st.accept_seq.wrapping_add(1);
@@ -427,17 +428,20 @@ fn data(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox<'_>) {
         let off = seq.wrapping_sub(t.rcv_nxt) as usize;
         let room = t.rx.free();
         if off < room && !d.is_empty() {
-            let d = &d[..d.len().min(room - off)];
-            let at = t.rx.len() + off;
-            t.rx.write_at(at, d);
+            let d = seg.packet.share(&d[..d.len().min(room - off)]);
             if off == 0 {
-                let more = t.ooo.advance(d.len() as u32);
-                let n = d.len() as u32 + more;
-                t.rx.extend(n as usize);
-                t.rcv_nxt = t.rcv_nxt.wrapping_add(n);
+                let mut next = Some(d);
+                while let Some(d) = next {
+                    let n = d.len() as u32;
+                    if !t.rx.push(d) {
+                        break;
+                    }
+                    t.rcv_nxt = t.rcv_nxt.wrapping_add(n);
+                    next = t.ooo.next(t.rcv_nxt);
+                }
                 out.wake(t.waker);
             } else {
-                t.ooo.add(off as u32, (off + d.len()) as u32);
+                t.ooo.add(t.rcv_nxt, seq, d);
             }
         }
         t.ack_now = true;

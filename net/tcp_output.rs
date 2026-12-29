@@ -5,7 +5,7 @@
 use super::{seq_le, seq_lt, State, Tcb, DATA_RETRIES, IPPROTO_TCP, RTO_MAX, SYN_RETRIES};
 use crate::errno::ETIMEDOUT;
 use crate::inet::{self, Ip};
-use crate::net::{Dev, Net, NetRef, PacketBuf};
+use crate::net::{Bytes, Dev, Net, NetRef, PacketBuf, HEADROOM};
 use crate::socket::Waker;
 
 pub const FIN: u8 = 0x01;
@@ -24,14 +24,15 @@ const WAKE_MAX: usize = 8;
 /// the interface it leaves by.
 const ADDRS: usize = 36;
 
-/// A segment and, in front of it, the addresses it goes between. Kept in
+/// The header of a segment, its data the tail, and, in front of it, the
+/// addresses it goes between. Kept in
 /// the buffer, not beside it: the Outbox lives on the kernel stack of
 /// every TCP path, and 48 address pairs there would add 1.5 KiB to it.
 struct Seg(PacketBuf);
 
 impl Seg {
-    fn new(oif: i32, src: Ip, dst: Ip, len: usize) -> Option<Self> {
-        let mut buf = PacketBuf::zeroed(ADDRS + len).ok()?;
+    fn new(oif: i32, src: Ip, dst: Ip, hlen: usize) -> Option<Self> {
+        let mut buf = PacketBuf::with_room(HEADROOM, ADDRS + hlen).ok()?;
         let b = buf.as_mut_slice();
         b[..16].copy_from_slice(&src.0);
         b[16..32].copy_from_slice(&dst.0);
@@ -41,10 +42,11 @@ impl Seg {
 
     fn send(mut self, dev: Dev<'_>) {
         let (src, dst) = self.ends();
-        let _ = inet::send_segment(dev, src, dst, IPPROTO_TCP, self.tcp(), SUM_AT, crate::ipv4::TxOpt::KERNEL);
+        self.0.pull(ADDRS);
+        let _ = inet::send_segment(dev, src, dst, IPPROTO_TCP, self.0, SUM_AT, crate::ipv4::TxOpt::KERNEL);
     }
 
-    /// The TCP header and data.
+    /// The TCP header.
     fn tcp(&mut self) -> &mut [u8] {
         &mut self.0.as_mut_slice()[ADDRS..]
     }
@@ -141,16 +143,16 @@ impl<'n> Outbox<'n> {
     }
 }
 
-/// One segment of `t` from `seq`, with `len` bytes of the send ring at
-/// `off`. False when it could not be built.
-fn segment(t: &mut Tcb, seq: u32, flags: u8, off: usize, len: usize, out: &mut Outbox<'_>) -> bool {
+/// One segment of `t` from `seq`, with `data` of the send queue. False when
+/// it could not be built.
+fn segment(t: &mut Tcb, seq: u32, flags: u8, data: Option<Bytes>, out: &mut Outbox<'_>) -> bool {
     if out.full() {
         return false;
     }
     let syn = flags & SYN != 0;
     let opt = if syn { 8 } else { 0 };
     let hlen = HDR_LEN + opt;
-    let Some(mut seg) = Seg::new(t.oif, t.laddr, t.raddr, hlen + len) else {
+    let Some(mut seg) = Seg::new(t.oif, t.laddr, t.raddr, hlen) else {
         return false;
     };
     let wnd = t.rcv_window();
@@ -180,8 +182,8 @@ fn segment(t: &mut Tcb, seq: u32, flags: u8, off: usize, len: usize, out: &mut O
             b[25..28].copy_from_slice(&[1, 1, 1]);
         }
     }
-    if len != 0 {
-        t.tx.read(off, &mut b[hlen..]);
+    if let Some(data) = data {
+        seg.0.set_tail(data);
     }
     out.push(t.hold.as_ref(), seg);
     if flags & ACK != 0 {
@@ -214,7 +216,7 @@ pub fn output(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
     match t.state {
         State::SynSent | State::SynRcvd if t.nxt == t.iss => {
             let flags = if t.state == State::SynSent { SYN } else { SYN | ACK };
-            if segment(t, t.iss, flags, 0, 0, out) {
+            if segment(t, t.iss, flags, None, out) {
                 sent(t, t.iss.wrapping_add(1), now);
             }
         }
@@ -226,7 +228,7 @@ pub fn output(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
         _ => {}
     }
     if t.ack_now && t.synced() {
-        segment(t, t.nxt, ACK, 0, 0, out);
+        segment(t, t.nxt, ACK, None, out);
     }
 }
 
@@ -246,14 +248,18 @@ fn send_data(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
             }
             return;
         }
-        let n = (t.mss as usize).min(unsent).min((win - in_flight) as usize);
+        // Up to the end of the buffer, unless little of it is left.
+        let Some(data) = t.tx.cut(off, (t.mss as usize).min((win - in_flight) as usize)) else {
+            return;
+        };
+        let n = data.len();
         let flags = if n == unsent { ACK | PSH } else { ACK };
-        if !segment(t, t.nxt, flags, off, n, out) {
+        if !segment(t, t.nxt, flags, Some(data), out) {
             return;
         }
         sent(t, t.nxt.wrapping_add(n as u32), now);
     }
-    if t.fin_queued && t.nxt == t.fin_seq() && segment(t, t.nxt, FIN | ACK, 0, 0, out) {
+    if t.fin_queued && t.nxt == t.fin_seq() && segment(t, t.nxt, FIN | ACK, None, out) {
         sent(t, t.fin_seq().wrapping_add(1), now);
     }
 }
@@ -264,11 +270,12 @@ pub fn retransmit_head(t: &mut Tcb, out: &mut Outbox<'_>) {
     let off = t.una.wrapping_sub(t.tx_seq) as usize;
     if off < t.tx.len() {
         // Only what was sent: the ACK of a byte past max_sent is refused.
-        let flight = t.max_sent.wrapping_sub(t.una) as usize;
-        let n = (t.mss as usize).min(t.tx.len() - off).min(flight);
-        segment(t, t.una, ACK, off, n, out);
+        let flight = t.max_sent.wrapping_sub(t.una);
+        if let Some(data) = t.tx.cut(off, t.mss.min(flight) as usize) {
+            segment(t, t.una, ACK, Some(data), out);
+        }
     } else if t.fin_queued && t.una == t.fin_seq() {
-        segment(t, t.una, FIN | ACK, 0, 0, out);
+        segment(t, t.una, FIN | ACK, None, out);
     }
 }
 
@@ -281,7 +288,7 @@ pub fn timeout(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
         // tcp_xmit_probe_skb()). What was in flight goes again once it opens.
         t.nxt = t.una;
         t.rtt_sample = None;
-        segment(t, t.una.wrapping_sub(1), ACK, 0, 0, out);
+        segment(t, t.una.wrapping_sub(1), ACK, None, out);
         t.rto = (t.rto * 2).min(RTO_MAX);
         t.rexmit_at = Some(now.wrapping_add(t.rto));
         return;
@@ -315,19 +322,20 @@ pub fn timeout(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
 /// RST of a connection we drop (Linux tcp_send_active_reset()).
 pub fn reset(t: &mut Tcb, out: &mut Outbox<'_>) {
     if t.synced() || t.state == State::SynRcvd {
-        segment(t, t.nxt, RST | ACK, 0, 0, out);
+        segment(t, t.nxt, RST | ACK, None, out);
     }
     out.wake(t.waker);
 }
 
 /// A bare RST at `seq` (Linux tcp_v4_send_reset() for a connection).
 pub fn rst_at(t: &mut Tcb, seq: u32, out: &mut Outbox<'_>) {
-    segment(t, seq, RST, 0, 0, out);
+    segment(t, seq, RST, None, out);
 }
 
 /// Linux tcp_v4_send_reset(), tcp_v6_send_reset(): the answer to a
-/// segment no connection takes. `seg` is its TCP header and data.
-pub fn reset_reply(oif: i32, src: Ip, dst: Ip, seg: &[u8], out: &mut Outbox<'_>) {
+/// segment no connection takes. `seg` starts with its TCP header; it has
+/// `len` bytes of data.
+pub fn reset_reply(oif: i32, src: Ip, dst: Ip, seg: &[u8], len: usize, out: &mut Outbox<'_>) {
     let flags = seg[13];
     if flags & RST != 0 || out.full() {
         return;
@@ -335,7 +343,6 @@ pub fn reset_reply(oif: i32, src: Ip, dst: Ip, seg: &[u8], out: &mut Outbox<'_>)
     let Some(mut reply) = Seg::new(oif, dst, src, HDR_LEN) else {
         return;
     };
-    let hlen = usize::from(seg[12] >> 4) * 4;
     let b = reply.tcp();
     b[0..2].copy_from_slice(&seg[2..4]);
     b[2..4].copy_from_slice(&seg[0..2]);
@@ -344,7 +351,7 @@ pub fn reset_reply(oif: i32, src: Ip, dst: Ip, seg: &[u8], out: &mut Outbox<'_>)
         b[13] = RST;
     } else {
         let seq = u32::from_be_bytes([seg[4], seg[5], seg[6], seg[7]]);
-        let len = (seg.len().saturating_sub(hlen)) as u32
+        let len = len as u32
             + u32::from(flags & SYN != 0)
             + u32::from(flags & FIN != 0);
         b[8..12].copy_from_slice(&seq.wrapping_add(len).to_be_bytes());

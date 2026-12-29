@@ -105,7 +105,7 @@ pub fn loop_back(dev: Dev<'_>, frame: PacketBuf) {
     let Some(net) = dev.net().try_hold() else {
         return;
     };
-    dev.count_looped(frame.as_slice().len());
+    dev.count_looped(frame.total());
     let queue = &LOOPED[task::cpu_id()].0;
     {
         let mut q = queue.lock();
@@ -207,11 +207,10 @@ pub fn thread() -> ! {
 /// Linux eth_type_trans() and __netif_receive_skb(): the destination
 /// filter, then ARP, IPv4 or IPv6; other EtherTypes are dropped.
 fn receive(dev: Dev<'_>, frame: &PacketBuf) {
-    // Nothing can have damaged a checksum that was never computed.
-    let sum_good = frame.partial().is_some();
-    let frame = frame.as_slice();
+    let packet = frame;
+    let frame = packet.as_slice();
     // The packet sockets hear every frame first (Linux ptype_all).
-    crate::packet::rcv(dev, frame);
+    crate::packet::rcv(dev, packet);
     let dest: [u8; ETH_ALEN] = frame[..ETH_ALEN].try_into().unwrap_or([0; ETH_ALEN]);
     let ethertype = u16::from_be_bytes([frame[12], frame[13]]);
     let multicast = dest != BROADCAST && dest[0] & 1 != 0;
@@ -223,37 +222,37 @@ fn receive(dev: Dev<'_>, frame: &PacketBuf) {
     let payload = &frame[ETH_HLEN..];
     match ethertype {
         ETHERTYPE_ARP => crate::arp::rcv(dev, payload),
-        ETHERTYPE_IP => crate::ipv4::rcv(dev, payload, sum_good),
-        ETHERTYPE_IPV6 => crate::ipv6::rcv(dev, payload, sum_good),
+        ETHERTYPE_IP => crate::ipv4::rcv(dev, payload, packet),
+        ETHERTYPE_IPV6 => crate::ipv6::rcv(dev, payload, packet),
         _ => dev.count_rx_dropped(),
     }
 }
 
 /// Linux dev_hard_header() + dev_queue_xmit(): prepend the Ethernet header.
 /// A device that is down drops the frame, as the noop_qdisc does. A
-/// checksum left to do is done here (Linux validate_xmit_skb()), unless lo
-/// takes the packet.
+/// checksum left to do is done here, on a packet in one row (Linux
+/// validate_xmit_skb()), unless lo takes it.
 pub fn send(dev: Dev<'_>, ethertype: u16, dest: &[u8; ETH_ALEN], mut pkt: PacketBuf) -> Result {
-    if let (Some((start, at)), false) = (pkt.partial(), dev.is_loopback()) {
-        crate::ipv4::finish_checksum(&mut pkt.as_mut_slice()[usize::from(start)..], usize::from(at));
-        pkt.set_partial(None);
-    }
-    let payload = pkt.as_slice();
-    if payload.is_empty() {
+    let len = pkt.total();
+    if len == 0 {
         return Err(EINVAL);
     }
-    if payload.len() > dev.mtu() {
+    if len > dev.mtu() {
         return Err(EMSGSIZE);
     }
     if !dev.is_up() {
         return Ok(());
     }
-    let mut frame = PacketBuf::zeroed(ETH_HLEN + payload.len())?;
-    let bytes = frame.as_mut_slice();
-    bytes[..ETH_ALEN].copy_from_slice(dest);
-    bytes[ETH_ALEN..2 * ETH_ALEN].copy_from_slice(&dev.mac());
-    bytes[12..ETH_HLEN].copy_from_slice(&ethertype.to_be_bytes());
-    bytes[ETH_HLEN..].copy_from_slice(payload);
-    frame.set_partial(pkt.partial().map(|(start, at)| (start + ETH_HLEN as u16, at)));
-    crate::packet::xmit(dev, frame, None)
+    if !dev.is_loopback() {
+        pkt = pkt.linear()?;
+        if let Some((start, at)) = pkt.partial() {
+            crate::ipv4::finish_checksum(&mut pkt.as_mut_slice()[start..], at);
+            pkt.clear_partial();
+        }
+    }
+    let head = pkt.push(ETH_HLEN)?;
+    head[..ETH_ALEN].copy_from_slice(dest);
+    head[ETH_ALEN..2 * ETH_ALEN].copy_from_slice(&dev.mac());
+    head[12..].copy_from_slice(&ethertype.to_be_bytes());
+    crate::packet::xmit(dev, pkt, None)
 }

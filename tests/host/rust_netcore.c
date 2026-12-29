@@ -593,12 +593,24 @@ static int tcp_test(struct net_device *dev, ip4_addr_t me)
 	NC_CHECK(sock_io(c, 0, buf, sizeof(buf), 0, 0, 0) == 10);
 	NC_CHECK(__builtin_memcmp(buf, "helloWORLD", 10) == 0);
 	NC_CHECK(sock_io(c, 0, buf, sizeof(buf), 0, 0, 0) == -11);
+	/* Out of order and over one another, on either side and around. */
+	TCP_IN(80, 40000, 1017, iss + 6, 0x18, "ghi", 3);
+	TCP_IN(80, 40000, 1013, iss + 6, 0x18, "cdefgh", 6);
+	TCP_IN(80, 40000, 1018, iss + 6, 0x18, "hij", 3);
+	TCP_IN(80, 40000, 1021, iss + 6, 0x18, "kl", 2);
+	TCP_IN(80, 40000, 1016, iss + 6, 0x18, "fghijk", 6);
+	NC_CHECK(c->ops->readable(c) == 0 && get32(sent + 42) == 1011);
+	TCP_IN(80, 40000, 1011, iss + 6, 0x18, "abc", 3);
+	NC_CHECK(c->ops->readable(c) == 12 && get32(sent + 42) == 1023);
+	NC_CHECK(sock_io(c, 0, buf, 5, 0, 0, 0) == 5);
+	NC_CHECK(sock_io(c, 0, buf + 5, sizeof(buf) - 5, 0, 0, 0) == 7);
+	NC_CHECK(__builtin_memcmp(buf, "abcdefghijkl", 12) == 0);
 	/* The socket reads all there is while a segment waits out of order. */
-	TCP_IN(80, 40000, 1011, iss + 6, 0x18, "ab", 2);
+	TCP_IN(80, 40000, 1023, iss + 6, 0x18, "ab", 2);
 	NC_CHECK(sock_io(c, 0, buf, 1, 0, 0, 0) == 1);
-	TCP_IN(80, 40000, 1015, iss + 6, 0x18, "ef", 2);
+	TCP_IN(80, 40000, 1027, iss + 6, 0x18, "ef", 2);
 	NC_CHECK(sock_io(c, 0, buf, 1, 0, 0, 0) == 1 && buf[0] == 'b');
-	TCP_IN(80, 40000, 1013, iss + 6, 0x18, "cd", 2);
+	TCP_IN(80, 40000, 1025, iss + 6, 0x18, "cd", 2);
 	NC_CHECK(sock_io(c, 0, buf, sizeof(buf), 0, 0, 0) == 4);
 	NC_CHECK(__builtin_memcmp(buf, "cdef", 4) == 0);
 	/* Not acknowledged: sent again when the timer runs out. */
@@ -611,13 +623,13 @@ static int tcp_test(struct net_device *dev, ip4_addr_t me)
 	NC_CHECK(nsent == k + 1 && get32(sent + 38) == iss + 6);
 	NC_CHECK(__builtin_memcmp(sent + 54, "again", 5) == 0);
 	/* The peer's FIN: end of stream; ours after close, acknowledged. */
-	TCP_IN(80, 40000, 1017, iss + 11, 0x11, "", 0);
+	TCP_IN(80, 40000, 1029, iss + 11, 0x11, "", 0);
 	NC_CHECK(c->ops->poll(c) & POLLRDHUP);
 	NC_CHECK(sock_io(c, 0, buf, sizeof(buf), 0, 0, 0) == 0);
-	NC_CHECK(get32(sent + 42) == 1018);
+	NC_CHECK(get32(sent + 42) == 1030);
 	c->ops->release(c);
 	NC_CHECK(sent[47] == 0x11 && get32(sent + 38) == iss + 11);
-	TCP_IN(80, 40000, 1018, iss + 12, 0x10, "", 0);
+	TCP_IN(80, 40000, 1030, iss + 12, 0x10, "", 0);
 	/* Passive open: SYN, SYN-ACK, ACK, accept; then a reset. */
 	l = sock_new(SOCK_STREAM, 8080);
 	NC_CHECK(l && l->ops->listen(l, 4) == 0);

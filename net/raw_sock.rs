@@ -14,7 +14,7 @@ use crate::heap::KVec;
 use crate::icmpv6::NEXTHDR_ICMP;
 use crate::inet::{self, Dgram, DgramQueue, Endpoint, Family, Inet6Opt, Ip, RxInfo, TxCtl};
 use crate::ipv4::TxOpt;
-use crate::net::{self, Dev, DevRef, Net, NetId, PacketBuf};
+use crate::net::{self, Bytes, Dev, DevRef, Net, NetId, PacketBuf};
 use crate::socket::{
     Addr, InetSnap, Msg, Proto, Socket, Waker, AF_UNSPEC, IPPROTO_IP, IPPROTO_IPV6, IPPROTO_RAW, IP_HDRINCL, IP_MULTICAST_IF, IP_TTL, POLL_BUSY_LOOP,
     POLL_READABLE, POLL_WRITABLE, SOL_SOCKET, SO_BINDTODEVICE,
@@ -145,10 +145,18 @@ fn push(r: &mut Raw, from: Ip, info: RxInfo, data: &[u8]) -> bool {
     true
 }
 
+/// `part` with the tail of `packet`, which it is of, after it: when there is
+/// one, and a socket that may read it.
+fn with_tail(socks: &KVec<Option<Raw>>, part: &[u8], packet: &PacketBuf) -> Option<Bytes> {
+    let tail = packet.tail().filter(|_| socks.iter().any(Option::is_some))?;
+    let mut all = Bytes::with_capacity(part.len() + tail.len()).ok()?;
+    (all.append(part) && all.append(tail)).then_some(all)
+}
+
 /// An IPv4 packet for this host arrived on `dev`: a copy to every raw
 /// socket of its protocol that its addresses and device match (Linux
-/// raw_v4_input()). Whether one took it.
-pub fn deliver(dev: Dev<'_>, pkt: &[u8], src: u32, dst: u32) -> bool {
+/// raw_v4_input()). The tail of `packet` follows `pkt`. Whether one took it.
+pub fn deliver(dev: Dev<'_>, pkt: &[u8], packet: &PacketBuf, src: u32, dst: u32) -> bool {
     if pkt.len() < 20 {
         return false;
     }
@@ -156,9 +164,11 @@ pub fn deliver(dev: Dev<'_>, pkt: &[u8], src: u32, dst: u32) -> bool {
     let (from, to) = (Ip::v4(src), Ip::v4(dst));
     let info = RxInfo::new(dev, src, dst, pkt[1], pkt[8]);
     let mut took = false;
-    for r in SOCKS.lock().iter_mut().flatten().filter(|r| r.net == dev.net().id()) {
+    let mut t = SOCKS.lock();
+    let whole = with_tail(&t, pkt, packet);
+    for r in t.iter_mut().flatten().filter(|r| r.net == dev.net().id()) {
         if !r.v6 && r.proto == pkt[9] && r.matches(from, to, &name) {
-            took |= push(r, from, info, pkt);
+            took |= push(r, from, info, whole.as_ref().map_or(pkt, |w| w));
         }
     }
     took
@@ -169,18 +179,21 @@ pub fn deliver(dev: Dev<'_>, pkt: &[u8], src: u32, dst: u32) -> bool {
 /// copy to every IPv6 raw socket of that protocol whose addresses,
 /// device, ICMPv6 filter and checksum take it (Linux ipv6_raw_deliver()).
 /// Whether one took it.
-pub fn deliver6(dev: Dev<'_>, next: u8, msg: &[u8], (src, dst): (Ip, Ip), (tclass, hops): (u8, u8), sum_good: bool) -> bool {
+pub fn deliver6(dev: Dev<'_>, next: u8, msg: &[u8], packet: &PacketBuf, (src, dst): (Ip, Ip), (tclass, hops): (u8, u8)) -> bool {
     let name = dev.name();
     let info = RxInfo::new6(dev, dst, tclass, hops);
     let mut took = false;
-    for r in SOCKS.lock().iter_mut().flatten().filter(|r| r.net == dev.net().id()) {
+    let mut t = SOCKS.lock();
+    let whole = with_tail(&t, msg, packet);
+    let msg = whole.as_ref().map_or(msg, |w| w);
+    for r in t.iter_mut().flatten().filter(|r| r.net == dev.net().id()) {
         if !r.v6 || r.proto != next || !r.matches(src, dst, &name) {
             continue;
         }
         if next == NEXTHDR_ICMP && msg.first().is_some_and(|t| !r.passes(*t)) {
             continue;
         }
-        if r.csum.is_some() && !sum_good && crate::ipv6::l4_checksum(next, msg, &src, &dst) != 0 {
+        if r.csum.is_some() && packet.partial().is_none() && crate::ipv6::l4_checksum(next, msg, &src, &dst) != 0 {
             continue;
         }
         took |= push(r, src, info, msg);

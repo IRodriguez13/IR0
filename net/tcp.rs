@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! TCP (Linux net/ipv4/tcp*.c, net/ipv6/tcp_ipv6.c, RFC 9293), of both
 //! families: a connection's ends are [`Ip`] addresses. Each connection has its own
-//! control block with a send ring of what is not acknowledged and a
-//! receive ring whose free space is the window; segments out of order
-//! wait in it. Retransmission is timed (RFC 6298) and congestion
+//! control block with a queue of what is not acknowledged and one of what
+//! is not read, whose free space is the window. Retransmission is timed (RFC 6298) and congestion
 //! control is NewReno (RFC 5681, 6582). A socket (net/tcp_sock.rs)
 //! holds a connection by its id.
 //!
@@ -14,25 +13,25 @@
 mod input;
 #[path = "tcp_output.rs"]
 mod output;
-#[path = "tcp_ring.rs"]
-mod ring;
+#[path = "tcp_queue.rs"]
+mod queue;
 
 use crate::clock;
 use crate::heap::{HeapArray, KVec};
 use crate::errno::{
-    Errno, Result, EADDRINUSE, EADDRNOTAVAIL, EAGAIN, EINVAL, ENETUNREACH, ENOTCONN, EPIPE,
+    Errno, Result, EADDRINUSE, EADDRNOTAVAIL, EAGAIN, EINVAL, ENETUNREACH, ENOBUFS, ENOTCONN, EPIPE,
 };
 use crate::inet::{self, Ip};
-use crate::net::{Dev, Net, NetId, NetRef};
+use crate::net::{Bytes, Dev, Net, NetId, NetRef};
 use crate::socket::Waker;
 use crate::sync::SpinLock;
 use output::Outbox;
-use ring::{Ooo, Ring};
+use queue::{Ooo, Queue};
 
 pub use input::rcv;
 
 pub const IPPROTO_TCP: u8 = 6;
-/// Connections at once; each takes its rings only while it lives.
+/// Connections at once.
 const NCONN: usize = 1024;
 /// The 4-tuple index: open addressing, twice the table, so probes stay short.
 const NHASH: usize = 2 * NCONN;
@@ -105,7 +104,7 @@ pub struct Tcb {
     nxt: u32,
     max_sent: u32,
     tx_seq: u32,
-    tx: Ring,
+    tx: Queue,
     fin_queued: bool,
     wnd: u32,
     wl1: u32,
@@ -121,7 +120,7 @@ pub struct Tcb {
     // Receiving.
     rcv_nxt: u32,
     rcv_adv: u32,
-    rx: Ring,
+    rx: Queue,
     ooo: Ooo,
     peer_fin: bool,
     ack_now: bool,
@@ -201,7 +200,7 @@ fn due(now: u32, at: u32) -> bool {
 impl Tcb {
     /// `laddr` is known before the table is locked: the IP lock is at the
     /// same level.
-    fn new(dev: Dev<'_>, laddr: Ip, raddr: Ip, rport: u16, lport: u16, rings: (Ring, Ring)) -> Self {
+    fn new(dev: Dev<'_>, laddr: Ip, raddr: Ip, rport: u16, lport: u16) -> Self {
         let iss = crate::random::get_u32();
         let mss = mss_of(dev, !raddr.is_v4mapped());
         Self {
@@ -224,7 +223,7 @@ impl Tcb {
             nxt: iss,
             max_sent: iss,
             tx_seq: iss.wrapping_add(1),
-            tx: rings.1,
+            tx: Queue::new(TX_BUF),
             fin_queued: false,
             wnd: 0,
             wl1: 0,
@@ -239,8 +238,8 @@ impl Tcb {
             recover: iss,
             rcv_nxt: 0,
             rcv_adv: 0,
-            rx: rings.0,
-            ooo: Ooo::default(),
+            rx: Queue::new(RX_BUF),
+            ooo: Ooo::new(),
             peer_fin: false,
             ack_now: false,
             srtt: 0,
@@ -506,10 +505,6 @@ impl Tcp {
     }
 }
 
-fn rings() -> Result<(Ring, Ring)> {
-    Ok((Ring::new(RX_BUF)?, Ring::new(TX_BUF)?))
-}
-
 /// Linux tcp_v4_connect(), tcp_v6_connect(): send a SYN from `lport` and
 /// return the id; poll() says when it is connected, and `waker` is woken
 /// then.
@@ -519,7 +514,6 @@ pub fn connect(net: &Net, raddr: Ip, rport: u16, lport: u16, waker: Waker) -> Re
     if raddr.is_any() || rport == 0 || lport == 0 {
         return Err(EINVAL);
     }
-    let r = rings()?;
     let laddr = inet::source(dev, raddr);
     let mut out = Outbox::new(Some(net));
     let id = {
@@ -528,7 +522,7 @@ pub fn connect(net: &Net, raddr: Ip, rport: u16, lport: u16, waker: Waker) -> Re
             return Err(EADDRINUSE);
         }
         let i = st.slot().ok_or(EADDRNOTAVAIL)?;
-        let mut t = Tcb::new(dev, laddr, raddr, rport, lport, r);
+        let mut t = Tcb::new(dev, laddr, raddr, rport, lport);
         t.state = State::SynSent;
         t.owned = true;
         t.waker = Some(waker);
@@ -604,70 +598,78 @@ pub fn accept(lid: u16, waker: Waker) -> Result<(i32, Ip, u16, Ip)> {
     Ok((id, t.raddr, t.rport, t.laddr))
 }
 
-/// Queue what fits of `data`; Err(EAGAIN) when nothing does.
-pub fn send(net: &Net, id: i32, data: &[u8]) -> Result<usize> {
+/// Whether send() takes data now: Err(EAGAIN) when the queue is full.
+fn sendable(t: &mut Tcb) -> Result {
+    if let Some(e) = t.error.take() {
+        return Err(e);
+    }
+    match t.state {
+        State::SynSent | State::SynRcvd => Err(EAGAIN),
+        State::Established | State::CloseWait if !t.fin_queued => if t.tx.free() == 0 { Err(EAGAIN) } else { Ok(()) },
+        _ => Err(EPIPE),
+    }
+}
+
+/// As send() would answer, before the data is copied for it.
+pub fn may_send(id: i32) -> Result {
+    sendable(STATE.lock().get(id)?)
+}
+
+/// Queue `data`, all of it when there is any room (Linux
+/// sk_stream_memory_free()), and send what the windows allow.
+pub fn send(net: &Net, id: i32, data: Bytes) -> Result {
     let mut out = Outbox::new(Some(net));
-    let n = {
+    {
         let mut st = STATE.lock();
         let t = st.get(id)?;
-        if let Some(e) = t.error.take() {
-            return Err(e);
-        }
-        match t.state {
-            State::SynSent | State::SynRcvd => return Err(EAGAIN),
-            State::Established | State::CloseWait if !t.fin_queued => {}
-            _ => return Err(EPIPE),
-        }
-        let n = t.tx.push(data);
-        if n == 0 {
-            return Err(EAGAIN);
+        sendable(t)?;
+        if !t.tx.push(data) {
+            return Err(ENOBUFS);
         }
         let now = clock::uptime_ms();
         output::output(t, now, &mut out);
         out.kick(st.expect_timer(now));
-        n
-    };
+    }
     out.flush();
-    Ok(n)
+    Ok(())
 }
 
-/// Copy out up to `out.len()` bytes, leaving them when `peek`; with no
-/// buffer, drop `len` bytes. Ok(0): the peer has sent all it will.
-pub fn recv(net: &Net, id: i32, buf: Option<&mut [u8]>, len: usize, peek: bool) -> Result<usize> {
+/// The next bytes to read, up to `max`, as slices in `out`, which stay in
+/// the queue until consume(); how many bytes. Ok(0): the peer has sent all
+/// it will.
+pub fn peek(id: i32, max: usize, out: &mut [Option<Bytes>]) -> Result<usize> {
+    let mut st = STATE.lock();
+    let t = st.get(id)?;
+    if t.rx.len() != 0 {
+        return Ok(t.rx.front(max, out));
+    }
+    if let Some(e) = t.error.take() {
+        return Err(e);
+    }
+    if t.peer_fin || t.state == State::Closed { Ok(0) } else { Err(EAGAIN) }
+}
+
+/// The socket has read `n` bytes.
+pub fn consume(net: &Net, id: i32, n: usize) {
     let mut out = Outbox::new(Some(net));
-    let n = {
+    {
         let mut st = STATE.lock();
-        let t = st.get(id)?;
-        if t.rx.len() == 0 {
-            if let Some(e) = t.error.take() {
-                return Err(e);
-            }
-            return match t.state {
-                _ if t.peer_fin => Ok(0),
-                State::Closed => Ok(0),
-                State::SynSent | State::SynRcvd => Err(EAGAIN),
-                _ => Err(EAGAIN),
-            };
-        }
-        let n = match buf {
-            Some(b) => t.rx.read(0, b),
-            None => len.min(t.rx.len()),
+        let Ok(t) = st.get(id) else {
+            return;
         };
-        if !peek {
-            let before = t.rcv_adv.wrapping_sub(t.rcv_nxt);
-            t.rx.consume(n);
-            // RFC 9293 3.8.6.2.2: tell the peer once the window has grown
-            // by half the buffer or two segments.
-            let grown = t.rcv_window().saturating_sub(before);
-            if t.synced() && grown >= (t.rx.cap() as u32 / 2).min(2 * t.mss) {
-                t.ack_now = true;
-                output::output(t, clock::uptime_ms(), &mut out);
-            }
+        let before = t.rcv_adv.wrapping_sub(t.rcv_nxt);
+        t.rx.consume(n);
+        // RFC 9293 3.8.6.2.2: tell the peer once the window has grown
+        // by half the buffer or two segments.
+        let grown = t.rcv_window().saturating_sub(before);
+        if t.synced() && grown >= (t.rx.cap() as u32 / 2).min(2 * t.mss) {
+            t.ack_now = true;
+            let now = clock::uptime_ms();
+            output::output(t, now, &mut out);
+            out.kick(st.expect_timer(now));
         }
-        n
-    };
+    }
     out.flush();
-    Ok(n)
 }
 
 /// The connection's send MSS (Linux tp->mss_cache).

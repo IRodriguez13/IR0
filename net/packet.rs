@@ -159,7 +159,8 @@ fn pkttype(dev: Dev<'_>, frame: &[u8]) -> u8 {
 /// A frame `dev` received (`outgoing`: one it sends, sent by socket
 /// `sender` when that is a packet socket): a copy to every packet socket
 /// that hears it (Linux packet_rcv(), dev_queue_xmit_nit()).
-fn tap(dev: Dev<'_>, frame: &[u8], outgoing: bool, sender: Option<usize>) {
+fn tap(dev: Dev<'_>, packet: &PacketBuf, outgoing: bool, sender: Option<usize>) {
+    let frame = packet.as_slice();
     if frame.len() < ETH_HLEN {
         return;
     }
@@ -176,7 +177,14 @@ fn tap(dev: Dev<'_>, frame: &[u8], outgoing: bool, sender: Option<usize>) {
     from.addr[..ETH_ALEN].copy_from_slice(&frame[ETH_ALEN..2 * ETH_ALEN]);
     // Woken once the table, a leaf as the wakers are, is unlocked.
     let mut woke: KVec<Waker> = KVec::new();
-    for (slot, s) in SOCKS.lock().iter_mut().enumerate() {
+    let mut t = SOCKS.lock();
+    // All of it, when a socket may read it.
+    let mut whole = None;
+    if packet.tail().is_some() && t.iter().any(Option::is_some) {
+        whole = packet.flat().ok();
+    }
+    let frame = whole.as_ref().map_or(frame, |w| w.as_slice());
+    for (slot, s) in t.iter_mut().enumerate() {
         let Some(p) = s.as_mut() else { continue };
         let hears = u16::from_be(p.protocol);
         if p.net != dev.net().id()
@@ -212,20 +220,21 @@ fn tap(dev: Dev<'_>, frame: &[u8], outgoing: bool, sender: Option<usize>) {
             let _ = p.rx.push(Frame { from, data: buf });
         }
     }
+    drop(t);
     for w in woke.iter() {
         w.wake();
     }
 }
 
 /// A frame `dev` received.
-pub fn rcv(dev: Dev<'_>, frame: &[u8]) {
+pub fn rcv(dev: Dev<'_>, frame: &PacketBuf) {
     tap(dev, frame, false, None);
 }
 
 /// A frame to `dev` from the stack or a packet socket (`sender`): the
 /// ETH_P_ALL sockets hear it, then the driver sends it.
 pub fn xmit(dev: Dev<'_>, frame: PacketBuf, sender: Option<usize>) -> Result {
-    tap(dev, frame.as_slice(), true, sender);
+    tap(dev, &frame, true, sender);
     if dev.is_loopback() {
         crate::net_core::loop_back(dev, frame);
         return Ok(());

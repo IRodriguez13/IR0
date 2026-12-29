@@ -346,19 +346,27 @@ pub fn l4_checksum(proto: u8, seg: &[u8], src: Ip, dst: Ip) -> u16 {
 
 /// Send the UDP or TCP segment `seg`, whose checksum goes at `at`: computed
 /// when a card sends it, or here when it goes in fragments.
-pub fn send_segment(dev: Dev<'_>, src: Ip, dst: Ip, proto: u8, seg: &mut [u8], at: usize, opt: TxOpt) -> Result {
-    let (pseudo, room) = if dst.is_v4mapped() {
-        (crate::ipv4::pseudo_sum(proto, seg.len(), src.v4_addr(), dst.v4_addr()), dev.mtu().saturating_sub(crate::ipv4::HDR_LEN))
+pub fn send_segment(dev: Dev<'_>, src: Ip, dst: Ip, proto: u8, mut seg: PacketBuf, at: usize, opt: TxOpt) -> Result {
+    let len = seg.total();
+    let v4 = dst.is_v4mapped();
+    let (pseudo, room) = if v4 {
+        (crate::ipv4::pseudo_sum(proto, len, src.v4_addr(), dst.v4_addr()), dev.mtu().saturating_sub(crate::ipv4::HDR_LEN))
     } else {
         let mtu = crate::ipv6::tx_mtu(dev, &opt);
-        (crate::ipv6::pseudo_sum(proto, seg.len(), &src, &dst), mtu.saturating_sub(crate::ipv6::HDR_LEN))
+        (crate::ipv6::pseudo_sum(proto, len, &src, &dst), mtu.saturating_sub(crate::ipv6::HDR_LEN))
     };
-    seg[at..at + 2].copy_from_slice(&crate::ipv4::fold(pseudo).to_be_bytes());
-    let whole = seg.len() <= room;
-    if !whole {
-        crate::ipv4::finish_checksum(seg, at);
+    seg.as_mut_slice()[at..at + 2].copy_from_slice(&crate::ipv4::fold(pseudo).to_be_bytes());
+    if len > room {
+        seg = seg.linear()?;
+        crate::ipv4::finish_checksum(seg.as_mut_slice(), at);
+        return send(dev, src, dst, proto, seg.as_slice(), opt);
     }
-    send(dev, src, dst, proto, seg, TxOpt { sum_at: whole.then_some(at as u16), ..opt })
+    seg.set_partial(at);
+    if v4 {
+        crate::ipv4::send_whole(dev, src.v4_addr(), dst.v4_addr(), proto, seg, opt)
+    } else {
+        crate::ipv6::send_whole(dev, src, dst, proto, seg, opt)
+    }
 }
 
 /// Send `payload` of protocol `proto` from `src` to `dst` by `dev`.
@@ -781,7 +789,7 @@ impl Inet6Opt {
 
     /// What its packets carry; the hop limit 0 is the default.
     pub fn tx(&self) -> TxOpt {
-        TxOpt { ttl: self.hops.max(0) as u8, tos: self.tclass, pmtudisc: self.pmtudisc, dontfrag: self.dontfrag, frag_size: self.frag_size, sum_at: None }
+        TxOpt { ttl: self.hops.max(0) as u8, tos: self.tclass, pmtudisc: self.pmtudisc, dontfrag: self.dontfrag, frag_size: self.frag_size }
     }
 
     /// Linux ip6_datagram_recv_specific_ctl() of `d`, as the options

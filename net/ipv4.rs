@@ -12,7 +12,7 @@ use crate::errno::{Result, EINVAL, EMSGSIZE};
 use crate::fib;
 use crate::icmp;
 use crate::inet::Ip;
-use crate::net::{deliver_ip, Dev, DevRef, Net, PacketBuf};
+use crate::net::{deliver_ip, Dev, DevRef, Net, PacketBuf, HEADROOM};
 use crate::socket::{IP_PMTUDISC_DO, IP_PMTUDISC_DONT, IP_PMTUDISC_OMIT, IP_PMTUDISC_PROBE, IP_PMTUDISC_WANT};
 
 pub const HDR_LEN: usize = 20;
@@ -134,17 +134,20 @@ fn new_id(net: &Net) -> u16 {
 }
 
 /// Linux ip_rcv() + ip_local_deliver(). Fragments are not reassembled
-/// yet: they are dropped, as before. `sum_good`: the transport's checksum
-/// needs no check.
-pub fn rcv(dev: Dev<'_>, pkt: &[u8], sum_good: bool) {
+/// yet: they are dropped, as before. `packet`: what `pkt` is
+/// of, whose tail follows it.
+pub fn rcv(dev: Dev<'_>, pkt: &[u8], packet: &PacketBuf) {
     if pkt.len() < HDR_LEN || pkt[0] >> 4 != 4 {
         return;
     }
     let hdr_len = usize::from(pkt[0] & 0xf) * 4;
     let total = usize::from(u16::from_be_bytes([pkt[2], pkt[3]]));
-    if hdr_len < HDR_LEN || total < hdr_len || total > pkt.len() {
+    let tail = packet.tail().map_or(0, |t| t.len());
+    if hdr_len < HDR_LEN || total < hdr_len + tail || total > pkt.len() + tail {
         return;
     }
+    // The part of it that is here.
+    let total = total - tail;
     if checksum(&pkt[..hdr_len]) != 0 {
         return;
     }
@@ -159,13 +162,13 @@ pub fn rcv(dev: Dev<'_>, pkt: &[u8], sum_good: bool) {
         return;
     }
     let payload = &pkt[hdr_len..total];
-    let raw = crate::raw_sock::deliver(dev, &pkt[..total], src, dst);
+    let raw = crate::raw_sock::deliver(dev, &pkt[..total], packet, src, dst);
     if pkt[9] == icmp::IPPROTO_ICMP {
         icmp::rcv(dev, src, dst, pkt[1], pkt[8], payload);
     } else if pkt[9] == crate::udp::IPPROTO_UDP {
-        crate::udp::rcv(dev, &pkt[..total], hdr_len, src, dst, sum_good);
+        crate::udp::rcv(dev, &pkt[..total], hdr_len, src, dst, packet.partial().is_some());
     } else if pkt[9] == crate::tcp::IPPROTO_TCP {
-        crate::tcp::rcv(dev, &pkt[hdr_len..total], Ip::v4(src), Ip::v4(dst), sum_good);
+        crate::tcp::rcv(dev, &pkt[hdr_len..total], Ip::v4(src), Ip::v4(dst), packet);
     } else if pkt[9] == crate::mcast::IPPROTO_IGMP {
         crate::mcast::igmp_rcv(dev, payload);
     } else if deliver_ip(dev, pkt[9], payload, src, dst, pkt[8]).is_err() && !raw {
@@ -187,14 +190,11 @@ pub struct TxOpt {
     pub pmtudisc: u8,
     pub dontfrag: bool,
     pub frag_size: usize,
-    /// Where in the payload, which fits in one packet, is the checksum that
-    /// is left to do (PacketBuf::partial()).
-    pub sum_at: Option<u16>,
 }
 
 impl TxOpt {
     /// What the kernel's own packets carry: fragments, never DF.
-    pub const KERNEL: Self = Self { ttl: 0, tos: 0, pmtudisc: IP_PMTUDISC_DONT, dontfrag: false, frag_size: 0, sum_at: None };
+    pub const KERNEL: Self = Self { ttl: 0, tos: 0, pmtudisc: IP_PMTUDISC_DONT, dontfrag: false, frag_size: 0 };
 
     /// Linux ip_sk_ignore_df(), ip6_sk_ignore_df(): whether a packet
     /// larger than the MTU is fragmented here rather than refused.
@@ -212,19 +212,18 @@ impl TxOpt {
     }
 }
 
-/// Linux ip_queue_xmit() + ip_fragment(): the header, from `src` (0: our
-/// address towards `dst`), fragments of the device's MTU, and the
-/// neighbour layer to the next hop. EMSGSIZE for what does not fit when
-/// `opt` forbids fragments.
-pub fn send(dev: Dev<'_>, src: u32, dst: u32, proto: u8, payload: &[u8], opt: TxOpt) -> Result {
+/// What a packet of `len` bytes after the header needs to go to `dst` by
+/// `dev`: its source (`src`, or ours when 0), and whether it fits whole.
+fn check(dev: Dev<'_>, src: u32, dst: u32, len: usize, opt: &TxOpt) -> Result<(u32, bool)> {
     let mtu = dev.mtu();
-    if HDR_LEN + payload.len() > MAX_LEN {
+    if HDR_LEN + len > MAX_LEN {
         return Err(EMSGSIZE);
     }
     if mtu <= HDR_LEN + 8 {
         return Err(EINVAL);
     }
-    if HDR_LEN + payload.len() > mtu && !opt.may_fragment() {
+    let whole = HDR_LEN + len <= mtu;
+    if !whole && !opt.may_fragment() {
         return Err(EMSGSIZE);
     }
     let src = if src == 0 { source(dev, dst) } else { src };
@@ -232,41 +231,62 @@ pub fn send(dev: Dev<'_>, src: u32, dst: u32, proto: u8, payload: &[u8], opt: Tx
     if dst == src && !dev.is_loopback() {
         return Err(EINVAL);
     }
+    Ok((src, whole))
+}
+
+/// The header in front of `pkt`, and the neighbour layer to the next hop.
+fn emit(dev: Dev<'_>, (src, dst, proto): (u32, u32, u8), (id, frag): (u16, u16), mut pkt: PacketBuf, opt: &TxOpt) -> Result {
+    let total = HDR_LEN + pkt.total();
+    let b = pkt.push(HDR_LEN)?;
+    b[0] = 0x45;
+    b[1] = opt.tos;
+    b[2..4].copy_from_slice(&(total as u16).to_be_bytes());
+    b[4..6].copy_from_slice(&id.to_be_bytes());
+    b[6..8].copy_from_slice(&frag.to_be_bytes());
+    b[8] = if opt.ttl == 0 { DEFAULT_TTL } else { opt.ttl };
+    b[9] = proto;
+    b[10..12].fill(0);
+    b[12..16].copy_from_slice(&src.to_ne_bytes());
+    b[16..20].copy_from_slice(&dst.to_ne_bytes());
+    let sum = checksum(b);
+    b[10..12].copy_from_slice(&sum.to_be_bytes());
     let hop = fib::via(dev, dst).map_or(dst, |v| v.0);
+    crate::arp::output(dev, hop, dst, pkt)
+}
+
+/// Linux ip_queue_xmit() + ip_fragment(): the header, from `src` (0: our
+/// address towards `dst`), fragments of the device's MTU, and the
+/// neighbour layer to the next hop. EMSGSIZE for what does not fit when
+/// `opt` forbids fragments.
+pub fn send(dev: Dev<'_>, src: u32, dst: u32, proto: u8, payload: &[u8], opt: TxOpt) -> Result {
+    let (src, whole) = check(dev, src, dst, payload.len(), &opt)?;
+    let room = if whole { payload.len() } else { (dev.mtu() - HDR_LEN) / 8 * 8 };
+    let df = if opt.df(HDR_LEN + payload.len(), dev.mtu()) { IP_DF } else { 0 };
     let id = new_id(dev.net());
-    let ttl = if opt.ttl == 0 { DEFAULT_TTL } else { opt.ttl };
-    let df = if opt.df(HDR_LEN + payload.len(), mtu) { IP_DF } else { 0 };
-    let room = if HDR_LEN + payload.len() <= mtu {
-        payload.len()
-    } else {
-        (mtu - HDR_LEN) / 8 * 8
-    };
     let mut offset = 0;
     loop {
         let chunk = room.min(payload.len() - offset);
         let more = offset + chunk < payload.len();
-        let mut pkt = PacketBuf::zeroed(HDR_LEN + chunk)?;
-        let b = pkt.as_mut_slice();
-        b[0] = 0x45;
-        b[1] = opt.tos;
-        b[2..4].copy_from_slice(&((HDR_LEN + chunk) as u16).to_be_bytes());
-        b[4..6].copy_from_slice(&id.to_be_bytes());
+        let mut pkt = PacketBuf::with_room(HEADROOM, chunk)?;
+        pkt.as_mut_slice().copy_from_slice(&payload[offset..offset + chunk]);
         let frag = (offset / 8) as u16 | if more { IP_MF } else { df };
-        b[6..8].copy_from_slice(&frag.to_be_bytes());
-        b[8] = ttl;
-        b[9] = proto;
-        b[12..16].copy_from_slice(&src.to_ne_bytes());
-        b[16..20].copy_from_slice(&dst.to_ne_bytes());
-        let sum = checksum(&b[..HDR_LEN]);
-        b[10..12].copy_from_slice(&sum.to_be_bytes());
-        b[HDR_LEN..].copy_from_slice(&payload[offset..offset + chunk]);
-        pkt.set_partial(opt.sum_at.map(|at| (HDR_LEN as u16, at)));
-        crate::arp::output(dev, hop, dst, pkt)?;
+        emit(dev, (src, dst, proto), (id, frag), pkt, &opt)?;
         offset += chunk;
         if !more {
             return Ok(());
         }
     }
+}
+
+/// As send(), for a segment that has its buffer and fits in one packet.
+pub fn send_whole(dev: Dev<'_>, src: u32, dst: u32, proto: u8, pkt: PacketBuf, opt: TxOpt) -> Result {
+    let len = pkt.total();
+    let (src, whole) = check(dev, src, dst, len, &opt)?;
+    if !whole {
+        return Err(EMSGSIZE);
+    }
+    let df = if opt.df(HDR_LEN + len, dev.mtu()) { IP_DF } else { 0 };
+    emit(dev, (src, dst, proto), (new_id(dev.net()), df), pkt, &opt)
 }
 
 /// Linux raw_send_hdrinc(): the caller's IP header goes as it is, with its
