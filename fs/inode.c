@@ -542,14 +542,16 @@ int inode_write(struct inode *inode, const struct ns_cred *opener,
 		return -EINVAL;
 	late = done && buf && count && offset >= 0 && filemap_write_begin(inode);
 	inode_change_lock(inode);
-	if (late)
+	if (inode->i_state & I_SWAPFILE)
+		ret = -ETXTBSY;
+	else if (late)
 		ret = filemap_write(inode, buf, count, &cached, offset);
 	/* What has no memory to wait in goes to the file at once. */
 	if (ret == -ENOMEM)
 		ret = inode_write_through(inode, opener, (const char *)buf + cached,
 					  count - cached, done,
 					  offset + (off_t)cached);
-	else
+	else if (done)
 		*done = 0;
 	inode_change_unlock(inode);
 	if (cached == 0)
@@ -571,10 +573,13 @@ int inode_fallocate(struct inode *inode, int mode, uint64_t offset, uint64_t len
 	if (!inode)
 		return -EINVAL;
 	sb = inode->i_sb;
-	if (!sb->io_op->fallocate)
-		return -EOPNOTSUPP;
 	inode_change_lock(inode);
-	ret = sb->io_op->fallocate(inode, mode, offset, len);
+	if (inode->i_state & I_SWAPFILE)
+		ret = -ETXTBSY;
+	else
+		ret = sb->io_op->fallocate ?
+			      sb->io_op->fallocate(inode, mode, offset, len) :
+			      -EOPNOTSUPP;
 	if (ret == 0 && (mode & INODE_FALLOC_PUNCH_HOLE))
 	{
 		uint64_t done;
@@ -765,6 +770,29 @@ int inode_removexattr(struct inode *inode, const char *name)
 	INODE_HOOK(inode, i_op, removexattr, -EOPNOTSUPP, inode, name);
 }
 
+int inode_set_swapfile(struct inode *inode)
+{
+	int ret = -EBUSY;
+
+	down_write(&inode->i_data_sem);
+	if (!(inode->i_state & I_SWAPFILE))
+	{
+		inode_state_change(inode, I_SWAPFILE, 0);
+		ihold(inode);
+		ret = 0;
+	}
+	up_write(&inode->i_data_sem);
+	return ret;
+}
+
+void inode_clear_swapfile(struct inode *inode)
+{
+	down_write(&inode->i_data_sem);
+	inode_state_change(inode, 0, I_SWAPFILE);
+	up_write(&inode->i_data_sem);
+	iput(inode);
+}
+
 int inode_map_swap_extents(struct inode *inode, struct ir0_swap_extents *out,
 			   dev_t *dev)
 {
@@ -782,7 +810,8 @@ int inode_truncate(struct inode *inode, size_t length)
 	if (!sb->io_op->truncate)
 		return -EINVAL;
 	inode_change_lock(inode);
-	ret = sb->io_op->truncate(inode, length);
+	ret = (inode->i_state & I_SWAPFILE) ? -ETXTBSY :
+	      sb->io_op->truncate(inode, length);
 	if (ret == 0)
 		filemap_sync_truncate(inode, length);
 	inode_change_unlock(inode);

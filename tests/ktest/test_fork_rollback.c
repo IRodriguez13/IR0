@@ -160,7 +160,7 @@ static int frb_world_setup(struct frb_world *w)
 	ext.file_page = 0;
 	ext.phys_lba = 16;
 	ext.nr_pages = 9;
-	if (ir0_swap_area_install(FRB_SWAP_PATH, IR0_SWAP_KIND_BLOCK, 0, 2,
+	if (ir0_swap_area_install(FRB_SWAP_PATH, NULL, 0, 2,
 				  &ext, 1, 8) != 0)
 		return -1;
 	if (ir0_swap_slot_alloc(&w->swap_type, &w->swap_offset, 1) != 1)
@@ -248,7 +248,7 @@ static void frb_world_teardown(struct frb_world *w)
 	if (root)
 		unmap_user_region_in_directory(root, w->va,
 					       w->va + 3 * FRB_PAGE);
-	KASSERT_EQ(ir0_swap_area_remove(FRB_SWAP_PATH), 0);
+	KASSERT_EQ(ir0_swap_area_remove(FRB_SWAP_PATH, NULL), 0);
 }
 
 /*

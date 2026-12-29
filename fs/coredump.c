@@ -28,6 +28,7 @@
 #include <ir0/kmem.h>
 #include <ir0/clock.h>
 #include <ir0/cred.h>
+#include <ir0/fs_struct.h>
 #include <ir0/path_user.h>
 #include <ir0/regset.h>
 #include <ir0/mman.h>
@@ -690,20 +691,17 @@ static struct vfs_file *core_open(const process_t *p, int sig)
 {
 	const struct ir0_task_cred *cred = ir0_current_cred();
 	char name[CORENAME_MAX];
-	char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!path)
-		return NULL;
 	struct vfs_file *f = NULL;
 	mode_t mode = 0600;
 
-	if (core_format_name(name, sizeof(name), p, sig) != 0 ||
-	    ir0_resolve_kpath_at(NULL, name, path, VFS_PATH_MAX) != 0)
+	if (core_format_name(name, sizeof(name), p, sig) != 0)
 		return NULL;
 	if (cred)
 		mode &= (mode_t)~cred->umask;
 	/* Linux coredump_file(): replace an old core, create it exclusively. */
-	(void)vfs_unlink(path);
-	if (vfs_open(path, IR0_O_CREAT | IR0_O_EXCL | IR0_O_WRONLY, mode, &f) != 0)
+	(void)vfs_unlink(TASK_PATH, name);
+	if (vfs_open(TASK_PATH, name, IR0_O_CREAT | IR0_O_EXCL | IR0_O_WRONLY, mode,
+		     &f) != 0)
 		return NULL;
 	return f;
 }

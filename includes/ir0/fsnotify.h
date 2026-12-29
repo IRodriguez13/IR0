@@ -61,17 +61,27 @@ struct fsnotify_obj
  * canonical paths once an operation succeeded. Each costs nothing while
  * no watch exists.
  */
-/* @path was made: IN_CREATE in its directory. */
-void fsnotify_create(const char *path);
+/* @inode was made, @name of the directory @dir: IN_CREATE there. */
+void fsnotify_create(struct inode *dir, const char *name, struct inode *inode);
 /* An operation may take a name of @inode, NULL for none: remember it. */
 void fsnotify_prepare(struct inode *inode, struct fsnotify_obj *obj);
-/* @path, which stood for @obj, was removed: IN_DELETE and its own event. */
-void fsnotify_remove(const char *path, const struct fsnotify_obj *obj);
-/* @from moved to @to, replacing @old when it named something. */
-void fsnotify_move(const char *from, const char *to,
-		   const struct fsnotify_obj *obj, const struct fsnotify_obj *old);
-/* @event (IN_MODIFY, IN_ATTRIB, IN_OPEN, IN_ACCESS, IN_CLOSE_*) on @path. */
-void fsnotify_change(const char *path, struct inode *inode, uint32_t event);
+/* @name of @dir, which stood for @obj, was removed: IN_DELETE and its own event. */
+void fsnotify_remove(struct inode *dir, const char *name,
+		     const struct fsnotify_obj *obj);
+/* @obj moved from @from of @fromdir to @to of @todir, replacing @old if any. */
+void fsnotify_move(struct inode *fromdir, const char *from, struct inode *todir,
+		   const char *to, const struct fsnotify_obj *obj,
+		   const struct fsnotify_obj *old);
+struct dentry;
+struct vfs_file;
+/*
+ * @event (IN_MODIFY, IN_ATTRIB, IN_OPEN, IN_ACCESS, IN_CLOSE_*) on the file
+ * @dentry, and in the directory it is in now. The second: on an open file.
+ */
+void fsnotify_dentry(struct dentry *dentry, uint32_t event);
+void fsnotify_file(const struct vfs_file *f, uint32_t event);
+/* fsnotify_dentry() of what is at the kernel's own @path, if somebody watches. */
+void fsnotify_path(const char *path, uint32_t event);
 /*
  * The same for a file its filesystem changed by itself, by numbers: the file
  * @ino is @name in the directory @dir of @sb. It does not sleep, and may be

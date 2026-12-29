@@ -123,11 +123,9 @@ OBJS += kernel/rr_sched.o
 OBJS += kernel/scheduler/switch/switch_x64.o
 
 # Subsystem: FILESYSTEM (6 files)
-OBJS += fs/vfs.o
 OBJS += fs/minix_fs.o
 OBJS += fs/vfs_simple.o
 OBJS += fs/path.o
-OBJS += fs/chmod.o
 OBJS += fs/ramfs.o
 
 # Subsystem: TIMER (6 files)

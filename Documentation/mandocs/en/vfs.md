@@ -7,7 +7,7 @@
 | Status | stable |
 | Depends on | memory, syscalls, filesystems |
 | Man page | IR0-vfs (section 7) |
-| Primary sources | `fs/vfs.c`, `fs/vfs_mount.c`, `fs/vfs_file.c`, `fs/vfs_namei.c`, `fs/vfs.h`, `includes/ir0/vfs_backend.h`, `fs/open_sys.c`, `fs/pseudo_fs_registry.c` |
+| Primary sources | `fs/vfs_mount.c`, `fs/vfs_file.c`, `fs/vfs_namei.c`, `fs/vfs.h`, `includes/ir0/vfs_backend.h`, `fs/open_sys.c`, `fs/pseudo_fs_registry.c` |
 
 ## 1. Overview
 
@@ -150,7 +150,7 @@ Mermaid source (richer map): `Documentation/mandocs/diagrams/vfs-routing.mmd`
 
 ## 4. Responsibilities
 
-**VFS (`fs/vfs.c`) must:**
+**VFS (`fs/vfs_namei.c`) must:**
 
 - Validate paths and enforce generic open/create/truncate policy.
 - Select the correct mount and ops table.
@@ -183,7 +183,7 @@ Mermaid source (richer map): `Documentation/mandocs/diagrams/vfs-routing.mmd`
 | Mount/umount privileged | `vfs_mount` / `vfs_umount` require root cred |
 | Backends stay workload-agnostic | documented in `vfs_backend.h` |
 
-Known coupling (debt): `fs/vfs.c` includes `<ir0/vga.h>` and `<ir0/serial_io.h>` for
+Known coupling (debt): `fs/vfs_namei.c` includes `<ir0/vga.h>` and `<ir0/serial_io.h>` for
 diagnostics — acceptable for T0 but not ideal long term.
 
 ## 6. Relations to other subsystems

@@ -1,7 +1,7 @@
 # Arquitectura de Filesystem en IR0
 
 > **Última verificación:** 2026-10-18
-> **Fuente de verdad:** [`../FILESYSTEM.md`](../FILESYSTEM.md), `fs/vfs.c`,
+> **Fuente de verdad:** [`../FILESYSTEM.md`](../FILESYSTEM.md), `fs/vfs_namei.c`,
 > `fs/vfs_mount.c`
 
 IR0 usa un diseno VFS-first donde la politica se centraliza y los backends

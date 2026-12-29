@@ -57,7 +57,6 @@
       "architectures": ["x86-64", "arm32"],
       "files": {
         "x86-64": [
-          "fs/vfs.c",
           "fs/vfs_mount.c",
           "fs/vfs_file.c",
           "fs/vfs_namei.c",
@@ -67,8 +66,7 @@
           "fs/minix/file.c",
           "fs/minix/namei.c",
           "fs/minix/balloc.c",
-          "fs/path.c",
-          "fs/chmod.c"
+          "fs/path.c"
         ],
         "arm32": []
       },

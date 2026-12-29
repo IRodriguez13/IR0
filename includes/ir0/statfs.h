@@ -54,4 +54,5 @@ struct ir0_statfs
 /* Linux NSFS_MAGIC. */
 #define IR0_NSFS_MAGIC        0x6e736673
 
-int vfs_statfs(const char *path, struct ir0_statfs *buf);
+struct path;
+int vfs_statfs(const struct path *file, struct ir0_statfs *buf);

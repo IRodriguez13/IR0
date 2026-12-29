@@ -5,7 +5,7 @@
  *
  * File: test_vfs_backend_contract.c
  * Description: Host-side mock backend exercising the inode I/O contract
- *              (docs/fs-vfs-contract.md). Does not link fs/vfs.c.
+ *              (docs/fs-vfs-contract.md). Does not link the VFS.
  */
 
 #include "test_harness_ir0.h"

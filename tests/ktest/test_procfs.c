@@ -18,6 +18,7 @@
 
 #include <tests/ktest/ktest_harness.h>
 #include <kernel/entry/syscalls.h>
+#include <ir0/fs_struct.h>
 #include <ir0/process.h>
 #include <fs/fs_syscalls.h>
 #include <ir0/errno.h>
@@ -349,6 +350,18 @@ static int ktest_fifo_dir(void)
 	return rc == -EBUSY ? 0 : (int)rc;
 }
 
+static int ktest_permission(const char *path, int access,
+			    const struct ir0_task_cred *cred)
+{
+	struct path file;
+	int ret = kern_path(path, &file);
+
+	if (ret == 0)
+		ret = vfs_permission(&file, access, cred);
+	path_put(&file);
+	return ret;
+}
+
 void ktest_path_permission(void)
 {
 	static process_t other;
@@ -403,10 +416,10 @@ void ktest_path_permission(void)
 	cred = *ir0_current_cred();
 	cred.euid = target_uid;
 	cred.egid = target_gid;
-	KASSERT_EQ(vfs_permission("/proc/self/environ", ACCESS_READ, &cred), 0);
+	KASSERT_EQ(ktest_permission("/proc/self/environ", ACCESS_READ, &cred), 0);
 	cred.euid = (uid_t)(target_uid + 1U);
 	cred.cap_effective = 0;
-	KASSERT_EQ(vfs_permission("/proc/self/environ", ACCESS_READ, &cred), -EACCES);
+	KASSERT_EQ(ktest_permission("/proc/self/environ", ACCESS_READ, &cred), -EACCES);
 
 	memset(&st, 0, sizeof(st));
 	KASSERT_EQ(proc_stat("/proc/self/environ", &st), 0);
@@ -414,9 +427,9 @@ void ktest_path_permission(void)
 	KASSERT_EQ((unsigned)(st.st_mode & 0777), 0400U);
 
 	KASSERT_EQ(ktest_fifo_dir(), 0);
-	(void)vfs_unlink(fifo_path);
-	KASSERT_EQ(vfs_mknod(fifo_path, S_IFIFO | 0600, 0), 0);
-	KASSERT_EQ(vfs_chown(fifo_path, ROOT_UID, ROOT_GID), 0);
+	(void)vfs_unlink(NULL, fifo_path);
+	KASSERT_EQ(vfs_mknod(NULL, fifo_path, S_IFIFO | 0600, 0), 0);
+	KASSERT_EQ(sys_chown(fifo_path, ROOT_UID, ROOT_GID), 0);
 	memset(&st, 0, sizeof(st));
 	KASSERT_EQ(vfs_stat(fifo_path, &st), 0);
 	KASSERT_EQ(st.st_uid, (uid_t)ROOT_UID);
@@ -435,7 +448,7 @@ void ktest_path_permission(void)
 	process_get_current()->euid = saved_euid;
 	process_get_current()->cap_effective = saved_caps;
 	process_get_current()->egid = saved_egid;
-	KASSERT_EQ(vfs_unlink(fifo_path), 0);
+	KASSERT_EQ(vfs_unlink(NULL, fifo_path), 0);
 	KTEST_END();
 }
 
@@ -468,9 +481,9 @@ void ktest_path_permission_supplementary_group(void)
 	saved_group = process_get_current()->groups[0];
 
 	KASSERT_EQ(ktest_fifo_dir(), 0);
-	(void)vfs_unlink(fifo_path);
-	KASSERT_EQ(vfs_mknod(fifo_path, S_IFIFO | 0660, 0), 0);
-	KASSERT_EQ(vfs_chown(fifo_path, ROOT_UID, 2000), 0);
+	(void)vfs_unlink(NULL, fifo_path);
+	KASSERT_EQ(vfs_mknod(NULL, fifo_path, S_IFIFO | 0660, 0), 0);
+	KASSERT_EQ(sys_chown(fifo_path, ROOT_UID, 2000), 0);
 	process_get_current()->euid = USER_UID;
 	process_get_current()->cap_effective = 0;
 	process_get_current()->egid = USER_GID;
@@ -487,7 +500,7 @@ void ktest_path_permission_supplementary_group(void)
 	process_get_current()->egid = saved_egid;
 	process_get_current()->groups[0] = saved_group;
 	process_get_current()->ngroups = saved_ngroups;
-	KASSERT_EQ(vfs_unlink(fifo_path), 0);
+	KASSERT_EQ(vfs_unlink(NULL, fifo_path), 0);
 	KTEST_END();
 }
 

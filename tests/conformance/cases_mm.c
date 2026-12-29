@@ -2445,6 +2445,82 @@ int mm_swap_file(void)
 	return result;
 }
 
+/* Write to @fd for ever: *@on said it is a swap area, so that is refused. */
+static void swap_file_writer(long fd, const char *page, const volatile int *on)
+{
+	for (;;)
+	{
+		int seen = *on;
+		long ret = S4(SYS_pwrite64, fd, page, PG, 3 * PG);
+
+		if (seen && *on == seen && ret != -ETXTBSY)
+			rt_exit(90);
+		if (ret != PG && ret != -ETXTBSY)
+			rt_exit(91);
+	}
+}
+
+/*
+ * An active swap file is a file, not a name: no other name, open file or
+ * truncate(2) changes it, one swapon(2) races no write, and its directory may
+ * be renamed before swapoff(2).
+ */
+int mm_swap_file_is_kept(void)
+{
+	volatile int *on;
+	long page;
+	long fd;
+	long pid;
+	int status;
+	int i;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	OK(page, map_anon(1, PROT_READ | PROT_WRITE));
+	on = (volatile int *)S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE,
+				MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	CHECK((long)on > 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "/swap-d", 0755), 0);
+	EXPECT(swap_file_make("/swap-d/a", (char *)page, 16), CONF_PASS);
+	rt_fill((void *)page, 0, PG);
+	EXPECT(S5(SYS_linkat, AT_FDCWD, "/swap-d/a", AT_FDCWD, "/swap-b", 0), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/swap-b", O_RDWR, 0));
+
+	EXPECT(S2(SYS_swapon, "/swap-d/a", 0), 0);
+	EXPECT_ERR(S2(SYS_swapon, "/swap-b", 0), EBUSY);
+	EXPECT_ERR(S4(SYS_pwrite64, fd, page, PG, PG), ETXTBSY);
+	EXPECT_ERR(S2(SYS_ftruncate, fd, PG), ETXTBSY);
+	EXPECT_ERR(S4(SYS_fallocate, fd, 0, 0, PG), ETXTBSY);
+	EXPECT_ERR(S2(SYS_truncate, "/swap-d/a", PG), ETXTBSY);
+	EXPECT_ERR(S2(SYS_truncate, "/swap-b", PG), ETXTBSY);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "/swap-d", AT_FDCWD, "/swap-e"), 0);
+	EXPECT(S1(SYS_swapoff, "/swap-e/a"), 0);
+	EXPECT(S4(SYS_pwrite64, fd, page, PG, PG), PG);
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+		swap_file_writer(fd, (const char *)page, on);
+	for (i = 1; i <= 200; i++)
+	{
+		EXPECT(S2(SYS_swapon, "/swap-e/a", 0), 0);
+		*on = i;
+		(void)S0(SYS_sched_yield);
+		*on = 0;
+		EXPECT(S1(SYS_swapoff, "/swap-b"), 0);
+	}
+	EXPECT(S4(SYS_wait4, pid, &status, 1 /* WNOHANG */, 0), 0);
+	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+	EXPECT(S4(SYS_wait4, pid, &status, 0, 0), pid);
+
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/swap-b", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/swap-e/a", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/swap-e", AT_REMOVEDIR), 0);
+	EXPECT(S2(SYS_munmap, on, PG), 0);
+	EXPECT(S2(SYS_munmap, page, PG), 0);
+	return CONF_PASS;
+}
+
 /* A task with KILLED_PAGES pages in swap, which says so by @ready. */
 static void swapped_task(long ready)
 {

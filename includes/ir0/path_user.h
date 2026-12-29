@@ -8,6 +8,7 @@
 
 #include <stddef.h>
 #include <ir0/cleanup.h>
+#include <ir0/fs_struct.h>
 #include <ir0/utimens.h>
 
 /*
@@ -33,32 +34,35 @@ DEFINE_FREE(putname, char *, __putname(_T))
 long copy_path_from_user(char *dst, const char *user_path, size_t size);
 
 /*
- * ir0_name_at - The global name of @path, nothing looked up: links and ".."
- * stay in it for the path walk. @dir is as below.
+ * A name from user space and the directory it begins at, for what makes,
+ * removes or moves a name: get it, then vfs_*(un.dir, un.name). A dirfd's
+ * directory is held, whatever it is called by now.
  */
-int ir0_name_at(const char *dir, const char *path, char *name, size_t size);
-
-/* The directories of the global @name resolved; its last part is kept. */
-int ir0_resolve_name(const char *name, char *resolved, size_t resolved_sz);
+struct user_name
+{
+	const struct path *dir; /* &at or TASK_PATH */
+	struct path at;
+	char *name;
+};
 
 /*
- * ir0_resolve_kpath_at - Resolve the kernel-side name @path: an absolute
- * one from the calling task's root (chroot), a relative one from @dir (a
- * resolved directory name, e.g. a dirfd's) or, when @dir is NULL, from the
- * task's current directory (its fs_struct pwd).
+ * @dirfd is an open directory (-EBADF, -ENOTDIR) or AT_FDCWD. An empty name
+ * is -ENOENT but with AT_EMPTY_PATH in @flags: @dirfd itself, any file.
+ * user_name_put() after an error too.
  */
-int ir0_resolve_kpath_at(const char *dir, const char *path, char *resolved,
-                         size_t resolved_sz);
-
-/* Search permission on the directories of the resolved @path (may_lookup). */
-int ir0_path_walk_search(const char *path);
+int user_name_get(int dirfd, const char *uname, int flags,
+		  struct user_name *un);
+void user_name_put(struct user_name *un);
 
 /*
- * ir0_resolve_user_path - Copy the user name @user_path, resolve it with
- * ir0_resolve_kpath_at(NULL, ...) and check search permission on its
- * directories.
+ * The file a user name reaches in one walk, with search permission asked on
+ * the way (Linux user_path_at()); AT_SYMLINK_NOFOLLOW and AT_EMPTY_PATH in
+ * @flags. path_put() it, after an error too.
  */
-int ir0_resolve_user_path(const char *user_path, char *resolved,
-                          size_t resolved_sz);
+int user_path_at(int dirfd, const char *uname, int flags, struct path *out);
+
+struct file;
+/* The place of the open file @f in the tree, with a reference; or -EBADF. */
+int file_get_path(const struct file *f, struct path *out);
 
 #endif /* _IR0_PATH_USER_H */

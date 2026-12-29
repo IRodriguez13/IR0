@@ -75,6 +75,12 @@ struct super_block
 #define I_ORPHAN 1u
 /* i_state: an O_TMPFILE file without O_EXCL: linkat(2) may name it. */
 #define I_LINKABLE 2u
+/*
+ * i_state: a swap area is in it (Linux S_SWAPFILE), so nobody writes or removes
+ * it. inode_set_swapfile() changes it with i_data_sem held exclusive; whoever
+ * changes the data or the size looks at it under the same lock.
+ */
+#define I_SWAPFILE 4u
 
 /* i_search: the bit, below a count of the changes of mode or ACL. */
 #define INODE_SEARCH_ALL 1
@@ -238,6 +244,13 @@ ssize_t inode_getxattr(struct inode *inode, const char *name, void *value,
 ssize_t inode_listxattr(struct inode *inode, char *list, size_t size);
 int inode_removexattr(struct inode *inode, const char *name);
 /* io_op->map_swap_extents with the locks of a read; -EINVAL without it. */
+/*
+ * The regular file @inode begins to be a swap area, which holds a reference, or
+ * ends: -EBUSY if it is one. No write is under way when this returns, and later
+ * ones get -ETXTBSY.
+ */
+int inode_set_swapfile(struct inode *inode);
+void inode_clear_swapfile(struct inode *inode);
 int inode_map_swap_extents(struct inode *inode, struct ir0_swap_extents *out,
 			   dev_t *dev);
 

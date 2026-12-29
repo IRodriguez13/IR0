@@ -380,7 +380,7 @@ static int heart_open(struct inode *inode, struct vfs_file *file)
         return ret;
     if (!heart_alias_canonical(rel, canon, VFS_PATH_MAX))
         return 0;
-    ret = vfs_open(canon, file->flags & ~IR0_O_CREAT, 0, &f);
+    ret = vfs_open(NULL, canon, file->flags & ~IR0_O_CREAT, 0, &f);
     if (ret != 0)
         return ret;
     return vfs_close(f);
@@ -414,7 +414,7 @@ static int heart_read(struct inode *inode, void *buf, size_t count,
         struct vfs_file *f;
         int n;
 
-        ret = vfs_open(canon, IR0_O_RDONLY, 0, &f);
+        ret = vfs_open(NULL, canon, IR0_O_RDONLY, 0, &f);
         if (ret != 0)
             return ret;
         n = vfs_pread(f, (char *)buf, count, offset);
@@ -461,7 +461,7 @@ static int heart_write(struct inode *inode, const void *buf, size_t count,
         return ret;
     if (!heart_alias_canonical(rel, canon, VFS_PATH_MAX))
         return -EINVAL;
-    ret = vfs_open(canon, IR0_O_WRONLY, 0, &f);
+    ret = vfs_open(NULL, canon, IR0_O_WRONLY, 0, &f);
     if (ret != 0)
         return ret;
     n = vfs_pwrite(f, (const char *)buf, count, offset);

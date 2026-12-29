@@ -58,15 +58,21 @@ VFS moves to it.
 
 ## Path walk (`fs/vfs_namei.c`)
 
-`vfs_path_walk()` resolves an absolute path component by component (Linux
-`link_path_walk()`). It holds the dentry and the mount it is at, and takes the
-lock of a directory only for a name that is not cached:
+`filename_lookup(dir, name, flags, &path)` resolves a name component by
+component (Linux `link_path_walk()`). Its whole state is the mount and the
+dentry it is at; there is no name to go stale. It takes the lock of a directory
+only for a name that is not cached:
+
+- it begins at `dir`, a `struct path`: the open directory of an `*at()` call,
+  whatever that is called by now; `TASK_PATH` for a name of the calling task
+  (its root for `/name`, else its cwd); `NULL` for the kernel's own absolute
+  names, in the root of the namespace;
 
 - a name comes from the dentry cache, else from `i_op->lookup` and is
   cached, positive or negative; at most `DCACHE_MAX` hashed dentries
   stay, the least recently used unused one goes first;
-- `..` returns to the directory the walk came from, so in a mount root
-  it is the parent of the mount point; a mount point continues in the
+- `..` is the parent dentry, and in a mount root the parent of the mount
+  point (`path_dotdot()`); a mount point continues in the
   mount's root dentry (`vfs_mount.mnt_root`; a bind mount shows the
   source's dentry: one tree per super_block);
 - a symlink in the middle, or last with `LOOKUP_FOLLOW`, is followed
@@ -83,7 +89,9 @@ in `vfs_make()`, `vfs_drop()`, `vfs_move()` and `vfs_link_inode()`); umount prun
 before its busy check (the mount root holds one inode). A filesystem
 that can change behind the VFS (9p, `FS_NO_DCACHE`) keeps no dentry
 beyond the walk. The operations on names resolve the directory with the
-walk and hand the backend its inode and one name.
+walk and hand the backend its inode and one name. System calls get both with
+`user_name_get()`, or the file itself with `user_path_at()`. A global name is
+made on request with `d_absolute_path()`, to be shown.
 
 Every mount has a root dentry: the walk enters every filesystem.
 proc, sysfs, cgroup, mqueue and heart number no files: their inodes keep

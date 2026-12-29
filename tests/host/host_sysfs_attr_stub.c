@@ -257,10 +257,9 @@ void inetdev_up(struct net_device *dev)
 }
 
 /* Host sysfs tests do not link inotify; sysfs_notify() still wakes poll. */
-void fsnotify_change(const char *path, struct inode *inode, uint32_t event)
+void fsnotify_path(const char *path, uint32_t event)
 {
 	(void)path;
-	(void)inode;
 	(void)event;
 }
 

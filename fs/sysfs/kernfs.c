@@ -503,7 +503,7 @@ void sysfs_notify(struct kobject *kobj, const char *dir, const char *attr)
 	ret = path ? kernfs_abs_path(kn, path, IR0_VFS_PATH_MAX) : -ENOMEM;
 	mutex_unlock(&kernfs_lock);
 	if (ret == 0)
-		fsnotify_change(path, NULL, IN_MODIFY);
+		fsnotify_path(path, IN_MODIFY);
 	kfree(path);
 }
 

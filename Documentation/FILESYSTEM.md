@@ -1,7 +1,7 @@
 # IR0 Filesystem Architecture
 
 > **Last verified:** 2026-10-18  
-> **Source of truth:** `fs/vfs.c`, `fs/vfs_mount.c`, `fs/filesystems.c`,
+> **Source of truth:** `fs/vfs_namei.c`, `fs/vfs_mount.c`, `fs/filesystems.c`,
 > `scripts/make/fs.mk`, `fs/tmpfs/`, `fs/minix/`, `fs/simplefs/`, `fs/fat16/`,
 > `fs/ext2/`, `fs/9p/`, `drivers/storage/ata/`, `includes/ir0/blockdev.h`,
 > [`BACKLOG_REMAINING.md`](BACKLOG_REMAINING.md)

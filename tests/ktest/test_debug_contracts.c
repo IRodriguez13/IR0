@@ -20,6 +20,7 @@
 #include "../../net/ip.h"
 #include <config.h>
 #include <linux/fs.h>
+#include <ir0/fs_struct.h>
 #include <ir0/acpi_pm.h>
 #include <ir0/acpi_rsdp.h>
 #include <ir0/io.h>
@@ -97,9 +98,9 @@ static void ktest_ensure_mountpoint_dir(const char *path)
 	int mk;
 
 	if (vfs_stat(path, &st) == 0 && !S_ISDIR(st.st_mode))
-		(void)vfs_unlink(path);
+		(void)vfs_unlink(NULL, path);
 
-	mk = vfs_mkdir(path, 0755);
+	mk = vfs_mkdir(NULL, path, 0755);
 	KASSERT(mk == 0 || mk == -EEXIST);
 	if (mk == -EEXIST)
 	{
@@ -539,6 +540,17 @@ void ktest_mount_proc_contract(void)
 	KTEST_END();
 }
 
+static int ktest_statfs(const char *path, struct ir0_statfs *buf)
+{
+	struct path file;
+	int ret = kern_path(path, &file);
+
+	if (ret == 0)
+		ret = vfs_statfs(&file, buf);
+	path_put(&file);
+	return ret;
+}
+
 void ktest_mount_tmpfs_contract(void)
 {
 	KTEST_BEGIN("mount_tmpfs_contract");
@@ -555,7 +567,7 @@ void ktest_mount_tmpfs_contract(void)
 
 	struct ir0_statfs empty_fs;
 	memset(&empty_fs, 0, sizeof(empty_fs));
-	KASSERT_EQ(vfs_statfs("/mntkt", &empty_fs), 0);
+	KASSERT_EQ(ktest_statfs("/mntkt", &empty_fs), 0);
 	KASSERT_EQ(empty_fs.f_type, IR0_TMPFS_MAGIC);
 	KASSERT(empty_fs.f_blocks > 0);
 
@@ -583,14 +595,14 @@ void ktest_mount_tmpfs_contract(void)
 	sys_close((int)file_fd);
 	struct vfs_file *probe;
 	char probe_byte = 0;
-	KASSERT_EQ(vfs_open("/mntkt/mount_probe.txt", IR0_O_RDWR, 0, &probe), 0);
+	KASSERT_EQ(vfs_open(NULL, "/mntkt/mount_probe.txt", IR0_O_RDWR, 0, &probe), 0);
 	KASSERT_EQ(vfs_pread(probe, &probe_byte, 1, (off_t)-1), -EINVAL);
 	KASSERT_EQ(vfs_pwrite(probe, &probe_byte, 0, 4096), 0);
 	vfs_close(probe);
 
 	struct ir0_statfs written_fs;
 	memset(&written_fs, 0, sizeof(written_fs));
-	KASSERT_EQ(vfs_statfs("/mntkt/mount_probe.txt", &written_fs), 0);
+	KASSERT_EQ(ktest_statfs("/mntkt/mount_probe.txt", &written_fs), 0);
 	KASSERT_EQ(written_fs.f_bfree + 1, empty_fs.f_bfree);
 
 	/* The file must survive the close and read back from the mounted fs. */
@@ -614,7 +626,7 @@ void ktest_mount_tmpfs_contract(void)
 	KASSERT_EQ(alias_st.st_nlink, (nlink_t)2);
 	struct ir0_statfs linked_fs;
 	memset(&linked_fs, 0, sizeof(linked_fs));
-	KASSERT_EQ(vfs_statfs("/mntkt/mount_alias.txt", &linked_fs), 0);
+	KASSERT_EQ(ktest_statfs("/mntkt/mount_alias.txt", &linked_fs), 0);
 	/* Linux shmem_link(): every name, links included, takes an inode. */
 	KASSERT_EQ(linked_fs.f_ffree + 1, written_fs.f_ffree);
 	KASSERT_EQ(linked_fs.f_bfree, written_fs.f_bfree);
@@ -628,7 +640,7 @@ void ktest_mount_tmpfs_contract(void)
 	KASSERT_EQ(sys_read((int)file_fd, readback, 5), 5);
 	sys_close((int)file_fd);
 	KASSERT(memcmp(readback, "alias", 5) == 0);
-	KASSERT_EQ(vfs_chmod("/mntkt/mount_alias.txt", 0600), 0);
+	KASSERT_EQ(sys_chmod("/mntkt/mount_alias.txt", 0600), 0);
 	KASSERT_EQ(vfs_stat("/mntkt/mount_probe.txt", &original_st), 0);
 	KASSERT_EQ(original_st.st_mode & (mode_t)0777, (mode_t)0600);
 	KASSERT_EQ(sys_truncate("/mntkt/mount_alias.txt", 5), 0);
@@ -642,7 +654,7 @@ void ktest_mount_tmpfs_contract(void)
 	KASSERT_EQ(sys_truncate("/mntkt/mount_alias.txt", 0), 0);
 	struct ir0_statfs truncated_fs;
 	memset(&truncated_fs, 0, sizeof(truncated_fs));
-	KASSERT_EQ(vfs_statfs("/mntkt/mount_alias.txt", &truncated_fs), 0);
+	KASSERT_EQ(ktest_statfs("/mntkt/mount_alias.txt", &truncated_fs), 0);
 	KASSERT_EQ(truncated_fs.f_bfree, empty_fs.f_bfree);
 
 	char mounts[1024];

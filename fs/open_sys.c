@@ -42,65 +42,6 @@ int file_name_now(const struct file *f, char *buf, size_t size)
   return 0;
 }
 
-/* The directory @dirfd names, as a resolved name (Linux path_init()). */
-static int fs_dirfd_base_path(int dirfd, char *base, size_t base_sz)
-{
-  struct file *f __free(fput) = fget(dirfd);
-
-  if (!f)
-    return -EBADF;
-  if (!file_vfs(f) || !file_vfs(f)->f_dentry)
-    return -ENOTDIR;
-  return file_name_now(f, base, base_sz);
-}
-
-int ir0_user_name_at(int dirfd, const char *user_path, char *name, size_t size)
-{
-  char *path __free(putname) = __getname();
-  if (!path)
-    return -ENOMEM;
-  char *dir __free(putname) = NULL;
-  long len;
-  int rc;
-
-  if (!process_get_current())
-    return -ESRCH;
-  if (!user_path)
-    return -EFAULT;
-  len = copy_path_from_user(path, user_path, IR0_PATH_MAX);
-  if (len < 0)
-    return (int)len;
-  if (path[0] == '\0')
-    return -ENOENT;
-  if (path[0] != '/' && dirfd != IR0_AT_FDCWD)
-  {
-    /* A dirfd may be outside the jail (Linux openat through an outside fd). */
-    dir = __getname();
-    if (!dir)
-      return -ENOMEM;
-    rc = fs_dirfd_base_path(dirfd, dir, VFS_PATH_MAX);
-    if (rc != 0)
-      return rc;
-  }
-  return ir0_name_at(dir, path, name, size);
-}
-
-int ir0_resolve_path_at(int dirfd, const char *user_path, char *resolved,
-                        size_t resolved_sz)
-{
-  char *name __free(putname) = __getname();
-  if (!name)
-    return -ENOMEM;
-  int rc;
-
-  if (!resolved || resolved_sz == 0)
-    return -EFAULT;
-  rc = ir0_user_name_at(dirfd, user_path, name, VFS_PATH_MAX);
-  if (rc == 0)
-    rc = ir0_resolve_name(name, resolved, resolved_sz);
-  return rc ? rc : ir0_path_walk_search(resolved);
-}
-
 /*
  * open(2) of FIFO inode @inode: an end of its pipe (Linux fifo_open()).
  * The descriptor appears only once the open is complete, so a task that
@@ -256,8 +197,15 @@ static int64_t open_proc_fd_link(const char *path, int ir0_flags)
       return -ENOMEM;
 
     /* The permissions of the device node, as open(2) of /dev checks. */
+    struct path dev;
+    int rc;
+
     snprintf(dpath, VFS_PATH_MAX, "/dev/%s", node->entry.name);
-    if (vfs_permission(dpath, open_access_mask(ir0_flags), ir0_current_cred()) == -EACCES)
+    rc = kern_path(dpath, &dev);
+    if (rc == 0)
+      rc = vfs_permission(&dev, open_access_mask(ir0_flags), ir0_current_cred());
+    path_put(&dev);
+    if (rc == -EACCES)
       return -EACCES;
     return open_devfs_node_fd(dpath, node, ir0_flags);
   }
@@ -281,21 +229,22 @@ static int64_t open_follow_links(char *path, size_t size, int ir0_flags)
 
   for (hops = 0; hops <= VFS_MAXSYMLINKS; hops++)
   {
-    stat_t st;
+    struct path link;
     int64_t ret;
     int len;
 
-    vfs_resolve_dirs(path, dir, VFS_PATH_MAX);
-    strncpy(path, dir, size - 1);
-    path[size - 1] = '\0';
     ret = open_proc_fd_link(path, ir0_flags);
     if (ret == 1)
       ret = proc_ns_link_open(path, ir0_flags);
     if (ret != 1)
       return ret;
-    if (vfs_stat(path, &st) != 0 || !S_ISLNK(st.st_mode))
+    if (filename_lookup(NULL, path, 0, &link) != 0)
       return 1;
-    len = vfs_readlink(path, target, VFS_PATH_MAX);
+    len = S_ISLNK(link.dentry->d_inode->i_mode)
+              ? vfs_readlink(&link, target, VFS_PATH_MAX) : 0;
+    path_put(&link);
+    if (len == 0)
+      return 1;
     if (len < 0)
       return len;
     if ((size_t)len >= VFS_PATH_MAX)
@@ -303,7 +252,11 @@ static int64_t open_follow_links(char *path, size_t size, int ir0_flags)
     target[len] = '\0';
     if (get_parent_path(path, dir, VFS_PATH_MAX) != 0)
       return -ENAMETOOLONG;
-    ret = ir0_resolve_kpath_at(dir, target, path, size);
+    ret = kern_path(dir, &link);
+    if (ret == 0)
+      ret = vfs_resolve_dirs(target[0] == '/' ? TASK_PATH : &link, target, path,
+                             size);
+    path_put(&link);
     if (ret != 0)
       return ret;
   }
@@ -349,7 +302,8 @@ static int64_t open_vfs_install(int fd, struct file *f, int ret,
  * carries O_DIRECTORY and takes no O_CREAT; the file must be writable.
  * The descriptor is a regular file: it keeps neither flag.
  */
-static int64_t open_tmpfile_fd(const char *dir, int ir0_flags, mode_t mode)
+static int64_t open_tmpfile_fd(const struct path *dir, const char *name,
+                               int ir0_flags, mode_t mode)
 {
   struct vfs_file *vfs_file = NULL;
   struct file *f;
@@ -364,12 +318,13 @@ static int64_t open_tmpfile_fd(const char *dir, int ir0_flags, mode_t mode)
   fd = open_vfs_prepare(ir0_flags, &f);
   if (fd < 0)
     return fd;
-  ret = vfs_tmpfile(dir, ir0_flags, mode, &vfs_file);
+  ret = vfs_tmpfile(dir, name, ir0_flags, mode, &vfs_file);
   return open_vfs_install(fd, f, ret, vfs_file);
 }
 
-/* open(2) of the name @path as a file or directory; ESTALE when it is neither. */
-static int64_t open_plain(const char *path, int ir0_flags, mode_t mode)
+/* open(2) of @name as a file or directory; ESTALE when it is neither. */
+static int64_t open_plain(const struct path *dir, const char *name,
+                          int ir0_flags, mode_t mode)
 {
   struct vfs_file *vfs_file = NULL;
   struct file *f;
@@ -378,27 +333,13 @@ static int64_t open_plain(const char *path, int ir0_flags, mode_t mode)
 
   if (fd < 0)
     return fd;
-  ret = vfs_open(path, ir0_flags, mode, &vfs_file);
+  ret = vfs_open(dir, name, ir0_flags, mode, &vfs_file);
   return open_vfs_install(fd, f, ret, vfs_file);
 }
 
-/* Resolve the directories of @path, in place. */
-static int open_name_dirs(char *path)
-{
-  char *name __free(putname) = __getname();
-  int ret;
-
-  if (!name)
-    return -ENOMEM;
-  ret = vfs_resolve_dirs(path, name, VFS_PATH_MAX);
-  if (ret == 0)
-    strcpy(path, name);
-  return ret;
-}
-
 /*
- * open(2) of a name that open_plain() found to be a link or a special file;
- * ESTALE when the name changed type meanwhile.
+ * open(2) of what open_plain() found to be a link or a special file, by its
+ * global name, the directories resolved; ESTALE when it changed type meanwhile.
  */
 static int64_t open_special(char *path_to_use, int ir0_flags, mode_t mode)
 {
@@ -416,10 +357,6 @@ static int64_t open_special(char *path_to_use, int ir0_flags, mode_t mode)
     if (!(ir0_flags & IR0_O_PATH) && vfs_stat(path_to_use, &lst) == 0 &&
         S_ISLNK(lst.st_mode))
       return -ELOOP;
-    /* What a device or FIFO is called: no ".." or link on the way. */
-    path_rc = open_name_dirs(path_to_use);
-    if (path_rc != 0)
-      return path_rc;
   }
   else
   {
@@ -493,49 +430,55 @@ static int64_t open_special(char *path_to_use, int ir0_flags, mode_t mode)
     }
   }
 
-  return open_plain(path_to_use, ir0_flags, mode);
+  return open_plain(NULL, path_to_use, ir0_flags, mode);
 }
 
-/* open(2) of the global name @path_to_use, which it may rewrite. */
-static int64_t open_name(char *path_to_use, int ir0_flags, mode_t mode)
+/* open(2) of @name from @dir on. */
+static int64_t open_name(const struct path *dir, const char *name,
+                         int ir0_flags, mode_t mode)
 {
-  size_t len = strlen(path_to_use);
-  stat_t st;
+  char *path __free(putname) = NULL;
+  size_t len = strlen(name);
   int64_t ret;
   int tries = 0;
 
   /* "name/" opens a directory: ENOTDIR for anything else, EISDIR to create. */
-  if (len > 1 && path_to_use[len - 1] == '/')
+  if (len > 1 && name[len - 1] == '/')
   {
+    struct path file;
+
     if (ir0_flags & IR0_O_CREAT)
       return -EISDIR;
-    ret = vfs_stat(path_to_use, &st);
+    ret = filename_lookup(dir, name, LOOKUP_PERM, &file);
+    path_put(&file);
     if (ret != 0)
       return ret;
   }
   if (ir0_flags & IR0_O_TMPFILE)
-    return open_tmpfile_fd(path_to_use, ir0_flags, mode);
+    return open_tmpfile_fd(dir, name, ir0_flags, mode);
   /* Most names are files: one walk. */
-  ret = open_plain(path_to_use, ir0_flags, mode);
+  ret = open_plain(dir, name, ir0_flags, mode);
+  if (ret != -ESTALE)
+    return ret;
+  path = __getname();
+  if (!path)
+    return -ENOMEM;
   while (ret == -ESTALE && tries++ < VFS_MAXSYMLINKS)
-    ret = open_special(path_to_use, ir0_flags, mode);
+  {
+    ret = vfs_resolve_dirs(dir, name, path, VFS_PATH_MAX);
+    if (ret == 0)
+      ret = open_special(path, ir0_flags, mode);
+  }
   return ret;
 }
 
 int64_t file_open_fd(const char *kpath, int flags)
 {
-  char *path __free(putname) = __getname();
-  int ir0_flags;
+  int ir0_flags = linux_open_flags_to_ir0(flags);
 
-  if (!path)
-    return -ENOMEM;
-  if (!kpath || strlen(kpath) >= VFS_PATH_MAX)
-    return -ENAMETOOLONG;
-  strcpy(path, kpath);
-  ir0_flags = linux_open_flags_to_ir0(flags);
   if (!ir0_open_flags_ok_for_vfs(ir0_flags))
     return -EINVAL;
-  return open_name(path, ir0_flags, 0);
+  return open_name(NULL, kpath, ir0_flags, 0);
 }
 
 /* Open file and return file descriptor */
@@ -560,46 +503,18 @@ int64_t sys_openat(int dirfd, const char *pathname, int flags, mode_t mode)
 {
   /* Linux force_o_largefile(): every open is large on 64-bit. */
   flags |= (int)LINUX_O_LARGEFILE;
-  char *name __free(putname) = __getname();
-  if (!name)
-    return -ENOMEM;
+  struct user_name un;
+  int64_t ret;
   int ir0_flags;
-  int rc;
 
-  if (!process_get_current())
-    return -ESRCH;
-  if (!pathname)
-    return -EFAULT;
-
-  rc = ir0_user_name_at(dirfd, pathname, name, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-
+  ret = user_name_get(dirfd, pathname, 0, &un);
   ir0_flags = linux_open_flags_to_ir0(flags);
   ir0_open_flags_log_translation(flags, ir0_flags);
-  if (!ir0_open_flags_ok_for_vfs(ir0_flags))
-  {
-    return -EINVAL;
-  }
-
-  return open_name(name, ir0_flags, mode);
-}
-
-/*
- * fchownat(2)/fchmodat(2) with AT_EMPTY_PATH: operate on the inode referred
- * to by dirfd (OpenRC checkpath uses O_PATH + fchownat(fd, "", …, AT_EMPTY_PATH)).
- */
-int fs_resolve_at_empty(int dirfd, char *resolved, size_t resolved_sz)
-{
-  struct file *f __free(fput) = NULL;
-
-  if (dirfd == IR0_AT_FDCWD)
-    return ir0_resolve_user_path(".", resolved, resolved_sz);
-
-  f = fget(dirfd);
-  if (!f || file_path(f)[0] == '\0')
-    return -EBADF;
-  return file_name_now(f, resolved, resolved_sz);
+  if (ret == 0)
+    ret = ir0_open_flags_ok_for_vfs(ir0_flags)
+              ? open_name(un.dir, un.name, ir0_flags, mode) : -EINVAL;
+  user_name_put(&un);
+  return ret;
 }
 
 /*
@@ -625,12 +540,12 @@ static int64_t mknod_type(unsigned int mode)
 }
 
 /*
- * mknodat(2) of the global name @name (Linux do_mknodat()): the umask applies,
+ * mknodat(2) of @un (Linux do_mknodat()): the umask applies,
  * and a device node needs CAP_MKNOD. The node keeps
  * only its (major,minor): open() finds the driver, ENXIO when none.
  * A regular file ignores @dev (Linux vfs_create()).
  */
-static int64_t mknod_name(const char *name, unsigned int mode,
+static int64_t mknod_name(const struct user_name *un, unsigned int mode,
                               unsigned int dev)
 {
   const struct ir0_task_cred *cred = ir0_current_cred();
@@ -645,7 +560,7 @@ static int64_t mknod_name(const char *name, unsigned int mode,
     return -EPERM;
   if (type == S_IFIFO || type == S_IFSOCK || type == S_IFREG)
     dev = 0;
-  return vfs_mknod(name, type | perm, (dev_t)dev);
+  return vfs_mknod(un->dir, un->name, type | perm, (dev_t)dev);
 }
 
 int64_t sys_mknod(const char *pathname, unsigned int mode, unsigned int dev)
@@ -656,24 +571,19 @@ int64_t sys_mknod(const char *pathname, unsigned int mode, unsigned int dev)
 int64_t sys_mknodat(int dirfd, const char *pathname, unsigned int mode,
 		    unsigned int dev)
 {
-  char *name __free(putname) = __getname();
-  if (!name)
-    return -ENOMEM;
-  int rc;
+  struct user_name un;
+  int64_t rc;
 
   if (!process_get_current() || !pathname)
     return -EFAULT;
-
-  rc = (int)mknod_type(mode);
+  rc = mknod_type(mode);
   if (rc != 0)
     return rc;
-
   if ((mode & S_IFMT) == S_IFIFO && dev != 0)
     return -EINVAL;
-
-  rc = ir0_user_name_at(dirfd, pathname, name, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-
-  return mknod_name(name, mode, dev);
+  rc = user_name_get(dirfd, pathname, 0, &un);
+  if (rc == 0)
+    rc = mknod_name(&un, mode, dev);
+  user_name_put(&un);
+  return rc;
 }

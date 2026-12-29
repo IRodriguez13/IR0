@@ -120,7 +120,8 @@ int vfs_readdir(const char *path, struct vfs_dirent *entries, int max)
 	return 1;
 }
 
-int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
+int vfs_open(const struct path *dir, const char *path, int flags, mode_t mode,
+	     struct vfs_file **out)
 {
 	stat_t st;
 	int ret = vfs_stat(path, &st);

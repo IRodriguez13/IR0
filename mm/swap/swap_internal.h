@@ -39,9 +39,9 @@ struct ir0_swap_area
 {
 	int used;
 	int draining; /* swapoff: no new slot (Linux !SWP_WRITEOK) */
-	int kind;
+	const struct inode *file; /* the swap file, or NULL: a disk */
 	int prio;
-	char path[256];
+	char path[256]; /* as /proc/swaps shows it; what a disk is known by */
 	dev_t dev;
 	uint32_t last_page;
 	uint32_t inuse;

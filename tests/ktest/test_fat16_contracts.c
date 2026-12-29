@@ -172,9 +172,9 @@ void ktest_fat16_mount_any_block_device(void)
 
 	src = ktest_fat16_source();
 	KASSERT(src != NULL);
-	mk = vfs_mkdir("/mnt", 0755);
+	mk = vfs_mkdir(NULL, "/mnt", 0755);
 	KASSERT(mk == 0 || mk == -EEXIST);
-	mk = vfs_mkdir("/mnt/ktfat", 0755);
+	mk = vfs_mkdir(NULL, "/mnt/ktfat", 0755);
 	KASSERT(mk == 0 || mk == -EEXIST);
 	KASSERT_EQ(vfs_stat("/mnt/ktfat", &st), 0);
 
@@ -211,8 +211,8 @@ void ktest_fsync_tells_disk_error(void)
 	int i;
 
 	KTEST_BEGIN("fsync_tells_disk_error");
-	(void)vfs_mkdir("/mnt", 0755);
-	(void)vfs_mkdir("/mnt/ktfat", 0755);
+	(void)vfs_mkdir(NULL, "/mnt", 0755);
+	(void)vfs_mkdir(NULL, "/mnt/ktfat", 0755);
 	KASSERT_EQ(sys_mount(ktest_fat16_source(), "/mnt/ktfat", "fat16", 0, NULL), 0);
 	fd[0] = sys_open("/mnt/ktfat/ERR.TXT", KTEST_O_CREAT | KTEST_O_RDWR, 0644);
 	fd[1] = sys_open("/mnt/ktfat/HELLO.TXT", KTEST_O_RDWR, 0);
@@ -249,9 +249,9 @@ void ktest_fat16_mount_needs_block_device(void)
 
 	KTEST_BEGIN("fat16_mount_needs_block_device");
 
-	mk = vfs_mkdir("/mnt", 0755);
+	mk = vfs_mkdir(NULL, "/mnt", 0755);
 	KASSERT(mk == 0 || mk == -EEXIST);
-	mk = vfs_mkdir("/mnt/fatsrc", 0755);
+	mk = vfs_mkdir(NULL, "/mnt/fatsrc", 0755);
 	KASSERT(mk == 0 || mk == -EEXIST);
 
 	KASSERT_EQ(sys_mount("/dev/fat0", "/mnt/fatsrc", "fat16", 0, NULL),

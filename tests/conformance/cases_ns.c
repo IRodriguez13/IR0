@@ -33,6 +33,7 @@
 #define CONF_CLONE_SYSVSEM 0x00040000UL
 #define CLONE_ARGS_SIZE_VER0 64
 /* include/uapi/linux/mount.h */
+#define CONF_MNT_DETACH 2
 #define CONF_MS_BIND 4096UL
 #define CONF_MS_REC 16384UL
 #define CONF_MS_UNBINDABLE (1UL << 17)
@@ -626,6 +627,227 @@ int fs_heart_shows_the_disk(void)
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/heart/dennis/src/f", 0), 0);
 	EXPECT(S2(SYS_umount2, "/heart/dennis/src", 0), 0);
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/heart/dennis/src", AT_REMOVEDIR), 0);
+	return CONF_PASS;
+}
+
+/*
+ * The *at() calls and the cwd begin at the directory itself: another task that
+ * renames it, and puts another one under its old name, never sends them there.
+ */
+int fs_at_directory_renamed(void)
+{
+	struct stat st;
+	struct stat want;
+	long pid;
+	long cwd_pid;
+	long dir;
+	long fd;
+	int i;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "p", "tmpfs", 0, 0), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p/a", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p/other", 0755), 0);
+	EXPECT(ns_touch("p/a/f"), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "p/a/f", &want, 0), 0);
+	OK(dir, S4(SYS_openat, AT_FDCWD, "p/a", O_RDONLY | O_DIRECTORY, 0));
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		/* p/a is now this directory, now the empty one. */
+		for (;;)
+		{
+			(void)S4(SYS_renameat, AT_FDCWD, "p/a", AT_FDCWD, "p/b");
+			(void)S4(SYS_renameat, AT_FDCWD, "p/other", AT_FDCWD, "p/a");
+			(void)S4(SYS_renameat, AT_FDCWD, "p/a", AT_FDCWD, "p/other");
+			(void)S4(SYS_renameat, AT_FDCWD, "p/b", AT_FDCWD, "p/a");
+		}
+	}
+	OK(cwd_pid, rt_fork());
+	if (cwd_pid == 0)
+	{
+		if (S1(SYS_fchdir, dir) != 0)
+			rt_exit(80);
+		/* "." and "f" is there but for the moment the parent moves it. */
+		for (i = 0; i < 20000; i++)
+		{
+			long ret = S4(SYS_newfstatat, AT_FDCWD, "f", &st, 0);
+
+			if (ret != -ENOENT && (ret != 0 || st.st_ino != want.st_ino))
+				rt_exit(81);
+		}
+		rt_exit(CHILD_OK);
+	}
+	for (i = 0; i < 20000; i++)
+	{
+		fd = S4(SYS_openat, dir, "f", O_RDONLY, 0);
+		if (fd < 0 || S2(SYS_fstat, fd, &st) != 0 ||
+		    st.st_ino != want.st_ino)
+			break;
+		(void)S1(SYS_close, fd);
+		if (S3(SYS_mkdirat, dir, "d", 0755) != 0 ||
+		    S3(SYS_unlinkat, dir, "d", AT_REMOVEDIR) != 0 ||
+		    S4(SYS_renameat, dir, "f", dir, "g") != 0 ||
+		    S5(SYS_linkat, dir, "g", dir, "f", 0) != 0 ||
+		    S3(SYS_unlinkat, dir, "g", 0) != 0)
+			break;
+	}
+	EXPECT(ns_exit_code(cwd_pid), CHILD_OK);
+	(void)S2(SYS_kill, pid, SIGKILL);
+	EXPECT(ns_exit_code(pid), -SIGKILL);
+	EXPECT(i, 20000);
+	EXPECT(S1(SYS_close, dir), 0);
+	EXPECT(S2(SYS_umount2, "p", 0), 0);
+	return CONF_PASS;
+}
+
+/*
+ * A directory serves whoever has it open where no name leads any more: below a
+ * mount that was detached, and deeper than PATH_MAX.
+ */
+int fs_at_directory_without_name(void)
+{
+	static char name[201];
+	static char ents[1024];
+	struct stat st;
+	long dir;
+	long next;
+	long fd;
+	int i;
+
+	for (i = 0; i < 200; i++)
+		name[i] = 'd';
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "p", "tmpfs", 0, 0), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p/a", 0755), 0);
+	OK(dir, S4(SYS_openat, AT_FDCWD, "p/a", O_RDONLY | O_DIRECTORY, 0));
+	EXPECT(S2(SYS_umount2, "p", CONF_MNT_DETACH), 0);
+	OK(fd, S4(SYS_openat, dir, "f", O_CREAT | O_EXCL | O_RDWR, 0644));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S4(SYS_newfstatat, dir, "../a/f", &st, 0), 0);
+
+	for (i = 0; i < 30; i++)
+	{
+		EXPECT(S3(SYS_mkdirat, dir, name, 0755), 0);
+		OK(next, S4(SYS_openat, dir, name, O_RDONLY | O_DIRECTORY, 0));
+		EXPECT(S1(SYS_close, dir), 0);
+		dir = next;
+	}
+	OK(fd, S4(SYS_openat, dir, "f", O_CREAT | O_EXCL | O_RDWR, 0644));
+	EXPECT(S1(SYS_close, fd), 0);
+	OK(fd, S4(SYS_openat, dir, "f", O_RDONLY, 0));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_symlinkat, "f", dir, "l"), 0);
+	EXPECT(S4(SYS_newfstatat, dir, "l", &st, 0), 0);
+	EXPECT(S3(SYS_unlinkat, dir, "l", 0), 0);
+	OK(fd, S4(SYS_openat, dir, ".", O_RDONLY | O_DIRECTORY, 0));
+	CHECK(S3(SYS_getdents64, fd, ents, sizeof(ents)) > 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	OK(fd, S4(SYS_openat, dir, ".", O_TMPFILE | O_RDWR, 0644));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S4(SYS_renameat, dir, "f", dir, "g"), 0);
+	EXPECT(S3(SYS_unlinkat, dir, "g", 0), 0);
+	EXPECT(S1(SYS_close, dir), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "p", AT_REMOVEDIR), 0);
+	return CONF_PASS;
+}
+
+/*
+ * What a bind mount shows ends at its root (Linux path_connected()): a
+ * directory that was moved out of there has no ".." for who holds it through
+ * the mount, or a container could climb to what is above.
+ */
+int ns_dotdot_stays_in_bind(void)
+{
+	long below;
+	long home;
+	long dir;
+	long fd;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "a", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "a/b", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "a/b/c", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "a/b/c/d", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "m", 0755), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "a/secret", O_CREAT | O_RDWR, 0644));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S5(SYS_mount, "a/b", "m", 0, CONF_MS_BIND, 0), 0);
+	OK(dir, S4(SYS_openat, AT_FDCWD, "m/c", O_RDONLY | O_DIRECTORY, 0));
+	OK(below, S4(SYS_openat, AT_FDCWD, "m/c/d", O_RDONLY | O_DIRECTORY, 0));
+	EXPECT_ERR(S4(SYS_openat, dir, "../secret", O_RDONLY, 0), ENOENT);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "a/b/c", AT_FDCWD, "a/c"), 0);
+	EXPECT_ERR(S4(SYS_openat, dir, "../secret", O_RDONLY, 0), ENOENT);
+	EXPECT_ERR(S4(SYS_openat, dir, "..", O_RDONLY, 0), ENOENT);
+	EXPECT_ERR(S4(SYS_openat, below, "../../secret", O_RDONLY, 0), ENOENT);
+	OK(home, S4(SYS_openat, AT_FDCWD, ".", O_RDONLY | O_DIRECTORY, 0));
+	EXPECT(S1(SYS_fchdir, dir), 0);
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, "../secret", O_RDONLY, 0), ENOENT);
+	EXPECT(S1(SYS_fchdir, home), 0);
+	EXPECT(S1(SYS_close, home), 0);
+	/* Through the mount of the whole filesystem it goes on up. */
+	OK(fd, S4(SYS_openat, AT_FDCWD, "a/c/../secret", O_RDONLY, 0));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "a/c", AT_FDCWD, "a/b/c"), 0);
+	OK(fd, S4(SYS_openat, dir, "..", O_RDONLY, 0));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S1(SYS_close, below), 0);
+	EXPECT(S1(SYS_close, dir), 0);
+	EXPECT(S2(SYS_umount2, "m", 0), 0);
+	return CONF_PASS;
+}
+
+/* ".." goes up the tree, not the name: at a root, in a bind, out of a mount. */
+int fs_dotdot_walks_the_tree(void)
+{
+	struct stat st;
+	struct stat a;
+	struct stat p;
+	struct stat root;
+	long dir;
+	long pid;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "p", "tmpfs", 0, 0), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p/a", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p/a/s", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p/z", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p/z/b", 0755), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "p", &p, 0), 0);
+	OK(dir, S4(SYS_openat, AT_FDCWD, "p/a/s", O_PATH, 0));
+	/* Moved while open: ".." is where it is now. */
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "p/a/s", AT_FDCWD, "p/s"), 0);
+	EXPECT(S4(SYS_newfstatat, dir, "..", &st, 0), 0);
+	EXPECT(st.st_ino, p.st_ino);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "p/s", AT_FDCWD, "p/a/s"), 0);
+	EXPECT(S1(SYS_close, dir), 0);
+
+	/* The root of a bind has its mountpoint's parent above it. */
+	EXPECT(S5(SYS_mount, "p/a", "p/z/b", 0, CONF_MS_BIND, 0), 0);
+	OK(dir, S4(SYS_openat, AT_FDCWD, "p/z/b", O_PATH, 0));
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "p/z", &a, 0), 0);
+	EXPECT(S4(SYS_newfstatat, dir, "..", &st, 0), 0);
+	EXPECT(st.st_ino, a.st_ino);
+	EXPECT(S4(SYS_newfstatat, dir, "s/../..", &st, 0), 0);
+	EXPECT(st.st_ino, a.st_ino);
+	EXPECT(S1(SYS_close, dir), 0);
+	EXPECT(S2(SYS_umount2, "p/z/b", 0), 0);
+
+	/* The root of the task is its own parent; so is that of the tree. */
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "/", &root, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "/../..", &st, 0), 0);
+	EXPECT(st.st_ino, root.st_ino);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (S1(SYS_chroot, "p/z") != 0 || S1(SYS_chdir, "/b") != 0)
+			rt_exit(82);
+		if (S4(SYS_newfstatat, AT_FDCWD, "../../..", &st, 0) != 0 ||
+		    st.st_ino != a.st_ino)
+			rt_exit(83);
+		rt_exit(ns_exists("/a") ? 84 : CHILD_OK);
+	}
+	EXPECT(ns_exit_code(pid), CHILD_OK);
+	EXPECT(S2(SYS_umount2, "p", 0), 0);
 	return CONF_PASS;
 }
 

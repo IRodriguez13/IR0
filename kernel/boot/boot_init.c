@@ -243,9 +243,9 @@ void boot_rootfs_init(void)
 	klog_info("FILESYSTEM", "Registered and Initialized OK");
 
 	/* Most roots have them; a mount needs its directory. */
-	(void)vfs_mkdir("/proc", 0555);
-	(void)vfs_mkdir("/heart", 0555);
-	(void)vfs_mkdir("/sys", 0555);
+	(void)vfs_mkdir(NULL, "/proc", 0555);
+	(void)vfs_mkdir(NULL, "/heart", 0555);
+	(void)vfs_mkdir(NULL, "/sys", 0555);
 	if (vfs_mount("proc", "/proc", "proc", NULL) != 0)
 		klog_warn("BOOT", "proc mount at /proc failed");
 	if (heartfs_mount() != 0)

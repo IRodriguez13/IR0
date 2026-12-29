@@ -7,7 +7,7 @@
 | Status | stable (product: runit only; dbgshell removed) |
 | Depends on | memory, drivers, vfs, process |
 | Man page | IR0-boot (section 7) |
-| Primary sources | `arch/x86-64/asm/boot_x64.asm`, `arch/x86-64/sources/early.c`, `kernel/main.c`, `fs/vfs.c`, `fs/binfmt_elf.c`, `includes/ir0/klog_event.h`, `ktm/klog.c` |
+| Primary sources | `arch/x86-64/asm/boot_x64.asm`, `arch/x86-64/sources/early.c`, `kernel/main.c`, `fs/vfs_namei.c`, `fs/binfmt_elf.c`, `includes/ir0/klog_event.h`, `ktm/klog.c` |
 
 ## 1. Overview
 
@@ -28,7 +28,7 @@ dbgshell / `debug_bins/` path was **removed** (2026-07-25); see
 | Log profile | Kconfig + `ir0.loglevel=` cmdline | `kernel/boot/cmdline.c` |
 | Event core | `klog_record` + early clock | `ktm/klog.c`, `arch_early_clock_*` |
 | Drivers | Staged bootstrap + probe events | `drivers/init_drv.c` |
-| Root FS | Mount table init | `fs/vfs.c` (`vfs_init_root`) |
+| Root FS | Mount table init | `fs/vfs_mount.c` (`vfs_init_root`) |
 | Bare-metal milestone | `/etc/ir0-baremetal-booted` | `kernel/boot/boot_init.c` (`boot_rootfs_init`) |
 | Userspace | ELF load + schedule | `fs/binfmt_elf.c` (`kexecve`) |
 

@@ -45,10 +45,32 @@ struct fs_struct
 };
 
 /*
- * Linux kern_path(): the file the resolved absolute name @path reaches
- * (final symlink followed) as a reference (fs/vfs_namei.c).
+ * The directory a name begins at, where one is asked for: a reference the
+ * caller has (a dirfd's), NULL for the root of the namespace (the kernel's own
+ * names), or TASK_PATH: the root of the calling task for "/name", else its
+ * cwd. A "/" at the start of a name from a directory means nothing, and ""
+ * is the directory.
  */
+extern const struct path task_path;
+#define TASK_PATH (&task_path)
+
+#define LOOKUP_FOLLOW 1u /* follow a symlink in the last component */
+#define LOOKUP_PERM   4u /* search (exec) on every directory, may_lookup() */
+
+/*
+ * The file that @name from @dir on reaches, as a reference (fs/vfs_namei.c):
+ * one walk (Linux filename_lookup()). kern_path(): from the root of the
+ * namespace, a last symlink followed, and nobody's permission asked.
+ */
+int filename_lookup(const struct path *dir, const char *name,
+		    unsigned int flags, struct path *out);
 int kern_path(const char *path, struct path *out);
+/*
+ * The root and the cwd of the calling task, {NULL, NULL} without one: with
+ * references, or in an RCU reader without.
+ */
+void task_fs_paths(struct path *root, struct path *pwd);
+void task_fs_paths_rcu(struct path *root, struct path *pwd);
 void path_get(const struct path *path);
 /* Drop both references and clear @path. */
 void path_put(struct path *path);
@@ -95,6 +117,5 @@ int d_absolute_path(const struct path *path, char *buf, size_t size);
  * -ENAMETOOLONG.
  */
 int d_path(const struct path *path, char *buf, size_t size);
-/* d_absolute_path() of the calling task's cwd or root. */
-int fs_pwd_name(char *buf, size_t size);
+/* d_absolute_path() of the calling task's root. */
 int fs_root_name(char *buf, size_t size);

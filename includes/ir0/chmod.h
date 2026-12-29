@@ -37,7 +37,4 @@
 #define S_IWOTH 0000002    /* W for other */
 #define S_IXOTH 0000001    /* X for other */
 
-// Function declarations
-int chmod(const char *path, mode_t mode);
-
 #endif

@@ -1676,7 +1676,6 @@ KERNEL_LIB_I1_SOURCES = (
     "open_flags.c",
     "stat_user.c",
     "path_user.c",
-    "utimens.c",
     "mm_port.c",
     "pipe.c",
     "copy_user.c",

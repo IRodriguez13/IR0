@@ -786,7 +786,6 @@ LIB_OBJS = \
     drivers/video/fb_chrdev.o \
     drivers/input/input.o \
     drivers/input/keymap.o \
-    fs/utimens.o \
     drivers/block/blockdev.o \
     drivers/block/genhd.o \
     drivers/block/buffer.o \
@@ -855,7 +854,6 @@ kernel/entry/syscall_decode.o build/test/kernel/entry/syscall_decode.o: \
 		$(SYSCALL_DECODE_HDR)
 
 FS_OBJS = \
-    fs/vfs.o \
     fs/vfs_mount.o \
     fs/pnode.o \
     fs/mnt_userns.o \
@@ -865,7 +863,6 @@ FS_OBJS = \
     fs/dcache.o \
     fs/vfs_namei.o \
     fs/path.o \
-    fs/chmod.o \
     fs/permissions.o \
     fs/posix_acl.o \
     fs/xattr.o \

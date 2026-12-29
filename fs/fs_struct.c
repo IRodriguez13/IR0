@@ -30,6 +30,8 @@
  */
 static ir0_spinlock_t fs_struct_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_OUTER);
 
+const struct path task_path;
+
 void path_get(const struct path *path)
 {
 	dget(path->dentry);
@@ -290,40 +292,42 @@ int d_absolute_path(const struct path *path, char *buf, size_t size)
 	return (int)(size - (size_t)pos - 1);
 }
 
-/*
- * Of the calling task, for every name it uses: no lock and no references. RCU
- * keeps the dentry, those above it and the mount, whoever changes directory.
- */
-static int fs_name(int pwd, char *buf, size_t size)
+void task_fs_paths_rcu(struct path *root, struct path *pwd)
 {
 	const process_t *p = process_get_current();
 	const struct fs_struct *fs = p ? p->fs : NULL;
-	struct path path = { 0 };
 	unsigned int seq;
+
+	memset(root, 0, sizeof(*root));
+	memset(pwd, 0, sizeof(*pwd));
+	if (!fs)
+		return;
+	do
+	{
+		seq = read_seqcount_begin(&fs->seq);
+		*root = fs->root;
+		*pwd = fs->pwd;
+	} while (read_seqcount_retry(&fs->seq, seq));
+}
+
+void task_fs_paths(struct path *root, struct path *pwd)
+{
+	(void)get_fs_root(process_get_current(), root);
+	(void)get_fs_pwd(process_get_current(), pwd);
+}
+
+/* RCU keeps the dentry, those above it and the mount, whoever changes them. */
+int fs_root_name(char *buf, size_t size)
+{
+	struct path root;
+	struct path pwd;
 	int ret;
 
 	rcu_read_lock();
-	if (fs)
-	{
-		do
-		{
-			seq = read_seqcount_begin(&fs->seq);
-			path = pwd ? fs->pwd : fs->root;
-		} while (read_seqcount_retry(&fs->seq, seq));
-	}
-	ret = d_absolute_path(&path, buf, size);
+	task_fs_paths_rcu(&root, &pwd);
+	ret = d_absolute_path(&root, buf, size);
 	rcu_read_unlock();
 	return ret;
-}
-
-int fs_pwd_name(char *buf, size_t size)
-{
-	return fs_name(1, buf, size);
-}
-
-int fs_root_name(char *buf, size_t size)
-{
-	return fs_name(0, buf, size);
 }
 
 int d_path(const struct path *path, char *buf, size_t size)

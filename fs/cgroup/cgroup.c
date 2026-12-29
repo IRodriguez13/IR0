@@ -17,12 +17,14 @@
 #include <fs/vfs.h>
 #include <ir0/cgroup.h>
 #include <ir0/cred.h>
+#include <ir0/dcache.h>
 #include <ir0/errno.h>
 #include <ir0/file.h>
 #include <ir0/fsnotify.h>
 #include <ir0/kmem.h>
 #include <ir0/libfs.h>
 #include <ir0/open_flags.h>
+#include <ir0/path_user.h>
 #include <ir0/poll.h>
 #include <ir0/process.h>
 #include <ir0/process_limits.h>
@@ -549,6 +551,7 @@ int cgroup_clone_into_begin(int fd)
 	process_t *cur = process_get_current();
 	struct inode *inode = NULL;
 	const char *rel;
+	struct path dir;
 	struct file *f;
 	size_t len;
 	int group;
@@ -559,10 +562,13 @@ int cgroup_clone_into_begin(int fd)
 	f = fd < 0 ? NULL : fget(fd);
 	if (!f)
 		return -EBADF;
-	ret = file_path(f) ? vfs_lookup_inode(file_path(f), &inode) : -EBADF;
+	ret = file_get_path(f, &dir);
 	fput(f);
 	if (ret != 0)
 		return -EBADF;
+	inode = dir.dentry->d_inode;
+	ihold(inode);
+	path_put(&dir);
 	if (inode->i_sb->s_op != &cgroup_super_ops)
 	{
 		iput(inode);

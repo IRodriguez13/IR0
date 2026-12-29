@@ -384,7 +384,7 @@ menu "Tooling"
         string "Default files for unibuild targets (space-separated)"
         help
           Optional default files used by unibuild targets when no positional
-          file arguments are provided. Example: fs/vfs.c fs/path.c
+          file arguments are provided. Example: fs/vfs_namei.c fs/path.c
 
     config TOOL_UNIBUILD_EXCLUDE_FILE
         string "Exclude one file from unibuild target file list"

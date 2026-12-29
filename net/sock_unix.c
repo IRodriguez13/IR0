@@ -16,8 +16,10 @@
 #include "sock.h"
 #include "stream_buf.h"
 #include <ir0/cred.h>
+#include <ir0/dcache.h>
 #include <ir0/errno.h>
 #include <ir0/file.h>
+#include <ir0/fs_struct.h>
 #include <ir0/inode.h>
 #include <ir0/kmem.h>
 #include <ir0/net_namespace.h>
@@ -544,14 +546,12 @@ static int unix_name_parse(const union sock_kaddr *addr, socklen_t len,
 	return 0;
 }
 
-/* @name against the cwd and the root of the caller. */
-static int unix_name_resolve(const struct unix_name *name, char *resolved,
-			     size_t size)
+/* @name as a string: sun_path may be full, without a NUL. */
+static const char *unix_name_string(const struct unix_name *name, char *path)
 {
-	char path[UNIX_PATH_LEN + 1] = { 0 };
-
 	memcpy(path, name->path, name->path_len);
-	return ir0_resolve_kpath_at(NULL, path, resolved, size);
+	path[name->path_len] = '\0';
+	return path;
 }
 
 /*
@@ -561,34 +561,25 @@ static int unix_name_resolve(const struct unix_name *name, char *resolved,
  */
 static int unix_name_lookup(struct unix_name *name)
 {
-	struct inode *inode = NULL;
-	char path[256];
-	stat_t st;
+	char path[UNIX_PATH_LEN + 1];
+	struct path file;
 	int err;
 
 	if (name->is_abstract)
 		return 0;
-	err = unix_name_resolve(name, path, sizeof(path));
-	if (err == 0)
-		err = vfs_follow_symlinks(path, sizeof(path));
-	if (err == 0)
-		err = vfs_lookup_inode(path, &inode);
-	if (err != 0)
-		return err;
-	if (!inode)
-		return -ECONNREFUSED;
-	err = inode_stat(inode, &st);
-	if (err == 0 && !S_ISSOCK(st.st_mode))
+	err = filename_lookup(TASK_PATH, unix_name_string(name, path),
+			      LOOKUP_FOLLOW | LOOKUP_PERM, &file);
+	if (err == 0 && !S_ISSOCK(file.dentry->d_inode->i_mode))
 		err = -ECONNREFUSED;
-	if (err == 0 && inode_permission(inode, ir0_current_cred(), &st, ACCESS_WRITE))
-		err = -EACCES;
-	if (err != 0)
+	if (err == 0)
+		err = vfs_permission(&file, ACCESS_WRITE, ir0_current_cred());
+	if (err == 0)
 	{
-		iput(inode);
-		return err;
+		name->inode = file.dentry->d_inode;
+		ihold(name->inode);
 	}
-	name->inode = inode;
-	return 0;
+	path_put(&file);
+	return err;
 }
 
 static void unix_name_put(struct unix_name *name)
@@ -658,25 +649,25 @@ static int unix_autobind(struct unix_sock *u)
 /* Linux unix_bind_bsd(): make the socket inode, 0777 less the umask. */
 static int unix_bind_path(struct unix_sock *u, struct unix_name *name)
 {
-	char path[256];
+	char path[UNIX_PATH_LEN + 1];
+	struct path file;
 	int bound;
-	int err = unix_name_resolve(name, path, sizeof(path));
+	int err;
 
-	if (err != 0)
-		return err;
+	(void)unix_name_string(name, path);
 	mutex_lock(&unix_lock);
 	bound = u->bound;
 	mutex_unlock(&unix_lock);
 	if (bound)
 		return -EINVAL;
-	err = vfs_mknod(path, S_IFSOCK | (0777 & ~ir0_current_cred()->umask), 0);
+	err = vfs_mknod(TASK_PATH, path, S_IFSOCK | (0777 & ~ir0_current_cred()->umask), 0);
 	if (err != 0)
 		return err == -EEXIST ? -EADDRINUSE : err;
-	err = vfs_lookup_inode(path, &name->inode);
-	if (err == 0 && !name->inode)
-		err = -ENOENT;
+	err = filename_lookup(TASK_PATH, path, LOOKUP_PERM, &file);
 	if (err == 0)
 	{
+		name->inode = file.dentry->d_inode;
+		ihold(name->inode);
 		mutex_lock(&unix_lock);
 		err = unix_bind_locked(u, name);
 		mutex_unlock(&unix_lock);
@@ -684,8 +675,9 @@ static int unix_bind_path(struct unix_sock *u, struct unix_name *name)
 	if (err != 0)
 	{
 		unix_name_put(name);
-		(void)vfs_unlink(path);
+		(void)vfs_unlink(TASK_PATH, path);
 	}
+	path_put(&file);
 	return err;
 }
 

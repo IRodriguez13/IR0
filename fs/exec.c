@@ -319,10 +319,11 @@ static int exec_copy_strings(struct exec_args *args, char *const *uvec,
 }
 
 /*
- * Run the file at @path, which the caller named @filename, with the argument
+ * Run the file at @path of @dir, which the caller named @filename, with the argument
  * vectors of user space (Linux: a NULL one is empty). Returns only on error.
  */
-static int64_t do_execve(const char *path, const char *filename,
+static int64_t do_execve(const struct path *dir, const char *path,
+			 const char *filename,
 			 char *const argv[], char *const envp[])
 {
 	process_t *p = process_get_current();
@@ -336,12 +337,12 @@ static int64_t do_execve(const char *path, const char *filename,
 	if (ret >= 0)
 	{
 		KTM_CHECKPOINT(KTM_CP_PROCESS_EXEC);
-		ret = exec_replace_current(path, filename, args.argv, args.envp);
+		ret = exec_replace_current(dir, path, filename, args.argv, args.envp);
 	}
 	exec_args_release(&args);
 	if (ret < 0 && ret != -ENOENT)
 		klog_notice_fmt("EXEC", "exec refused pid=%d err=%d path=%s\n",
-				(int)p->task.pid, (int)-ret, path);
+				(int)p->task.pid, (int)-ret, filename);
 	return ret;
 }
 
@@ -377,34 +378,26 @@ static void exec_enter(int64_t ret)
 int64_t sys_execveat(int dirfd, const char *pathname, char *const argv[],
 		     char *const envp[], int flags)
 {
-	char *filename;
-	char *path;
+	char devfd[24];
+	struct user_name un;
 	int64_t ret;
 
 	if (flags & ~IR0_AT_EMPTY_PATH)
 		return -EINVAL;
-	filename = kmalloc(IR0_VFS_PATH_MAX);
-	path = kmalloc(IR0_VFS_PATH_MAX);
-	ret = filename && path ? 0 : -ENOMEM;
+	ret = user_name_get(dirfd, pathname, flags, &un);
 	if (ret == 0)
-		ret = copy_path_from_user(filename, pathname, IR0_PATH_MAX);
-	if (ret >= 0 && filename[0] == '\0')
 	{
-		/* fexecve(3): the file @dirfd is. */
-		ret = flags & IR0_AT_EMPTY_PATH ?
-			fs_resolve_at_empty(dirfd, path, IR0_VFS_PATH_MAX) :
-			-ENOENT;
-		snprintf(filename, IR0_VFS_PATH_MAX, "/dev/fd/%d", dirfd);
+		const char *filename = un.name;
+
+		if (!filename[0])
+		{
+			/* fexecve(3): the file @dirfd is. */
+			snprintf(devfd, sizeof(devfd), "/dev/fd/%d", dirfd);
+			filename = devfd;
+		}
+		ret = do_execve(un.dir, un.name, filename, argv, envp);
 	}
-	else if (ret >= 0)
-	{
-		ret = ir0_resolve_path_at(dirfd, pathname, path,
-					  IR0_VFS_PATH_MAX);
-	}
-	if (ret >= 0)
-		ret = do_execve(path, filename, argv, envp);
-	kfree(filename);
-	kfree(path);
+	user_name_put(&un);
 	if (ret >= 0)
 		exec_enter(ret);
 	return ret;

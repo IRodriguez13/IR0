@@ -48,5 +48,3 @@
 #include <string.h>
 
 #define AT_REMOVEDIR 0x200
-
-int fs_resolve_at_empty(int dirfd, char *resolved, size_t resolved_sz);

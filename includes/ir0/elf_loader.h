@@ -30,7 +30,10 @@ int kexecve(const char *path, char *const argv[], char *const envp[]);
  * named @filename. 0: the new image is ready to enter. -errno: the old one is
  * intact. 1: it is gone and the new one cannot run, so the task must end.
  */
-int exec_replace_current(const char *path, const char *filename,
+struct path;
+/* @path begins at @dir (<ir0/fs_struct.h>). */
+int exec_replace_current(const struct path *dir, const char *path,
+			 const char *filename,
 			 char *const argv[], char *const envp[]);
 int64_t sys_exec(const char *pathname, char *const argv[], char *const envp[]);
 int64_t sys_execveat(int dirfd, const char *pathname, char *const argv[],

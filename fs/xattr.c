@@ -14,6 +14,9 @@
 #include <ir0/capability.h>
 #include <ir0/copy_user.h>
 #include <ir0/cred.h>
+#include <ir0/dcache.h>
+#include <ir0/fcntl.h>
+#include <ir0/fs_struct.h>
 #include <ir0/errno.h>
 #include <ir0/file.h>
 #include <ir0/inode.h>
@@ -39,18 +42,6 @@ static int name_copy(const char *uname, char *kname)
 		return (int)n;
 	if (n == 0 || n > XATTR_NAME_MAX)
 		return -ERANGE;
-	return 0;
-}
-
-static int path_resolve(const char *upath, int follow, char *resolved)
-{
-	int ret;
-
-	ret = ir0_resolve_user_path(upath, resolved, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	if (follow)
-		return vfs_follow_symlinks(resolved, VFS_PATH_MAX);
 	return 0;
 }
 
@@ -102,7 +93,7 @@ static uint32_t acl_gid_out(uint32_t id)
 	return from_kgid(current_user_ns(), id);
 }
 
-static int xattr_may_read(const char *path, const char *name)
+static int xattr_may_read(const struct path *file, const char *name)
 {
 	const struct ir0_task_cred *cred = ir0_current_cred();
 
@@ -113,28 +104,14 @@ static int xattr_may_read(const char *path, const char *name)
 		return 0;
 	if (!strncmp(name, XATTR_TRUSTED_PREFIX, XATTR_TRUSTED_PREFIX_LEN))
 		return capable(CAP_SYS_ADMIN) ? 0 : -ENODATA;
-	return vfs_permission(path, ACCESS_READ, cred);
+	return vfs_permission(file, ACCESS_READ, cred);
 }
 
-ssize_t vfs_getxattr_kernel(const char *path, const char *name, void *value,
-			    size_t size)
-{
-	struct inode *inode;
-	ssize_t ret = vfs_lookup_inode(path, &inode);
-
-	if (ret != 0)
-		return ret;
-	ret = inode_getxattr(inode, name, value, size);
-	iput(inode);
-	return ret;
-}
-
-static int64_t do_setxattr_path(const char *path, const char *uname,
+static int64_t do_setxattr(const struct path *file, const char *uname,
 				const void *uvalue, size_t size, int flags)
 {
 	char kname[XATTR_NAME_MAX + 1];
-	struct vfs_mount *mnt;
-	struct inode *inode;
+	struct inode *inode = file->dentry->d_inode;
 	void *kvalue = NULL;
 	int ret;
 
@@ -161,7 +138,7 @@ static int64_t do_setxattr_path(const char *path, const char *uname,
 	ret = xattr_is_acl(kname) ? posix_acl_map_ids(kvalue, size, acl_uid_in,
 						      acl_gid_in) : 0;
 	if (ret == 0)
-		ret = vfs_lookup_inode_write(path, &inode, &mnt);
+		ret = mnt_want_write(file->mnt);
 	if (ret == 0)
 	{
 		inode_lock(inode);
@@ -169,14 +146,13 @@ static int64_t do_setxattr_path(const char *path, const char *uname,
 		if (ret == 0)
 			ret = inode_setxattr(inode, kname, kvalue, size, flags);
 		inode_unlock(inode);
-		iput(inode);
-		mnt_drop_write(mnt);
+		mnt_drop_write(file->mnt);
 	}
 	kfree(kvalue);
 	return ret;
 }
 
-static int64_t do_getxattr_path(const char *path, const char *uname,
+static int64_t do_getxattr(const struct path *file, const char *uname,
 				void *uvalue, size_t size)
 {
 	char kname[XATTR_NAME_MAX + 1];
@@ -189,7 +165,7 @@ static int64_t do_getxattr_path(const char *path, const char *uname,
 	ret = name_copy(uname, kname);
 	if (ret != 0)
 		return ret;
-	ret = xattr_may_read(path, kname);
+	ret = xattr_may_read(file, kname);
 	if (ret != 0)
 		return ret;
 	if (size)
@@ -198,7 +174,7 @@ static int64_t do_getxattr_path(const char *path, const char *uname,
 		if (!kvalue)
 			return -ENOMEM;
 	}
-	n = vfs_getxattr_kernel(path, kname, kvalue, size);
+	n = inode_getxattr(file->dentry->d_inode, kname, kvalue, size);
 	if (n > 0 && size)
 	{
 		/* An id its namespace does not have reads as -1 (Linux). */
@@ -214,10 +190,9 @@ static int64_t do_getxattr_path(const char *path, const char *uname,
 	return n;
 }
 
-static int64_t do_listxattr_path(const char *path, char *ulist, size_t size)
+static int64_t do_listxattr(const struct path *file, char *ulist, size_t size)
 {
 	const struct ir0_task_cred *cred = ir0_current_cred();
-	struct inode *inode;
 	char *klist = NULL;
 	ssize_t n;
 	int ret;
@@ -226,7 +201,7 @@ static int64_t do_listxattr_path(const char *path, char *ulist, size_t size)
 		return -ESRCH;
 	if (size > XATTR_LIST_MAX)
 		return -E2BIG;
-	ret = vfs_permission(path, ACCESS_READ, cred);
+	ret = vfs_permission(file, ACCESS_READ, cred);
 	if (ret != 0)
 		return ret;
 	if (size)
@@ -235,12 +210,7 @@ static int64_t do_listxattr_path(const char *path, char *ulist, size_t size)
 		if (!klist)
 			return -ENOMEM;
 	}
-	n = vfs_lookup_inode(path, &inode);
-	if (n == 0)
-	{
-		n = inode_listxattr(inode, klist, size);
-		iput(inode);
-	}
+	n = inode_listxattr(file->dentry->d_inode, klist, size);
 	if (n > 0 && size)
 	{
 		if ((size_t)n > size)
@@ -252,17 +222,16 @@ static int64_t do_listxattr_path(const char *path, char *ulist, size_t size)
 	return n;
 }
 
-static int64_t do_removexattr_path(const char *path, const char *uname)
+static int64_t do_removexattr(const struct path *file, const char *uname)
 {
 	char kname[XATTR_NAME_MAX + 1];
-	struct vfs_mount *mnt;
-	struct inode *inode;
+	struct inode *inode = file->dentry->d_inode;
 	int ret;
 
 	ret = name_copy(uname, kname);
 	if (ret != 0)
 		return ret;
-	ret = vfs_lookup_inode_write(path, &inode, &mnt);
+	ret = mnt_want_write(file->mnt);
 	if (ret != 0)
 		return ret;
 	inode_lock(inode);
@@ -270,184 +239,156 @@ static int64_t do_removexattr_path(const char *path, const char *uname)
 	if (ret == 0)
 		ret = inode_removexattr(inode, kname);
 	inode_unlock(inode);
-	iput(inode);
-	mnt_drop_write(mnt);
+	mnt_drop_write(file->mnt);
 	return ret;
 }
 
-static int64_t fd_path(int fd, char *resolved)
+static int fd_path(int fd, struct path *out)
 {
 	struct file *f __free(fput) = fget(fd);
-	const char *path;
 
-	if (!f)
-		return -EBADF;
-	path = file_path(f);
-	if (!path || path[0] != '/')
-		return -EBADF;
-	if (strlen(path) >= VFS_PATH_MAX)
-		return -ENAMETOOLONG;
-	memcpy(resolved, path, strlen(path) + 1);
-	return 0;
+	memset(out, 0, sizeof(*out));
+	return f ? file_get_path(f, out) : -EBADF;
 }
 
 int64_t sys_setxattr(const char *path, const char *name, const void *value,
 		     size_t size, int flags)
 {
-	char *resolved __free(putname) = __getname();
-	int ret;
+	struct path file;
+	int64_t ret = user_path_at(IR0_AT_FDCWD, path, 0, &file);
 
-	if (!resolved)
-		return -ENOMEM;
-	ret = path_resolve(path, 1, resolved);
-	if (ret != 0)
-		return ret;
-	return do_setxattr_path(resolved, name, value, size, flags);
+	if (ret == 0)
+		ret = do_setxattr(&file, name, value, size, flags);
+	path_put(&file);
+	return ret;
 }
 
 int64_t sys_lsetxattr(const char *path, const char *name, const void *value,
-		      size_t size, int flags)
+		     size_t size, int flags)
 {
-	char *resolved __free(putname) = __getname();
-	int ret;
+	struct path file;
+	int64_t ret = user_path_at(IR0_AT_FDCWD, path, IR0_AT_SYMLINK_NOFOLLOW,
+				   &file);
 
-	if (!resolved)
-		return -ENOMEM;
-	ret = path_resolve(path, 0, resolved);
-	if (ret != 0)
-		return ret;
-	return do_setxattr_path(resolved, name, value, size, flags);
+	if (ret == 0)
+		ret = do_setxattr(&file, name, value, size, flags);
+	path_put(&file);
+	return ret;
 }
 
-int64_t sys_fsetxattr(int fd, const char *name, const void *value, size_t size,
-		      int flags)
+int64_t sys_fsetxattr(int fd, const char *name, const void *value,
+		     size_t size, int flags)
 {
-	char *resolved __free(putname) = __getname();
-	int ret;
+	struct path file;
+	int64_t ret = fd_path(fd, &file);
 
-	if (!resolved)
-		return -ENOMEM;
-	ret = (int)fd_path(fd, resolved);
-	if (ret != 0)
-		return ret;
-	return do_setxattr_path(resolved, name, value, size, flags);
+	if (ret == 0)
+		ret = do_setxattr(&file, name, value, size, flags);
+	path_put(&file);
+	return ret;
 }
 
 int64_t sys_getxattr(const char *path, const char *name, void *value,
 		     size_t size)
 {
-	char *resolved __free(putname) = __getname();
-	int ret;
+	struct path file;
+	int64_t ret = user_path_at(IR0_AT_FDCWD, path, 0, &file);
 
-	if (!resolved)
-		return -ENOMEM;
-	ret = path_resolve(path, 1, resolved);
-	if (ret != 0)
-		return ret;
-	return do_getxattr_path(resolved, name, value, size);
+	if (ret == 0)
+		ret = do_getxattr(&file, name, value, size);
+	path_put(&file);
+	return ret;
 }
 
 int64_t sys_lgetxattr(const char *path, const char *name, void *value,
-		      size_t size)
+		     size_t size)
 {
-	char *resolved __free(putname) = __getname();
-	int ret;
+	struct path file;
+	int64_t ret = user_path_at(IR0_AT_FDCWD, path, IR0_AT_SYMLINK_NOFOLLOW,
+				   &file);
 
-	if (!resolved)
-		return -ENOMEM;
-	ret = path_resolve(path, 0, resolved);
-	if (ret != 0)
-		return ret;
-	return do_getxattr_path(resolved, name, value, size);
+	if (ret == 0)
+		ret = do_getxattr(&file, name, value, size);
+	path_put(&file);
+	return ret;
 }
 
-int64_t sys_fgetxattr(int fd, const char *name, void *value, size_t size)
+int64_t sys_fgetxattr(int fd, const char *name, void *value,
+		     size_t size)
 {
-	char *resolved __free(putname) = __getname();
-	int ret;
+	struct path file;
+	int64_t ret = fd_path(fd, &file);
 
-	if (!resolved)
-		return -ENOMEM;
-	ret = (int)fd_path(fd, resolved);
-	if (ret != 0)
-		return ret;
-	return do_getxattr_path(resolved, name, value, size);
+	if (ret == 0)
+		ret = do_getxattr(&file, name, value, size);
+	path_put(&file);
+	return ret;
 }
 
 int64_t sys_listxattr(const char *path, char *list, size_t size)
 {
-	char *resolved __free(putname) = __getname();
-	int ret;
+	struct path file;
+	int64_t ret = user_path_at(IR0_AT_FDCWD, path, 0, &file);
 
-	if (!resolved)
-		return -ENOMEM;
-	ret = path_resolve(path, 1, resolved);
-	if (ret != 0)
-		return ret;
-	return do_listxattr_path(resolved, list, size);
+	if (ret == 0)
+		ret = do_listxattr(&file, list, size);
+	path_put(&file);
+	return ret;
 }
 
 int64_t sys_llistxattr(const char *path, char *list, size_t size)
 {
-	char *resolved __free(putname) = __getname();
-	int ret;
+	struct path file;
+	int64_t ret = user_path_at(IR0_AT_FDCWD, path, IR0_AT_SYMLINK_NOFOLLOW,
+				   &file);
 
-	if (!resolved)
-		return -ENOMEM;
-	ret = path_resolve(path, 0, resolved);
-	if (ret != 0)
-		return ret;
-	return do_listxattr_path(resolved, list, size);
+	if (ret == 0)
+		ret = do_listxattr(&file, list, size);
+	path_put(&file);
+	return ret;
 }
 
 int64_t sys_flistxattr(int fd, char *list, size_t size)
 {
-	char *resolved __free(putname) = __getname();
-	int ret;
+	struct path file;
+	int64_t ret = fd_path(fd, &file);
 
-	if (!resolved)
-		return -ENOMEM;
-	ret = (int)fd_path(fd, resolved);
-	if (ret != 0)
-		return ret;
-	return do_listxattr_path(resolved, list, size);
+	if (ret == 0)
+		ret = do_listxattr(&file, list, size);
+	path_put(&file);
+	return ret;
 }
 
 int64_t sys_removexattr(const char *path, const char *name)
 {
-	char *resolved __free(putname) = __getname();
-	int ret;
+	struct path file;
+	int64_t ret = user_path_at(IR0_AT_FDCWD, path, 0, &file);
 
-	if (!resolved)
-		return -ENOMEM;
-	ret = path_resolve(path, 1, resolved);
-	if (ret != 0)
-		return ret;
-	return do_removexattr_path(resolved, name);
+	if (ret == 0)
+		ret = do_removexattr(&file, name);
+	path_put(&file);
+	return ret;
 }
 
 int64_t sys_lremovexattr(const char *path, const char *name)
 {
-	char *resolved __free(putname) = __getname();
-	int ret;
+	struct path file;
+	int64_t ret = user_path_at(IR0_AT_FDCWD, path, IR0_AT_SYMLINK_NOFOLLOW,
+				   &file);
 
-	if (!resolved)
-		return -ENOMEM;
-	ret = path_resolve(path, 0, resolved);
-	if (ret != 0)
-		return ret;
-	return do_removexattr_path(resolved, name);
+	if (ret == 0)
+		ret = do_removexattr(&file, name);
+	path_put(&file);
+	return ret;
 }
 
 int64_t sys_fremovexattr(int fd, const char *name)
 {
-	char *resolved __free(putname) = __getname();
-	int ret;
+	struct path file;
+	int64_t ret = fd_path(fd, &file);
 
-	if (!resolved)
-		return -ENOMEM;
-	ret = (int)fd_path(fd, resolved);
-	if (ret != 0)
-		return ret;
-	return do_removexattr_path(resolved, name);
+	if (ret == 0)
+		ret = do_removexattr(&file, name);
+	path_put(&file);
+	return ret;
 }

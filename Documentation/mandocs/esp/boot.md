@@ -7,7 +7,7 @@
 | Estado | stable (producto: solo runit; dbgshell eliminado) |
 | Depende de | memory, drivers, vfs, process |
 | Página man | IR0-boot (sección 7) |
-| Fuentes principales | `arch/x86-64/asm/boot_x64.asm`, `arch/x86-64/sources/early.c`, `kernel/main.c`, `fs/vfs.c`, `fs/binfmt_elf.c`, `includes/ir0/klog_event.h`, `ktm/klog.c` |
+| Fuentes principales | `arch/x86-64/asm/boot_x64.asm`, `arch/x86-64/sources/early.c`, `kernel/main.c`, `fs/vfs_namei.c`, `fs/binfmt_elf.c`, `includes/ir0/klog_event.h`, `ktm/klog.c` |
 
 ## 1. Visión general
 
@@ -28,7 +28,7 @@ habilitación de syscalls/IRQ, y `kexecve("/sbin/init")` (runit desde
 | Entrada del kernel | Init ordenado de subsistemas; pasos en `kernel/boot/boot_init.c` | `kernel/main.c` (`kmain`) |
 | Event core | `klog_record` + early clock | `ktm/klog.c`, `arch_early_clock_*` |
 | Drivers | Bootstrap por etapas + probe events | `drivers/init_drv.c` |
-| FS raíz | Init de tabla de montajes | `fs/vfs.c` (`vfs_init_root`) |
+| FS raíz | Init de tabla de montajes | `fs/vfs_mount.c` (`vfs_init_root`) |
 | Milestone bare-metal | `/etc/ir0-baremetal-booted` | `kernel/boot/boot_init.c` (`boot_rootfs_init`) |
 | Userspace | Carga ELF + schedule | `fs/binfmt_elf.c` (`kexecve`) |
 

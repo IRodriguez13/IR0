@@ -7,7 +7,7 @@
 | Estado | stable |
 | Depende de | memory, syscalls, filesystems |
 | Página man | IR0-vfs (sección 7) |
-| Fuentes principales | `fs/vfs.c`, `fs/vfs.h`, `includes/ir0/vfs_backend.h`, `fs/open_sys.c`, `fs/pseudo_fs_registry.c` |
+| Fuentes principales | `fs/vfs_namei.c`, `fs/vfs.h`, `includes/ir0/vfs_backend.h`, `fs/open_sys.c`, `fs/pseudo_fs_registry.c` |
 
 ## 1. Visión general
 
@@ -37,7 +37,7 @@ igual (`root=/dev/vda`).
 | `struct vfs_file` | Handle por apertura: copia de ruta, `pos`, flags, ref_count |
 | `struct super_operations`, `inode_operations`, `inode_io_operations` | Contrato de backend en `includes/ir0/vfs_backend.h` |
 
-Estado global en `fs/vfs.c`:
+Estado global en `fs/vfs_namei.c`:
 
 - `fs_types` — lista enlazada de drivers registrados.
 - `mounts` — lista enlazada de montajes (el más reciente primero).
@@ -149,7 +149,7 @@ Fuente Mermaid: `Documentation/mandocs/diagrams/vfs-routing.mmd`
 
 ## 4. Responsabilidades
 
-**VFS (`fs/vfs.c`) debe:**
+**VFS (`fs/vfs_namei.c`) debe:**
 
 - Validar rutas y aplicar política genérica open/create/truncate.
 - Elegir montaje y tabla ops correctos.
@@ -182,7 +182,7 @@ Fuente Mermaid: `Documentation/mandocs/diagrams/vfs-routing.mmd`
 | mount/umount privilegiados | requieren credencial root |
 | Backends agnósticos al workload | `vfs_backend.h` |
 
-Deuda conocida: `fs/vfs.c` incluye `<ir0/vga.h>` y `<ir0/serial_io.h>` para
+Deuda conocida: `fs/vfs_namei.c` incluye `<ir0/vga.h>` y `<ir0/serial_io.h>` para
 diagnóstico — aceptable en T0, no ideal a largo plazo.
 
 ## 6. Relación con otros subsistemas

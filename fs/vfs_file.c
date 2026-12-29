@@ -15,6 +15,7 @@
 
 #include "vfs.h"
 #include <ir0/buffer.h>
+#include <ir0/err.h>
 #include <ir0/kmem.h>
 #include <ir0/fcntl.h>
 #include <ir0/file_lock.h>
@@ -113,8 +114,8 @@ static int vfs_file_bind_inode(struct inode *inode, struct vfs_file *f)
     return ret;
 }
 
-int vfs_tmpfile(const char *path, int flags, mode_t mode,
-                struct vfs_file **out)
+int vfs_tmpfile(const struct path *at, const char *dirname, int flags,
+                mode_t mode, struct vfs_file **out)
 {
     const struct ir0_task_cred *cred = ir0_current_cred();
     char *name __free(putname) = __getname();
@@ -125,7 +126,7 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
     struct inode *inode = NULL;
     struct vfs_mount *mnt = NULL;
     struct vfs_file *f;
-    struct nameidata nd;
+    struct path nd;
     stat_t st;
     int ret;
 
@@ -133,10 +134,7 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
         return -EFAULT;
     if (!cred)
         return -ESRCH;
-    ret = vfs_validate_path(path);
-    if (ret != 0)
-        return ret;
-    ret = vfs_path_walk(path, LOOKUP_FOLLOW | LOOKUP_PERM, &nd);
+    ret = filename_lookup(at, dirname, LOOKUP_FOLLOW | LOOKUP_PERM, &nd);
     if (ret == 0)
     {
         dir = nd.dentry->d_inode;
@@ -179,11 +177,14 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
         inode_state_change(inode, I_ORPHAN |
                            ((flags & IR0_O_EXCL) ? 0 : I_LINKABLE), 0);
         /* What /proc/<pid>/fd/<n> shows, as Linux d_path(). */
-        snprintf(name, VFS_PATH_MAX, "%s/#%lu (deleted)",
-                 strcmp(nd.path, "/") == 0 ? "" : nd.path,
+        int len = d_absolute_path(&nd, name, VFS_PATH_MAX);
+
+        if (len <= 1)
+            len = 0;
+        snprintf(name + len, VFS_PATH_MAX - (size_t)len, "/#%lu (deleted)",
                  (unsigned long)st.st_ino);
     }
-    vfs_path_release(&nd);
+    path_put(&nd);
     f = ret == 0 ? vfs_file_alloc(name, flags) : NULL;
     if (!f)
     {
@@ -197,7 +198,7 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
     f->mnt_writer = 1;
     if ((flags & IR0_O_ACCMODE) != IR0_O_RDONLY)
         (void)vfs_file_claim(f, 1); /* nobody runs a new file */
-    fsnotify_change(f->path, f->inode, IN_OPEN);
+    fsnotify_file(f, IN_OPEN);
     *out = f;
     return 0;
 }
@@ -282,8 +283,7 @@ static int vfs_file_bind(struct vfs_file *f, struct vfs_mount *mnt,
     int ret = 0;
 
     f->f_mnt = mntget(mnt);
-    if (S_ISDIR(inode->i_mode))
-        f->f_dentry = dget(dentry);
+    f->f_dentry = dget(dentry);
     if ((f->flags & IR0_O_ACCMODE) != IR0_O_RDONLY &&
         !(f->flags & IR0_O_PATH))
     {
@@ -293,20 +293,25 @@ static int vfs_file_bind(struct vfs_file *f, struct vfs_mount *mnt,
     return ret != 0 ? ret : vfs_file_bind_inode(inode, f);
 }
 
-/* vfs_open() but for the pages mapped past the end. *@truncated: a mapped file it emptied. */
-static int vfs_open_file(const char *path, int flags, mode_t mode,
-                         struct vfs_file **out, struct inode **truncated)
+/*
+ * vfs_open() but for the pages mapped past the end. *@truncated: a mapped file
+ * it emptied.
+ */
+static int vfs_open_file(const struct path *dir, const char *name, int flags,
+                         mode_t mode, struct vfs_file **out,
+                         struct inode **truncated)
 {
     struct vfs_file *f = NULL;
     struct vfs_name n;
     struct inode *inode;
+    const char *path;
     int ret;
 
     if (!out)
         return -EFAULT;
     if (!ir0_open_flags_ok_for_vfs(flags))
         return -EINVAL;
-    ret = vfs_name_get(path, LOOKUP_PERM |
+    ret = vfs_name_get(dir, name, LOOKUP_PERM |
                        ((flags & IR0_O_CREAT) ? LOOKUP_LOCK : 0), &n);
     if (ret == 0 && n.dentry && n.dentry->d_inode)
         ret = may_open(&n, flags);
@@ -315,16 +320,19 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
     inode = ret == 0 ? n.dentry->d_inode : NULL;
     if (ret == 0)
     {
-        f = vfs_file_alloc(n.path, flags);
+        /* To be shown only: a file too deep for a name opens all the same. */
+        path = vfs_name_path(&n);
+        f = vfs_file_alloc(IS_ERR(path) ? n.nd.last : path, flags);
         ret = f ? vfs_file_bind(f, n.mounted ? n.mounted : n.nd.mnt, n.dentry)
                 : -ENOMEM;
     }
     if (ret == 0 && (flags & IR0_O_TRUNC) && S_ISREG(inode->i_mode) &&
         (flags & IR0_O_ACCMODE) != IR0_O_RDONLY && !(flags & IR0_O_PATH))
     {
-        ret = vfs_truncate_inode(n.path, inode, 0);
+        ret = vfs_truncate_inode(inode, 0);
         if (ret == 0)
         {
+            fsnotify_file(f, IN_MODIFY);
             ihold(inode);
             *truncated = inode;
         }
@@ -337,47 +345,49 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
     return ret;
 }
 
-int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
+int vfs_open(const struct path *dir, const char *name, int flags, mode_t mode,
+             struct vfs_file **out)
 {
     struct inode *truncated = NULL;
-    int ret = vfs_open_file(path, flags, mode, out, &truncated);
+    int ret = vfs_open_file(dir, name, flags, mode, out, &truncated);
 
     filemap_unmap_truncated(truncated, 0);
     iput(truncated);
     return ret;
 }
 
-int vfs_open_exec(const char *path, struct vfs_file **out)
+int vfs_open_exec(const struct path *dir, const char *name,
+		  struct vfs_file **out)
 {
+	char *path __free(putname) = __getname();
 	struct vfs_file *f = NULL;
-	struct nameidata nd;
-	stat_t st;
-	int ret = vfs_validate_path(path);
+	struct path file;
+	int ret;
 
-	if (ret != 0)
-		return ret;
-	ret = vfs_path_walk(path, LOOKUP_FOLLOW | LOOKUP_PERM, &nd);
-	if (ret == 0)
-		ret = inode_stat(nd.dentry->d_inode, &st);
+	if (!path)
+		return -ENOMEM;
+	ret = filename_lookup(dir, name, LOOKUP_FOLLOW | LOOKUP_PERM, &file);
 	if (ret == 0 &&
-	    (!S_ISREG(st.st_mode) ||
-	     inode_permission(nd.dentry->d_inode, ir0_current_cred(), &st,
-			      ACCESS_EXEC) != 0))
+	    (!S_ISREG(file.dentry->d_inode->i_mode) ||
+	     vfs_permission(&file, ACCESS_EXEC, ir0_current_cred()) != 0))
 		ret = -EACCES;
 	if (ret == 0)
 	{
-		f = vfs_file_alloc(nd.path, IR0_O_RDONLY);
-		if (!f)
-			ret = -ENOMEM;
+		/* To be shown only. */
+		if (d_absolute_path(&file, path, VFS_PATH_MAX) < 0)
+			snprintf(path, VFS_PATH_MAX, "%s", name);
+		f = vfs_file_alloc(path, IR0_O_RDONLY);
+		ret = f ? 0 : -ENOMEM;
 	}
 	if (ret == 0)
 	{
-		f->f_mnt = mntget(nd.mnt);
-		ihold(nd.dentry->d_inode);
-		vfs_file_set_inode(f, nd.dentry->d_inode);
+		f->f_mnt = mntget(file.mnt);
+		f->f_dentry = dget(file.dentry);
+		ihold(file.dentry->d_inode);
+		vfs_file_set_inode(f, file.dentry->d_inode);
 		ret = vfs_file_claim(f, -1);
 	}
-	vfs_path_release(&nd);
+	path_put(&file);
 	if (ret == 0)
 		*out = f;
 	else if (f)
@@ -429,7 +439,7 @@ static void vfs_file_read_done(struct vfs_file *f, size_t done)
     if (io->read_done)
         io->read_done(f->inode, f);
     if (done)
-        fsnotify_change(f->path, f->inode, IN_ACCESS);
+        fsnotify_file(f, IN_ACCESS);
 }
 
 /* read(2) and pread(2) of an open file. */
@@ -483,9 +493,6 @@ static int vfs_file_io_write(struct vfs_file *f, const void *buf, size_t count,
 {
     if (!f->inode || S_ISDIR(f->inode->i_mode))
         return -EISDIR;
-    /* Linux IS_SWAPFILE(): an active swap file is not written. */
-    if (ir0_swap_path_busy(f->path))
-        return -ETXTBSY;
     return inode_write(f->inode, &f->f_cred, buf, count, done, offset);
 }
 
@@ -495,7 +502,7 @@ int vfs_fstat(struct vfs_file *f, stat_t *st)
         return -EINVAL;
     if (f->inode)
         return inode_stat(f->inode, st);
-    return vfs_stat(f->path, st);
+    return f->f_dentry ? inode_stat(f->f_dentry->d_inode, st) : -EBADF;
 }
 
 int vfs_ftruncate(struct vfs_file *f, size_t length)
@@ -505,9 +512,7 @@ int vfs_ftruncate(struct vfs_file *f, size_t length)
     if (!f)
         return -EBADF;
     if (!f->inode)
-        return vfs_truncate(f->path, length);
-    if (ir0_swap_path_busy(f->path))
-        return -ETXTBSY;
+        return -EINVAL;
     inode_lock(f->inode);
     ret = inode_truncate(f->inode, length);
     if (ret == 0)
@@ -524,8 +529,6 @@ int vfs_fallocate(struct vfs_file *f, int mode, uint64_t offset, uint64_t len)
         return -EBADF;
     if (!f->inode)
         return -EOPNOTSUPP;
-    if (ir0_swap_path_busy(f->path))
-        return -ETXTBSY;
     inode_lock(f->inode);
     ret = inode_fallocate(f->inode, mode, offset, len);
     inode_unlock(f->inode);
@@ -629,7 +632,7 @@ int64_t vfs_write_iter(struct vfs_file *f, struct iov_iter *from, off_t *pos)
 	for (; phys && pages; pages--)
 		pmm_free_frame(phys + (pages - 1) * PAGE_SIZE_4KB);
 	if (total)
-		fsnotify_change(f->path, f->inode, IN_MODIFY);
+		fsnotify_file(f, IN_MODIFY);
 	return total ? (int64_t)total : ret;
 }
 
@@ -685,7 +688,7 @@ int vfs_pwrite(struct vfs_file *f, const char *buf, size_t count, off_t offset)
     if (ret != 0)
         return ret;
     if (done)
-        fsnotify_change(f->path, f->inode, IN_MODIFY);
+        fsnotify_file(f, IN_MODIFY);
     return (int)done;
 }
 
@@ -693,9 +696,8 @@ int vfs_close(struct vfs_file *f)
 {
 	if (!f)
 		return -EBADF;
-	if (f->inode && !f->f_dentry)
-		fsnotify_change(f->path, f->inode,
-				(f->flags & IR0_O_ACCMODE) == IR0_O_RDONLY ?
+	if (f->inode && !S_ISDIR(f->inode->i_mode))
+		fsnotify_file(f, (f->flags & IR0_O_ACCMODE) == IR0_O_RDONLY ?
 					IN_CLOSE_NOWRITE :
 					IN_CLOSE_WRITE);
 	locks_remove_file(f);

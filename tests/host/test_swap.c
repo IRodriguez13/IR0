@@ -18,13 +18,14 @@
 #define IR0_SWAP_PAGE_SIZE 4096U
 #define IR0_SWAP_MAGIC "SWAPSPACE2"
 #define SWAP_FLAG_PREFER 0x8000
-#define IR0_SWAP_KIND_BLOCK 1
 /* A 1 GiB area for the allocator's cost, 4 KiB slots. */
 #define BIG_LAST_PAGE 262143U
 /* Every Nth slot freed: no two free slots in a row. */
 #define BIG_HOLE_STRIDE 64U
 /* Bound on the refill of the holes; the work is ~one cluster per slot. */
 #define BIG_REFILL_MS 500.0
+
+struct inode;
 
 struct ir0_swap_header_info
 {
@@ -52,11 +53,11 @@ struct ir0_swap_stats
 void ir0_swap_init(void);
 int ir0_swap_parse_header(const void *page, size_t page_size,
 			  struct ir0_swap_header_info *out);
-int ir0_swap_area_install(const char *path, int kind, int flags, uint32_t dev,
+int ir0_swap_area_install(const char *path, const struct inode *file, int flags,
+			  uint32_t dev,
 			  const struct ir0_swap_extent *extents, size_t nextent,
 			  uint32_t last_page);
-int ir0_swap_area_remove(const char *path);
-int ir0_swap_path_busy(const char *path);
+int ir0_swap_area_remove(const char *path, const struct inode *file);
 int ir0_swap_slot_alloc(unsigned *type, uint64_t *offset, unsigned count);
 int ir0_swap_slot_put(unsigned type, uint64_t offset);
 int ir0_swap_slot_busy(unsigned type);
@@ -102,11 +103,10 @@ void test_swap_header_and_areas(void)
 	ext.file_page = 0;
 	ext.phys_lba = 0;
 	ext.nr_pages = 17;
-	ASSERT(ir0_swap_area_install("/dev/hda2", IR0_SWAP_KIND_BLOCK,
+	ASSERT(ir0_swap_area_install("/dev/hda2", NULL,
 				     SWAP_FLAG_PREFER | 5, 1, &ext, 1, 16) ==
 	       0);
-	ASSERT(ir0_swap_path_busy("/dev/hda2") == 1);
-	ASSERT(ir0_swap_area_install("/dev/hda2", IR0_SWAP_KIND_BLOCK, 0, 1,
+	ASSERT(ir0_swap_area_install("/dev/hda2", NULL, 0, 1,
 				     &ext, 1, 16) == -16);
 	ir0_swap_get_stats(&st);
 	ASSERT_EQ(st.areas, 1U);
@@ -125,9 +125,8 @@ void test_swap_header_and_areas(void)
 	TEST_END();
 
 	TEST_BEGIN("swap_area_remove_idle");
-	ASSERT(ir0_swap_area_remove("/dev/hda2") == 0);
-	ASSERT(ir0_swap_path_busy("/dev/hda2") == 0);
-	ASSERT(ir0_swap_area_remove("/dev/hda2") == -22);
+	ASSERT(ir0_swap_area_remove("/dev/hda2", NULL) == 0);
+	ASSERT(ir0_swap_area_remove("/dev/hda2", NULL) == -22);
 	TEST_END();
 }
 
@@ -161,7 +160,7 @@ void test_swap_slot_alloc_fragmented(void)
 
 	ir0_swap_init();
 	TEST_BEGIN("swap_slot_alloc_fragmented_area_cost");
-	ASSERT(ir0_swap_area_install("/dev/hdb9", IR0_SWAP_KIND_BLOCK, 0, 2, &ext, 1,
+	ASSERT(ir0_swap_area_install("/dev/hdb9", NULL, 0, 2, &ext, 1,
 				     BIG_LAST_PAGE) == 0);
 	while ((n = ir0_swap_slot_alloc(&type, &offset, 32)) > 0)
 		total += (uint64_t)n;
@@ -196,6 +195,6 @@ void test_swap_slot_alloc_fragmented(void)
 	}
 	ir0_swap_get_stats(&st);
 	ASSERT_EQ(st.freeswap_pages, st.totalswap_pages);
-	ASSERT(ir0_swap_area_remove("/dev/hdb9") == 0);
+	ASSERT(ir0_swap_area_remove("/dev/hdb9", NULL) == 0);
 	TEST_END();
 }

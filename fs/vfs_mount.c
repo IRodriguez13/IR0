@@ -398,39 +398,35 @@ struct vfs_mount *vfs_find_mount(const char *path)
 {
     struct nameidata nd;
     struct vfs_mount *m;
-    int ret = vfs_path_walk(path, 0, &nd);
+    int ret = vfs_path_walk(NULL, path, 0, &nd);
 
-    if (ret == -ENOENT)
-    {
-        vfs_path_release(&nd);
-        ret = vfs_path_walk(path, LOOKUP_PARENT, &nd);
-    }
-    m = ret == 0 ? mntget(nd.mnt) : NULL;
+    m = ret == 0 || ret == -ENOENT ? mntget(nd.mnt) : NULL;
     vfs_path_release(&nd);
     return m;
 }
 
 /*
- * What @path names, for a mount operation: the namespace is locked, so the
- * mount stays without a reference, which would make it busy. @dentry has one.
+ * What @path of the caller names, for a mount operation: the namespace is
+ * locked, so the mount stays without a reference, which would make it busy.
+ * @dentry has one. LOOKUP_DOWN: what is over it, if anything (Linux
+ * handle_lookup_down()): "." can be a covered root.
  */
 static int mount_path(const char *path, unsigned int flags,
                       struct vfs_mount **mnt, struct dentry **dentry)
 {
-    struct nameidata nd;
-    int ret = vfs_validate_path(path);
+    struct vfs_mount *over;
+    struct path file;
+    int ret = filename_lookup(TASK_PATH, path, flags | LOOKUP_PERM, &file);
 
     *mnt = NULL;
     *dentry = NULL;
-    if (ret != 0)
-        return ret;
-    ret = vfs_path_walk(path, flags, &nd);
     if (ret == 0)
     {
-        *mnt = nd.mnt;
-        *dentry = dget(nd.dentry);
+        over = (flags & LOOKUP_DOWN) ? child_mount(file.mnt, file.dentry) : NULL;
+        *mnt = over ? top_mount(over) : file.mnt;
+        *dentry = dget(over ? (*mnt)->mnt_root : file.dentry);
     }
-    vfs_path_release(&nd);
+    path_put(&file);
     return ret;
 }
 
@@ -686,15 +682,12 @@ int lookup_bdev(const char *source, struct vfs_bdev *bdev)
 
     /* Not a block device: tell a missing path from a file of another type. */
     {
-        char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
-        if (!path)
-            return -ENOMEM;
+        struct path file;
 
-        strncpy(path, source, VFS_PATH_MAX - 1);
-        path[VFS_PATH_MAX - 1] = '\0';
-        ret = vfs_follow_symlinks(path, VFS_PATH_MAX);
+        ret = filename_lookup(TASK_PATH, source, LOOKUP_FOLLOW, &file);
         if (ret == 0)
-            ret = vfs_stat(path, &st);
+            ret = inode_stat(file.dentry->d_inode, &st);
+        path_put(&file);
     }
     if (ret != 0)
         return ret;
@@ -929,7 +922,7 @@ static int vfs_mount_target(const char *path, struct vfs_mount **mnt,
                             struct dentry **dentry)
 {
     if (*mount_head())
-        return mount_path(path, LOOKUP_FOLLOW, mnt, dentry);
+        return mount_path(path, LOOKUP_FOLLOW | LOOKUP_DOWN, mnt, dentry);
     *mnt = NULL;
     *dentry = NULL;
     return strcmp(path, "/") == 0 ? 0 : -ENOENT;
@@ -947,9 +940,7 @@ static int vfs_mount_locked(const char *dev, const char *path,
     if (!may_mount())
         return -EPERM;
 
-    int ret = vfs_validate_path(path);
-    if (ret != 0)
-        return ret;
+    int ret;
 
     /* Linux do_new_mount(): an unknown type is -ENODEV before anything else. */
     struct file_system_type *ft = vfs_find_fstype(fstype);
@@ -1130,7 +1121,7 @@ static int bind_dentry(struct vfs_mount *src, struct dentry *dir,
     const size_t cap = mount_count() + 1;
     struct vfs_mount *on;
     int n = 1;
-    int ret = mount_path(target, LOOKUP_FOLLOW, &on, &dentry);
+    int ret = mount_path(target, LOOKUP_FOLLOW | LOOKUP_DOWN, &on, &dentry);
 
     if (ret != 0)
         return ret;
@@ -1215,7 +1206,7 @@ int vfs_bind_inode(struct file_system_type *fs, struct inode *inode,
 
     if (vfs_mnt_ns_loop(inode))
         return -EINVAL;
-    ret = mount_path(target, LOOKUP_FOLLOW, &on, &dentry);
+    ret = mount_path(target, LOOKUP_FOLLOW | LOOKUP_DOWN, &on, &dentry);
     if (ret != 0)
         return ret;
     b = kcalloc(1, sizeof(*b));
@@ -1417,7 +1408,7 @@ static int vfs_umount_locked(const char *path, int flags)
         return -EPERM;
 
     ret = mount_root_path(path,
-                          LOOKUP_NO_EXPIRE | ((flags & IR0_UMOUNT_NOFOLLOW)
+                          LOOKUP_DOWN | LOOKUP_NO_EXPIRE | ((flags & IR0_UMOUNT_NOFOLLOW)
                                                   ? 0 : LOOKUP_FOLLOW),
                           &victim);
     if (ret != 0)
@@ -1525,7 +1516,7 @@ int vfs_move_mount(const char *source, const char *target)
 
     ret = mount_root_path(source, LOOKUP_FOLLOW, &victim);
     if (ret == 0)
-        ret = mount_path(target, LOOKUP_FOLLOW, &on, &dentry);
+        ret = mount_path(target, LOOKUP_FOLLOW | LOOKUP_DOWN, &on, &dentry);
     if (ret != 0)
         return ret;
     parent = victim->mnt_parent;
@@ -1711,39 +1702,20 @@ int vfs_init_root(void)
     return 0;
 }
 
-int vfs_statfs(const char *path, struct ir0_statfs *buf)
+int vfs_statfs(const struct path *file, struct ir0_statfs *buf)
 {
-	namespace_t ns_held __free(namespace) = namespace_begin();
-	struct vfs_mount *m;
-	int ret;
+	const struct vfs_mount *m = file->mnt;
 
-	if (!path || !buf)
-		return -EINVAL;
-	ret = vfs_validate_path(path);
-	if (ret != 0)
-		return ret;
-
-	m = vfs_find_mount(path);
 	if (!m || !m->fs || !m->fs->name)
-	{
-		mntput(m);
 		return -ENODEV;
-	}
-
 	memset(buf, 0, sizeof(*buf));
 	if (m->fs->s_op->statfs)
-	{
-		ret = m->fs->s_op->statfs(m->sb, buf);
-	}
-	else
-	{
-		/* No statfs: honest empty stats (df skips f_blocks==0 unless -a). */
-		buf->f_bsize = 1024;
-		buf->f_frsize = 1024;
-		buf->f_namelen = 255;
-	}
-	mntput(m);
-	return ret;
+		return m->fs->s_op->statfs(m->sb, buf);
+	/* No statfs: honest empty stats (df skips f_blocks==0 unless -a). */
+	buf->f_bsize = 1024;
+	buf->f_frsize = 1024;
+	buf->f_namelen = 255;
+	return 0;
 }
 
 /* ------------------------------------------------------------------ */

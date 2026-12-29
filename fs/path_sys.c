@@ -30,6 +30,9 @@
 #include <ir0/user_namespace.h>
 #include <ir0/utimens.h>
 #include <ir0/vfs.h>
+#include <ir0/dcache.h>
+#include <ir0/fsnotify.h>
+#include "vfs_internal.h"
 #include <ir0/statfs.h>
 #include <ir0/syscall.h>
 #include <ir0/shmem.h>
@@ -98,18 +101,6 @@ static int mount_copy_data(const void *udata, char **out)
   return 0;
 }
 
-/* An unknown type too: vfs_mount() refuses it. */
-static int mount_type_has_disk(const char *fstype)
-{
-  const struct file_system_type *t;
-
-  for (t = vfs_get_fstypes(); t; t = t->next)
-    if (strcmp(t->name, fstype) == 0 ||
-        (t->alias && strcmp(t->alias, fstype) == 0))
-      return (t->fs_flags & FS_REQUIRES_DEV) != 0;
-  return 1;
-}
-
 /*
  * Linux do_loopback(): @target shows the directory or file @source names,
  * and with MS_REC the mounts below it.
@@ -117,41 +108,45 @@ static int mount_type_has_disk(const char *fstype)
 static int64_t mount_bind(const char *source, const char *target,
                           unsigned long flags)
 {
-  char *source_resolved __free(putname) = __getname();
+  char *name __free(putname) = __getname();
+  struct path src;
+  struct path dst;
   struct inode *ns;
-  stat_t src_st;
-  stat_t dst_st;
   int rc;
 
-  if (!source_resolved)
+  if (!name)
     return -ENOMEM;
   if (!may_mount())
     return -EPERM;
-  rc = ir0_resolve_kpath_at(NULL, source, source_resolved, VFS_PATH_MAX);
+  rc = filename_lookup(TASK_PATH, target, LOOKUP_FOLLOW | LOOKUP_PERM, &dst);
   if (rc != 0)
     return rc;
-  /* A magic link: what it names is no path. */
-  rc = proc_ns_link_inode(source_resolved, &ns);
-  if (rc == 0)
+  rc = filename_lookup(TASK_PATH, source, LOOKUP_PERM, &src);
+  if (rc == 0 && S_ISLNK(src.dentry->d_inode->i_mode))
   {
-    rc = vfs_stat(target, &dst_st);
+    /* A magic link: what it names is no path. None is too deep for a name. */
+    rc = d_absolute_path(&src, name, VFS_PATH_MAX) < 0
+             ? 1 : proc_ns_link_inode(name, &ns);
     if (rc == 0)
-      rc = S_ISDIR(dst_st.st_mode) ? -ENOTDIR : ns_bind_mount(ns, target);
-    iput(ns);
-    return rc;
+    {
+      rc = S_ISDIR(dst.dentry->d_inode->i_mode) ? -ENOTDIR
+                                                : ns_bind_mount(ns, target);
+      iput(ns);
+      path_put(&src);
+      path_put(&dst);
+      return rc;
+    }
+    path_put(&src);
+    if (rc == 1)
+      rc = filename_lookup(TASK_PATH, source, LOOKUP_FOLLOW | LOOKUP_PERM, &src);
   }
-  if (rc == 1)
-    rc = vfs_follow_symlinks(source_resolved, VFS_PATH_MAX);
-  if (rc == 0)
-    rc = vfs_stat(source_resolved, &src_st);
-  if (rc == 0)
-    rc = vfs_stat(target, &dst_st);
-  if (rc != 0)
-    return rc;
   /* Linux graft_tree(): a directory only on a directory. */
-  if (S_ISDIR(src_st.st_mode) != S_ISDIR(dst_st.st_mode))
-    return -ENOTDIR;
-  return vfs_bind_mount(source_resolved, target, flags & IR0_MS_REC);
+  if (rc == 0 && S_ISDIR(src.dentry->d_inode->i_mode) !=
+                     S_ISDIR(dst.dentry->d_inode->i_mode))
+    rc = -ENOTDIR;
+  path_put(&src);
+  path_put(&dst);
+  return rc != 0 ? rc : vfs_bind_mount(source, target, flags & IR0_MS_REC);
 }
 
 /* sys_mount() after the source and type strings reached the kernel. */
@@ -159,28 +154,19 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
                              const char *fstype, unsigned long flags,
                              const char *data)
 {
-  char *mountpoint_resolved __free(putname) = __getname();
-  if (!mountpoint_resolved)
-    return -ENOMEM;
-  char *dev_resolved __free(putname) = __getname();
-  if (!dev_resolved)
-    return -ENOMEM;
-  const char *mount_path;
-  const char *dev_path;
+  char *mount_path __free(putname) = __getname();
   const char *mount_fstype;
-  int dev_is_pseudo = 0;
+  struct path at;
+  long len;
   int rc;
 
+  if (!mount_path)
+    return -ENOMEM;
   if (!mountpoint)
     return -EFAULT;
-
-  /* Linux user_path_at(LOOKUP_FOLLOW): a link, /proc/self/fd/N too. */
-  rc = ir0_resolve_user_path(mountpoint, mountpoint_resolved, VFS_PATH_MAX);
-  if (rc == 0)
-    rc = vfs_follow_symlinks(mountpoint_resolved, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-  mount_path = mountpoint_resolved;
+  len = copy_path_from_user(mount_path, mountpoint, IR0_PATH_MAX);
+  if (len <= 0)
+    return len < 0 ? len : -ENOENT;
 
   /* Linux remount via flags (mount(2) MS_REMOUNT, e.g. remount read-only). */
   if (flags & IR0_MS_REMOUNT)
@@ -199,32 +185,13 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
   {
     if (!dev_copy)
       return -EFAULT;
-    rc = ir0_resolve_kpath_at(NULL, dev_copy, dev_resolved, VFS_PATH_MAX);
-    if (rc == 0)
-      rc = vfs_follow_symlinks(dev_resolved, VFS_PATH_MAX);
-    if (rc != 0)
-      return rc;
-    return vfs_move_mount(dev_resolved, mount_path);
+    return vfs_move_mount(dev_copy, mount_path);
   }
 
   if (!dev_copy)
     return -EFAULT;
 
   mount_fstype = fstype && fstype[0] ? fstype : CONFIG_ROOT_FILESYSTEM;
-
-  /* Without a disk the source is any string, not a path (Linux). */
-  if (!mount_type_has_disk(mount_fstype))
-  {
-    dev_is_pseudo = 1;
-    dev_path = dev_copy;
-  }
-  else
-  {
-    rc = ir0_resolve_kpath_at(NULL, dev_copy, dev_resolved, VFS_PATH_MAX);
-    if (rc != 0)
-      return rc;
-    dev_path = dev_resolved;
-  }
 
   /* Legacy string remount for IR0 recovery helpers. */
   if (strcmp(dev_copy, "remount") == 0)
@@ -240,21 +207,15 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
     return vfs_remount(mount_path, remount_flags);
   }
 
-  /* Validate device path unless pseudo device was allowed. */
-  if (!dev_is_pseudo && (dev_path[0] != '/' || strlen(dev_path) >= VFS_PATH_MAX))
-    return -EINVAL;
-
-  /* Validate mountpoint path */
-  if (mount_path[0] != '/' || strlen(mount_path) >= VFS_PATH_MAX)
-    return -EINVAL;
-
-  /* Check if mountpoint exists and is a directory */
-  stat_t st;
-  if (vfs_stat(mount_path, &st) < 0)
-    return -ENOENT;
-  if (!S_ISDIR(st.st_mode))
-    return -ENOTDIR;
-  rc = vfs_mount(dev_path, mount_path, mount_fstype, data);
+  /* A mountpoint is a directory. */
+  rc = filename_lookup(TASK_PATH, mount_path, LOOKUP_FOLLOW | LOOKUP_PERM, &at);
+  if (rc == 0 && !S_ISDIR(at.dentry->d_inode->i_mode))
+    rc = -ENOTDIR;
+  path_put(&at);
+  if (rc != 0)
+    return rc;
+  /* Without a disk the source is any string, not a path (Linux). */
+  rc = vfs_mount(dev_copy, mount_path, mount_fstype, data);
   if (rc < 0)
     return rc;
 
@@ -303,9 +264,7 @@ int64_t sys_mount(const char *dev, const char *mountpoint, const char *fstype,
 
 int64_t sys_umount(const char *target, int flags)
 {
-  char *target_resolved __free(putname) = __getname();
-  if (!target_resolved)
-    return -ENOMEM;
+  struct user_name un;
   int rc;
 
   if (!process_get_current())
@@ -318,10 +277,11 @@ int64_t sys_umount(const char *target, int flags)
   if ((flags & IR0_MNT_EXPIRE) && (flags & (IR0_MNT_FORCE | IR0_MNT_DETACH)))
     return -EINVAL;
 
-  rc = ir0_resolve_user_path(target, target_resolved, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-  return vfs_umount(target_resolved, flags);
+  rc = user_name_get(IR0_AT_FDCWD, target, 0, &un);
+  if (rc == 0)
+    rc = vfs_umount(un.name, flags);
+  user_name_put(&un);
+  return rc;
 }
 
 int64_t sys_sync(void)
@@ -368,21 +328,13 @@ int64_t sys_mkdir(const char *pathname, mode_t mode)
 
 int64_t sys_mkdirat(int dirfd, const char *pathname, mode_t mode)
 {
-  char *name __free(putname) = __getname();
-  if (!name)
-    return -ENOMEM;
-  int rc;
+  struct user_name un;
+  int rc = user_name_get(dirfd, pathname, 0, &un);
 
-  if (!process_get_current())
-    return -ESRCH;
-  if (!pathname)
-    return -EFAULT;
-
-  rc = ir0_user_name_at(dirfd, pathname, name, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-
-  return vfs_mkdir(name, (int)mode);
+  if (rc == 0)
+    rc = vfs_mkdir(un.dir, un.name, (int)mode);
+  user_name_put(&un);
+  return rc;
 }
 
 /* Linux: chmod(2) is fchmodat(AT_FDCWD), the last symlink followed. */
@@ -409,12 +361,13 @@ int64_t sys_lchown(const char *path, uid_t owner, gid_t group)
 
 /*
  * linkat(2) of the caller's open file @fd (AT_EMPTY_PATH, or a followed
- * /proc/<pid>/fd/<n> magic link): the file itself gets the name
- * @new_resolved, even one with no name left (an O_TMPFILE file).
+ * /proc/<pid>/fd/<n> magic link): the file itself gets the name @new, even one
+ * with no name left (an O_TMPFILE file).
  */
-static int64_t linkat_open_file(int fd, const char *new_resolved)
+static int64_t linkat_open_file(int fd, const struct user_name *new)
 {
   struct file *file __free(fput) = NULL;
+  struct inode *inode;
   struct vfs_file *f;
 
   if (fd == IR0_AT_FDCWD)
@@ -426,9 +379,24 @@ static int64_t linkat_open_file(int fd, const char *new_resolved)
   f = file_vfs(file);
   if (!f)
     return -EXDEV;
-  if (f->inode)
-    return vfs_link_inode(f->inode, new_resolved);
-  return vfs_link(f->path, new_resolved);
+  inode = f->inode || !f->f_dentry ? f->inode : f->f_dentry->d_inode;
+  return vfs_link_inode(inode, new->dir, new->name);
+}
+
+/* The caller's descriptor that the magic link @link stands for, or -1. */
+static int magic_link_fd(const struct path *link)
+{
+  char *name __free(putname) = __getname();
+  pid_t pid;
+  int fd;
+
+  /* Linux proc_fd_link(): the magic link is the open file. */
+  if (!name || !S_ISLNK(link->dentry->d_inode->i_mode) ||
+      d_absolute_path(link, name, VFS_PATH_MAX) < 0 ||
+      proc_fd_link_parse(name, &pid, &fd) != 0 ||
+      (pid > 0 && pid != process_get_current()->tgid))
+    return -1;
+  return fd;
 }
 
 /*
@@ -441,62 +409,51 @@ static int64_t linkat_open_file(int fd, const char *new_resolved)
 int64_t sys_linkat(int olddirfd, const char *oldpath, int newdirfd,
                    const char *newpath, int flags)
 {
-  char *old_resolved __free(putname) = __getname();
-  if (!old_resolved)
-    return -ENOMEM;
-  char *new_resolved __free(putname) = __getname();
-  if (!new_resolved)
-    return -ENOMEM;
-  pid_t pid;
-  int fd;
-  int rc;
+  const int empty = flags & LINKAT_AT_EMPTY_PATH ? IR0_AT_EMPTY_PATH : 0;
+  struct user_name old;
+  struct user_name new = { 0 };
+  struct path file = { 0 };
+  int64_t rc;
+  int fd = -1;
 
   if (!process_get_current())
     return -ESRCH;
   if (flags & ~(LINKAT_AT_SYMLINK_FOLLOW | LINKAT_AT_EMPTY_PATH))
     return -EINVAL;
 
-  if (flags & LINKAT_AT_EMPTY_PATH)
+  rc = user_name_get(olddirfd, oldpath, empty, &old);
+  if (empty && old.name && old.name[0] == '\0' && (rc == 0 || rc == -EBADF))
   {
-    char first;
-
-    if (!oldpath || copy_from_user(&first, oldpath, sizeof(first)) != 0)
-      return -EFAULT;
-    if (first == '\0')
-    {
-      if (!capable(CAP_DAC_READ_SEARCH))
-        return -ENOENT;
-      rc = ir0_resolve_path_at(newdirfd, newpath, new_resolved,
-                               VFS_PATH_MAX);
-      return rc != 0 ? rc : linkat_open_file(olddirfd, new_resolved);
-    }
-  }
-
-  rc = ir0_resolve_path_at(olddirfd, oldpath, old_resolved,
-                           VFS_PATH_MAX);
-  if (rc != 0)
+    rc = capable(CAP_DAC_READ_SEARCH) ? user_name_get(newdirfd, newpath, 0, &new)
+                                      : -ENOENT;
+    if (rc == 0)
+      rc = linkat_open_file(olddirfd, &new);
+    user_name_put(&new);
+    user_name_put(&old);
     return rc;
-  if (flags & LINKAT_AT_SYMLINK_FOLLOW)
+  }
+  if (rc == 0)
+    rc = filename_lookup(old.dir, old.name, LOOKUP_PERM, &file);
+  if (rc == 0 && (flags & LINKAT_AT_SYMLINK_FOLLOW))
   {
-    /* Linux proc_fd_link(): the magic link is the open file. */
-    if (proc_fd_link_parse(old_resolved, &pid, &fd) == 0 &&
-        (pid <= 0 || pid == process_get_current()->tgid))
-    {
-      rc = ir0_resolve_path_at(newdirfd, newpath, new_resolved,
-                               VFS_PATH_MAX);
-      return rc != 0 ? rc : linkat_open_file(fd, new_resolved);
-    }
-    rc = vfs_follow_symlinks(old_resolved, VFS_PATH_MAX);
-    if (rc != 0)
-      return rc;
+    fd = magic_link_fd(&file);
+    path_put(&file);
+    if (fd < 0)
+      rc = filename_lookup(old.dir, old.name, LOOKUP_PERM | LOOKUP_FOLLOW,
+                           &file);
   }
-
-  rc = ir0_resolve_path_at(newdirfd, newpath, new_resolved,
-                           VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-
-  return vfs_link(old_resolved, new_resolved);
+  if (rc == 0)
+    rc = user_name_get(newdirfd, newpath, 0, &new);
+  if (rc == 0 && fd >= 0)
+    rc = linkat_open_file(fd, &new);
+  else if (rc == 0)
+    rc = vfs_link_inode(file.dentry->d_inode, new.dir, new.name);
+  if (rc == 0 && fd < 0)
+    fsnotify_dentry(file.dentry, IN_ATTRIB);
+  path_put(&file);
+  user_name_put(&new);
+  user_name_put(&old);
+  return rc;
 }
 
 int64_t sys_link(const char *oldpath, const char *newpath)
@@ -523,11 +480,13 @@ int64_t sys_rename(const char *oldpath, const char *newpath)
  *
  * Returns: 0 if accessible, negative error code on failure
  */
-/* access(2) of the resolved @path with Linux @mode (R_OK, W_OK, X_OK). */
-static int64_t access_check(const char *path, int mode,
+/* access(2) of @pathname with Linux @mode (R_OK, W_OK, X_OK). */
+static int64_t access_check(int dirfd, const char *pathname, int mode, int flags,
                             const struct ir0_task_cred *cred)
 {
+  struct path file;
   int access = 0;
+  int64_t rc;
 
   if (mode & ~7)
     return -EINVAL;
@@ -537,64 +496,34 @@ static int64_t access_check(const char *path, int mode,
     access |= ACCESS_WRITE;
   if (mode & 1)
     access |= ACCESS_EXEC;
-  return vfs_permission(path, access, cred);
+  rc = user_path_at(dirfd, pathname, flags, &file);
+  if (rc == 0)
+    rc = vfs_permission(&file, access, cred);
+  path_put(&file);
+  return rc;
 }
 
+/* The last symlink is followed (a link to nothing is ENOENT). */
 int64_t sys_access(const char *pathname, int mode)
 {
-  struct ir0_task_cred cred;
-  char *resolved __free(putname) = __getname();
-  if (!resolved)
-    return -ENOMEM;
-  int rc;
-
-  if (!process_get_current() || !pathname)
-    return -EFAULT;
-
-  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-  /* Linux: the last symlink is followed (a link to nothing is ENOENT). */
-  rc = vfs_follow_symlinks(resolved, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-
-  /*
-   * Linux access(2): real uid/gid + supplementary groups, not effective
-   * (access_override_creds()); AT_EACCESS is only on faccessat.
-   */
-  access_override_creds(&cred);
-  return access_check(resolved, mode, &cred);
+  return sys_faccessat2(IR0_AT_FDCWD, pathname, mode, 0);
 }
 
 int64_t sys_faccessat2(int dirfd, const char *pathname, int mode, int flags)
 {
   struct ir0_task_cred cred;
-  char *resolved __free(putname) = __getname();
-  if (!resolved)
-    return -ENOMEM;
-  int rc;
-  int masked_flags;
 
   if (!process_get_current() || !pathname)
     return -EFAULT;
-  masked_flags = flags & ~(IR0_AT_EACCESS | IR0_AT_SYMLINK_NOFOLLOW);
-  if (masked_flags != 0)
+  if (flags & ~(IR0_AT_EACCESS | IR0_AT_SYMLINK_NOFOLLOW))
     return -EINVAL;
-
-  rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
-  /* Linux: the last symlink is followed unless AT_SYMLINK_NOFOLLOW. */
-  if (rc == 0 && !(flags & IR0_AT_SYMLINK_NOFOLLOW))
-    rc = vfs_follow_symlinks(resolved, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-
   /* Linux faccessat(2): real IDs unless AT_EACCESS (then effective). */
   if (flags & IR0_AT_EACCESS)
     cred = *ir0_current_cred();
   else
     access_override_creds(&cred);
-  return access_check(resolved, mode, &cred);
+  return access_check(dirfd, pathname, mode, flags & IR0_AT_SYMLINK_NOFOLLOW,
+                      &cred);
 }
 
 /* faccessat(2) has no flags argument (fs/open.c); faccessat2(2) adds it. */
@@ -617,77 +546,29 @@ int64_t sys_rmdir(const char *pathname)
 }
 
 /*
- * The directory a resolved name reaches, as a reference for the cwd or the
- * root: a final symlink is followed, and entering it needs search (exec)
- * permission (Linux set_fs_pwd() callers: chdir, fchdir, chroot).
+ * A directory for the cwd or the root: a final symlink is followed, and
+ * entering it needs search (exec) permission (Linux set_fs_pwd() callers).
  */
-static int64_t dir_path_get(const char *pathname, struct path *out)
+static int64_t dir_path_at(const char *pathname, struct path *out)
 {
-  char *dir __free(putname) = __getname();
-  if (!dir)
-    return -ENOMEM;
-  int64_t ret;
-  stat_t st;
+  int64_t ret = user_path_at(IR0_AT_FDCWD, pathname, 0, out);
 
-  if (!pathname || pathname[0] == '\0')
-    return -ENOENT;
-  if (is_absolute_path(pathname))
-  {
-    if (strlen(pathname) >= VFS_PATH_MAX)
-      return -ENAMETOOLONG;
-    memcpy(dir, pathname, strlen(pathname) + 1);
-  }
-  else
-  {
-    ret = ir0_resolve_kpath_at(NULL, pathname, dir, VFS_PATH_MAX);
-    if (ret != 0)
-      return ret;
-  }
-
-  ret = vfs_follow_symlinks(dir, VFS_PATH_MAX);
-  if (ret < 0)
-    return ret;
-  ret = vfs_stat(dir, &st);
-  if (ret < 0)
-    return ret;
-  if (!S_ISDIR(st.st_mode))
-    return -ENOTDIR;
-  ret = vfs_permission(dir, ACCESS_EXEC, ir0_current_cred());
-  if (ret != 0)
-    return ret;
-  return kern_path(dir, out);
-}
-
-int64_t ir0_chdir_resolved(const char *pathname)
-{
-  struct path path;
-  int64_t ret;
-
-  if (!process_get_current() || !pathname)
-    return -EFAULT;
-  ret = dir_path_get(pathname, &path);
-  if (ret != 0)
-    return ret;
-  set_fs_pwd(&path);
-  path_put(&path);
-  return 0;
+  if (ret == 0 && !S_ISDIR(out->dentry->d_inode->i_mode))
+    ret = -ENOTDIR;
+  if (ret == 0)
+    ret = vfs_permission(out, ACCESS_EXEC, ir0_current_cred());
+  return ret;
 }
 
 int64_t sys_chdir(const char *pathname)
 {
-  char *resolved __free(putname) = __getname();
-  if (!resolved)
-    return -ENOMEM;
-  int rc;
+  struct path dir;
+  int64_t ret = dir_path_at(pathname, &dir);
 
-  if (!process_get_current() || !pathname)
-    return -EFAULT;
-
-  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-
-  return ir0_chdir_resolved(resolved);
+  if (ret == 0)
+    set_fs_pwd(&dir);
+  path_put(&dir);
+  return ret;
 }
 
 /* Linux sys_getcwd(): the name of the pwd reference, below the root. */
@@ -723,103 +604,68 @@ int64_t sys_getcwd(char *buf, size_t size)
 
 int64_t sys_chroot(const char *path)
 {
-  char *resolved __free(putname) = __getname();
-  if (!resolved)
-    return -ENOMEM;
   struct path root;
-  int64_t ret;
+  int64_t ret = dir_path_at(path, &root);
 
-  if (!process_get_current() || !path)
-    return -EFAULT;
-
-  ret = ir0_resolve_user_path(path, resolved, VFS_PATH_MAX);
-  if (ret != 0)
-    return ret;
-  ret = dir_path_get(resolved, &root);
-  if (ret != 0)
-    return ret;
-  if (!ns_capable(current_user_ns(), CAP_SYS_CHROOT))
-  {
-    path_put(&root);
-    return -EPERM;
-  }
-
+  if (ret == 0 && !ns_capable(current_user_ns(), CAP_SYS_CHROOT))
+    ret = -EPERM;
   /* Linux: does not change cwd. Absolute paths after this use the new root. */
-  set_fs_root(&root);
+  if (ret == 0)
+    set_fs_root(&root);
   path_put(&root);
-  return 0;
+  return ret;
 }
 
 int64_t sys_pivot_root(const char *new_root, const char *put_old)
 {
-  char *new_resolved __free(putname) = __getname();
-  if (!new_resolved)
-    return -ENOMEM;
-  char *old_resolved __free(putname) = __getname();
-  if (!old_resolved)
-    return -ENOMEM;
+  struct user_name new;
+  struct user_name old = { 0 };
   int64_t ret;
 
   if (!process_get_current() || !new_root || !put_old)
     return -EFAULT;
-  ret = ir0_resolve_user_path(new_root, new_resolved, VFS_PATH_MAX);
-  if (ret != 0)
-    return ret;
-  ret = ir0_resolve_user_path(put_old, old_resolved, VFS_PATH_MAX);
-  if (ret != 0)
-    return ret;
-  /* Linux SYSCALL_DEFINE2(pivot_root): path_pivot_root() after lookup. */
-  return vfs_pivot_root(new_resolved, old_resolved);
+  ret = user_name_get(IR0_AT_FDCWD, new_root, 0, &new);
+  if (ret == 0)
+    ret = user_name_get(IR0_AT_FDCWD, put_old, 0, &old);
+  if (ret == 0)
+    ret = vfs_pivot_root(new.name, old.name);
+  user_name_put(&old);
+  user_name_put(&new);
+  return ret;
 }
 
 int64_t sys_utimensat(int dirfd, const char *pathname,
                       const struct timespec *times, int flags)
 {
-  char *resolved __free(putname) = __getname();
-  if (!resolved)
-    return -ENOMEM;
+  struct file *f __free(fput) = NULL;
   struct timespec ktimes[2];
-  char first = '\0';
-  int rc;
+  struct path file;
+  int64_t rc;
 
   if (!process_get_current())
     return -EFAULT;
-  if (pathname && (flags & IR0_AT_EMPTY_PATH) &&
-      copy_from_user(&first, pathname, sizeof(first)) != 0)
+  if (flags & ~(IR0_AT_SYMLINK_NOFOLLOW | IR0_AT_EMPTY_PATH))
+    return -EINVAL;
+  if (times && get_utimens64(ktimes, times) != 0)
     return -EFAULT;
-
   /*
-   * futimens(fd, times) is utimensat(fd, NULL, times, 0), and Linux
-   * do_utimes() takes AT_EMPTY_PATH with "" the same way: the file of
-   * @dirfd, an O_PATH one too.
+   * futimens(fd, times) is utimensat(fd, NULL, times, 0): the file of @dirfd,
+   * an O_PATH one too.
    */
-  if (!pathname && dirfd == IR0_AT_FDCWD)
-    return -EBADF;
-  if (!pathname || ((flags & IR0_AT_EMPTY_PATH) && first == '\0'))
+  if (pathname)
   {
-    rc = fs_resolve_at_empty(dirfd, resolved, VFS_PATH_MAX);
-    if (rc != 0)
-      return rc;
-    flags = 0;
+    rc = user_path_at(dirfd, pathname, flags, &file);
   }
   else
   {
-    rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
-    /* A symlink at the end is followed (/proc/self/fd/N too). */
-    if (rc == 0 && !(flags & IR0_AT_SYMLINK_NOFOLLOW))
-      rc = vfs_follow_symlinks(resolved, VFS_PATH_MAX);
-    if (rc != 0)
-      return rc;
+    f = dirfd == IR0_AT_FDCWD ? NULL : fget(dirfd);
+    memset(&file, 0, sizeof(file));
+    rc = f ? file_get_path(f, &file) : -EBADF;
   }
-
-  if (times)
-  {
-    if (get_utimens64(ktimes, times) != 0)
-      return -EFAULT;
-    return ir0_utimensat_path(resolved, ktimes, flags);
-  }
-
-  return ir0_utimensat_path(resolved, NULL, flags);
+  if (rc == 0)
+    rc = vfs_utimens(&file, times ? ktimes : NULL);
+  path_put(&file);
+  return rc;
 }
 
 /* unlink(2) is unlinkat(AT_FDCWD, path, 0): one path, one permission check. */
@@ -830,21 +676,18 @@ int64_t sys_unlink(const char *pathname)
 
 int64_t sys_truncate(const char *pathname, off_t length)
 {
-  char *resolved __free(putname) = __getname();
-  if (!resolved)
-    return -ENOMEM;
-  int rc;
+  struct path file;
+  int64_t rc;
 
   if (!process_get_current() || !pathname)
     return -EFAULT;
   if (length < 0)
     return -EINVAL;
-
-  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-
-  return vfs_truncate(resolved, (size_t)length);
+  rc = user_path_at(IR0_AT_FDCWD, pathname, 0, &file);
+  if (rc == 0)
+    rc = vfs_truncate(&file, (size_t)length);
+  path_put(&file);
+  return rc;
 }
 
 int64_t sys_ftruncate(int fd, off_t length)
@@ -966,24 +809,31 @@ int64_t sys_readahead(int fd, off_t offset, size_t count)
 
 int64_t user_statfs(const char *pathname, struct ir0_statfs *st)
 {
-	char *resolved __free(putname) = __getname();
-	int64_t rc;
+	struct path file;
+	int64_t rc = user_path_at(IR0_AT_FDCWD, pathname, 0, &file);
 
-	if (!resolved)
-		return -ENOMEM;
-	if (!process_get_current() || !pathname)
-		return -EFAULT;
-	rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
-	return rc ? rc : vfs_statfs(resolved, st);
+	if (rc == 0)
+		rc = vfs_statfs(&file, st);
+	path_put(&file);
+	return rc;
 }
 
 int64_t fd_statfs(int fd, struct ir0_statfs *st)
 {
 	struct file *f __free(fput) = fget(fd);
+	struct vfs_file *vf = f ? file_vfs(f) : NULL;
+	struct path file = { 0 };
+	int64_t rc = f ? 0 : -EBADF;
 
-	if (!f || file_path(f)[0] != '/')
-		return -EBADF;
-	return vfs_statfs(file_path(f), st);
+	/* An O_TMPFILE file has a mount, if no place on it. */
+	if (vf && vf->f_mnt)
+		file.mnt = mntget(vf->f_mnt);
+	else if (f)
+		rc = file_get_path(f, &file);
+	if (rc == 0)
+		rc = vfs_statfs(&file, st);
+	path_put(&file);
+	return rc;
 }
 
 int64_t sys_statfs(const char *pathname, void *buf)

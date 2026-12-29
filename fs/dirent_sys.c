@@ -8,6 +8,7 @@
  */
 
 #include "fs_syscalls_internal.h"
+#include <ir0/dcache.h>
 
 /* Linux getdents (NR 78) — legacy filldir layout: d_type at reclen-1. */
 struct linux_dirent {
@@ -39,8 +40,6 @@ struct linux_dirent64 {
  */
 #define GETDENTS_LIST_FIRST 64
 #define GETDENTS_LIST_MAX 4096
-#define GETDENTS_RESOLVED_MAX VFS_PATH_MAX
-#define GETDENTS_DOT_PATH_MAX 256
 
 /* Directory entry types (Linux DT_* subset) */
 #define DT_UNKNOWN 0
@@ -72,15 +71,26 @@ static int getdents_skip_name(const char *name)
   return 0;
 }
 
+/* @name in the open directory @dir, itself and not what a link names. */
+static int getdents_stat(const struct path *dir, const char *name, stat_t *st)
+{
+  struct path file;
+  int ret = filename_lookup(dir, name, 0, &file);
+
+  if (ret == 0)
+    ret = inode_stat(file.dentry->d_inode, st);
+  path_put(&file);
+  return ret;
+}
+
 /*
  * d_ino and d_type of @ent: what stat(2) says where the backend does not.
  * @seq stands for the number of an entry that went meanwhile.
  */
-static void getdents_entry_meta(const char *dir_path, const struct vfs_dirent *ent,
-                                int seq, uint64_t *ino, uint8_t *dtype)
+static void getdents_entry_meta(const struct path *dir,
+                                const struct vfs_dirent *ent, int seq,
+                                uint64_t *ino, uint8_t *dtype)
 {
-  char full_path[512];
-  size_t path_len = strlen(dir_path);
   stat_t st;
 
   *ino = ent->ino ? ent->ino : (uint64_t)(seq + 1);
@@ -88,9 +98,7 @@ static void getdents_entry_meta(const char *dir_path, const struct vfs_dirent *e
   if (ent->ino && ent->type)
     return;
 
-  snprintf(full_path, sizeof(full_path), "%s%s%s", dir_path,
-           path_len > 0 && dir_path[path_len - 1] == '/' ? "" : "/", ent->name);
-  if (vfs_stat(full_path, &st) < 0)
+  if (getdents_stat(dir, ent->name, &st) != 0)
     return;
   if (!ent->ino && st.st_ino)
     *ino = (uint64_t)st.st_ino;
@@ -104,31 +112,14 @@ static void getdents_entry_meta(const char *dir_path, const struct vfs_dirent *e
  */
 #define GETDENTS_DOT_ENTRIES 2
 
-static void getdents_dot_meta(const char *dir_path, const stat_t *dir_st,
+static void getdents_dot_meta(const struct path *dir, const stat_t *dir_st,
                               int dotdot, uint64_t *ino, uint8_t *dtype)
 {
-  char parent[GETDENTS_DOT_PATH_MAX];
-  const char *slash;
   stat_t parent_st;
 
   *dtype = DT_DIR;
   *ino = dir_st->st_ino ? (uint64_t)dir_st->st_ino : 1U;
-  if (!dotdot)
-    return;
-
-  slash = strrchr(dir_path, '/');
-  if (!slash || slash == dir_path ||
-      (size_t)(slash - dir_path) >= sizeof(parent))
-  {
-    parent[0] = '/';
-    parent[1] = '\0';
-  }
-  else
-  {
-    memcpy(parent, dir_path, (size_t)(slash - dir_path));
-    parent[slash - dir_path] = '\0';
-  }
-  if (vfs_stat(parent, &parent_st) >= 0 && parent_st.st_ino)
+  if (dotdot && getdents_stat(dir, "..", &parent_st) == 0 && parent_st.st_ino)
     *ino = (uint64_t)parent_st.st_ino;
 }
 
@@ -185,7 +176,7 @@ static size_t linux_dirent64_reclen(size_t name_len_with_nul)
 /*
  * Directory listing scratch, on the heap rather than on the stack.
  *
- * These three buffers made sys_getdents_common's frame 11 KiB. A getdents
+ * On the stack, with two more of them, it made a frame of 11 KiB. A getdents
  * over virtio-9p reaches hs_readdir and virtio_9p_readdir, each with a 4 KiB
  * frame of its own, so a single `ls` on a 9p directory spent 20 KiB of a
  * 32 KiB kernel stack. An interrupt landing on top of that chain ran into
@@ -195,7 +186,6 @@ static size_t linux_dirent64_reclen(size_t name_len_with_nul)
  */
 struct getdents_scratch
 {
-  char resolved_dir[GETDENTS_RESOLVED_MAX];
   char kernel_buf[GETDENTS_KBUF_MAX];
 };
 
@@ -234,7 +224,7 @@ static int getdents_list(struct vfs_file *dir, struct vfs_dirent **out)
 
 static int64_t getdents_emit(struct vfs_file *vf, void *dirent, size_t count,
                              int legacy_layout, struct getdents_scratch *scr,
-                             const char *dir_path, const stat_t *dir_st,
+                             const stat_t *dir_st,
                              const struct vfs_dirent *entries,
                              int entry_count);
 
@@ -244,7 +234,6 @@ static int64_t getdents_scratch(struct file *f, void *dirent, size_t count,
 {
   struct vfs_file *vf = file_vfs(f);
   struct vfs_dirent *entries;
-  const char *dir_path = scr->resolved_dir;
   int entry_count;
   int cached = 0;
   int may_cache;
@@ -252,12 +241,10 @@ static int64_t getdents_scratch(struct file *f, void *dirent, size_t count,
   stat_t st;
   int64_t rc;
 
-  if (!vf || !vf->f_dentry)
+  if (!vf || !vf->f_dentry || !vf->inode || !S_ISDIR(vf->inode->i_mode))
     return -ENOTDIR;
-  /* For the numbers that the backend does not give. */
-  rc = file_name_now(f, scr->resolved_dir, GETDENTS_RESOLVED_MAX);
-  if (rc != 0)
-    return rc;
+  if (d_is_dead(vf->f_dentry))
+    return -ENOENT;
   rc = inode_stat(vf->inode, &st);
   if (rc != 0)
     return rc;
@@ -299,8 +286,8 @@ static int64_t getdents_scratch(struct file *f, void *dirent, size_t count,
     }
   }
 
-  rc = getdents_emit(vf, dirent, count, legacy_layout, scr, dir_path,
-                     &st, entries, entry_count);
+  rc = getdents_emit(vf, dirent, count, legacy_layout, scr, &st,
+                     entries, entry_count);
   if (!cached)
     kfree(entries);
   return rc;
@@ -330,10 +317,11 @@ static int64_t sys_getdents_common(int fd, void *dirent, size_t count, int legac
 /* Encode the entries from the position of @vf on and copy them to @dirent. */
 static int64_t getdents_emit(struct vfs_file *vf, void *dirent, size_t count,
                              int legacy_layout, struct getdents_scratch *scr,
-                             const char *dir_path, const stat_t *dir_st,
+                             const stat_t *dir_st,
                              const struct vfs_dirent *entries,
                              int entry_count)
 {
+  const struct path dir = { .mnt = vf->f_mnt, .dentry = vf->f_dentry };
   int stable;
   uint64_t start_cookie;
   uint64_t last_cookie;
@@ -380,9 +368,9 @@ static int64_t getdents_emit(struct vfs_file *vf, void *dirent, size_t count,
 
       name_len = strlen(name) + 1;
       if (i < 0)
-        getdents_dot_meta(dir_path, dir_st, i == -1, &ino, &dtype);
+        getdents_dot_meta(&dir, dir_st, i == -1, &ino, &dtype);
       else
-        getdents_entry_meta(dir_path, &entries[i], visible_idx, &ino, &dtype);
+        getdents_entry_meta(&dir, &entries[i], visible_idx, &ino, &dtype);
 
       if (legacy_layout)
         reclen = linux_dirent_reclen(name_len);

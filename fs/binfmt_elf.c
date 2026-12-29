@@ -53,6 +53,7 @@
 #include <ir0/elf_loader.h>
 #include <ir0/err.h>
 #include <ir0/file.h>
+#include <ir0/fs_struct.h>
 #include <ir0/mman.h>
 #include <ir0/overflow.h>
 #include <asm-generic/setup.h>
@@ -1057,7 +1058,8 @@ static void exec_program_release(struct exec_program *prog)
 	prog->path = NULL;
 }
 
-static int exec_open(const char *path, struct file **file)
+static int exec_open(const struct path *dir, const char *name,
+		     struct file **file)
 {
 	struct file *f = alloc_empty_file(IR0_O_RDONLY);
 	struct vfs_file *vf;
@@ -1065,7 +1067,7 @@ static int exec_open(const char *path, struct file **file)
 
 	if (IS_ERR(f))
 		return (int)PTR_ERR(f);
-	ret = vfs_open_exec(path, &vf);
+	ret = vfs_open_exec(dir, name, &vf);
 	if (ret != 0)
 	{
 		file_free(f);
@@ -1074,18 +1076,6 @@ static int exec_open(const char *path, struct file **file)
 	f->private_data = vf;
 	*file = f;
 	return 0;
-}
-
-/* The same of a file the program names: from the caller's root and cwd. */
-static int exec_open_named(const char *name, struct file **file)
-{
-	char *path __free(kfree) = kmalloc(IR0_VFS_PATH_MAX);
-	int ret;
-
-	if (!path)
-		return -ENOMEM;
-	ret = ir0_resolve_kpath_at(NULL, name, path, IR0_VFS_PATH_MAX);
-	return ret != 0 ? ret : exec_open(path, file);
 }
 
 /*
@@ -1120,17 +1110,18 @@ static int exec_script_step(struct exec_program *prog, const char *head,
 	kfree(*name);
 	*name = next_name;
 	exec_image_release(&prog->main);
-	return exec_open_named(interp, &prog->main.file);
+	return exec_open(TASK_PATH, interp, &prog->main.file);
 }
 
-/* Open the program at @path, or the interpreter it leads to as a script. */
-static int exec_open_program(struct exec_program *prog, const char *path,
+/* Open the program @path of @dir, or the interpreter it leads to as a script. */
+static int exec_open_program(struct exec_program *prog, const struct path *dir,
+			     const char *path,
 			     const char *filename, char *const argv[])
 {
 	char head[EXEC_HEAD_SIZE];
 	char *name = exec_strdup_kern(filename);
 	int depth = 0;
-	int ret = name ? exec_open(path, &prog->main.file) : -ENOMEM;
+	int ret = name ? exec_open(dir, path, &prog->main.file) : -ENOMEM;
 
 	while (ret == 0)
 	{
@@ -1171,7 +1162,7 @@ static int exec_open_interp(struct exec_program *prog)
 		return ret;
 	if (path[ph->p_filesz - 1] != '\0')
 		return -ENOEXEC;
-	ret = exec_open_named(path, &prog->interp.file);
+	ret = exec_open(TASK_PATH, path, &prog->interp.file);
 	if (ret != 0)
 		return ret;
 	ret = elf_read_headers(&prog->interp);
@@ -1185,7 +1176,8 @@ static int exec_open_interp(struct exec_program *prog)
  * needs. Every error an execve(2) returns over its files is found here.
  * exec_program_release() frees @prog either way.
  */
-static int exec_program_load(struct exec_program *prog, const char *path,
+static int exec_program_load(struct exec_program *prog, const struct path *dir,
+			     const char *path,
 			     const char *filename, char *const argv[])
 {
 	int ret;
@@ -1193,7 +1185,7 @@ static int exec_program_load(struct exec_program *prog, const char *path,
 	memset(prog, 0, sizeof(*prog));
 	if (KTM_FAULT_HIT("exec.read_file"))
 		return -ENOMEM;
-	ret = exec_open_program(prog, path, filename, argv);
+	ret = exec_open_program(prog, dir, path, filename, argv);
 	if (ret == 0)
 		ret = elf_read_headers(&prog->main);
 	if (ret == 0)
@@ -1262,7 +1254,7 @@ int kexecve(const char *path, char *const argv[], char *const envp[])
 {
 	struct exec_program prog;
 	process_t *process = NULL;
-	int ret = exec_program_load(&prog, path, path, argv);
+	int ret = exec_program_load(&prog, NULL, path, path, argv);
 
 	if (ret == 0)
 	{
@@ -1327,12 +1319,13 @@ static void exec_flush_thread(process_t *proc)
 	signals_reset_on_exec(proc);
 }
 
-int exec_replace_current(const char *path, const char *filename,
+int exec_replace_current(const struct path *dir, const char *path,
+			 const char *filename,
 			 char *const argv[], char *const envp[])
 {
 	process_t *proc = process_get_current();
 	struct exec_program prog;
-	int ret = exec_program_load(&prog, path, filename, argv);
+	int ret = exec_program_load(&prog, dir, path, filename, argv);
 
 	if (ret == 0)
 		ret = exec_unshare(proc);

@@ -34,7 +34,7 @@ void ir0_rootfs_prepare_userspace_base(void)
 
 	for (i = 0; dirs[i] != NULL; i++)
 	{
-		int ret = vfs_mkdir(dirs[i], 0755);
+		int ret = vfs_mkdir(NULL, dirs[i], 0755);
 
 		if (ret != 0 && ret != -EEXIST)
 			break;

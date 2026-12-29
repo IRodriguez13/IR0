@@ -3,16 +3,18 @@
  * IR0 Kernel — userspace path copy + resolve for syscall facades.
  */
 
-#include <ir0/capability.h>
 #include <ir0/path_user.h>
 #include <ir0/copy_user.h>
+#include <ir0/dcache.h>
+#include <ir0/fcntl.h>
+#include <ir0/file.h>
+#include <ir0/inode.h>
+#include <ir0/process.h>
 #include <ir0/path.h>
 #include <ir0/errno.h>
 #include <ir0/fs_struct.h>
 #include <ir0/kmem.h>
 #include <ir0/percpu.h>
-#include <ir0/cred.h>
-#include <ir0/utimens.h>
 #include <fs/vfs.h>
 #include <string.h>
 
@@ -64,127 +66,83 @@ long copy_path_from_user(char *dst, const char *user_path, size_t size)
     return len;
 }
 
-/* @base, a slash and @rel, nothing removed: ".." is the walk's business. */
-static int path_concat(const char *base, const char *rel, char *out,
-                       size_t size)
+int file_get_path(const struct file *f, struct path *out)
 {
-    size_t blen = strlen(base);
-    size_t rlen = strlen(rel);
-    size_t sep = (blen && base[blen - 1] == '/') || rel[0] == '/' ? 0 : 1;
+    const struct vfs_file *vf = file_vfs(f);
 
-    if (blen && base[blen - 1] == '/' && rel[0] == '/')
-        blen--;
-    if (blen + sep + rlen >= size)
-        return -ENAMETOOLONG;
-    memcpy(out, base, blen);
-    if (sep)
-        out[blen] = '/';
-    memcpy(out + blen + sep, rel, rlen + 1);
-    return 0;
-}
-
-/*
- * "name/" names a directory: the walk follows a symlink there and wants a
- * directory (Linux LOOKUP_DIRECTORY), so the resolved name keeps the slash.
- */
-static int keep_trailing_slash(const char *path, char *resolved,
-                               size_t resolved_sz)
-{
-    size_t len = strlen(resolved);
-
-    if (path[strlen(path) - 1] != '/' || len <= 1 || resolved[len - 1] == '/')
-        return 0;
-    if (len + 2 > resolved_sz)
-        return -ENAMETOOLONG;
-    memcpy(resolved + len, "/", 2);
-    return 0;
-}
-
-int ir0_name_at(const char *dir, const char *path, char *name, size_t size)
-{
-    char *base __free(putname) = NULL;
-    int rc;
-
-    if (!path || !name || size == 0)
-        return -EINVAL;
-
-    /* Linux getname(): an empty name is ENOENT unless AT_EMPTY_PATH. */
-    if (path[0] == '\0')
-        return -ENOENT;
-
-    /*
-     * Linux nd_jump_root() and path_init(): an absolute name starts at the
-     * task's root, a relative one at @dir or at its cwd. The VFS takes
-     * names, so the start is the name of the fs_struct's reference.
-     */
-    if (path[0] == '/' || !dir)
+    out->mnt = NULL;
+    out->dentry = NULL;
+    if (vf && vf->f_dentry)
     {
-        base = __getname();
-        if (!base)
-            return -ENOMEM;
-        rc = path[0] == '/' ? fs_root_name(base, VFS_PATH_MAX)
-                            : fs_pwd_name(base, VFS_PATH_MAX);
-        if (rc < 0)
-            return rc;
-        dir = base;
-    }
-    return path_concat(dir, path, name, size);
-}
-
-int ir0_resolve_name(const char *name, char *resolved, size_t resolved_sz)
-{
-    /* ".." and symlinks are resolved by the path walk (Linux follow_dotdot()). */
-    int rc = vfs_resolve_dirs(name, resolved, resolved_sz);
-
-    return rc ? rc : keep_trailing_slash(name, resolved, resolved_sz);
-}
-
-int ir0_resolve_kpath_at(const char *dir, const char *path, char *resolved,
-                         size_t resolved_sz)
-{
-    char *name __free(putname) = __getname();
-    int rc;
-
-    if (!name)
-        return -ENOMEM;
-    if (!resolved || resolved_sz == 0)
-        return -EINVAL;
-    rc = ir0_name_at(dir, path, name, VFS_PATH_MAX);
-    return rc ? rc : ir0_resolve_name(name, resolved, resolved_sz);
-}
-
-/*
- * Linux link_path_walk()/may_lookup(): search permission on every
- * directory before the last component, checked before anything about the
- * last name, so a denied walk is EACCES and never leaks EEXIST or ENOENT.
- */
-int ir0_path_walk_search(const char *path)
-{
-    if (!path || path[0] != '/' || !ir0_current_cred() ||
-        capable(CAP_DAC_READ_SEARCH))
+        out->mnt = vf->f_mnt;
+        out->dentry = vf->f_dentry;
+        path_get(out);
         return 0;
-    return vfs_check_dir_traverse(path);
+    }
+    /* A device has no dentry: the node it was opened by. */
+    if (vf || file_path(f)[0] != '/')
+        return -EBADF;
+    return kern_path(file_path(f), out);
 }
 
-int ir0_resolve_user_path(const char *user_path, char *resolved,
-                          size_t resolved_sz)
+/* The directory @un begins at when that is @dirfd (Linux path_init()). */
+static int name_from_dirfd(int dirfd, struct user_name *un)
 {
-    char *path_copy __free(putname) = __getname();
-    if (!path_copy)
-        return -ENOMEM;
+    struct file *f __free(fput) = fget(dirfd);
+    int ret;
+
+    if (!f)
+        return -EBADF;
+    ret = file_get_path(f, &un->at);
+    if (ret != 0)
+        return un->name[0] ? -ENOTDIR : ret;
+    un->dir = &un->at;
+    return un->name[0] && !S_ISDIR(un->at.dentry->d_inode->i_mode) ? -ENOTDIR
+                                                                   : 0;
+}
+
+int user_name_get(int dirfd, const char *uname, int flags,
+                  struct user_name *un)
+{
     long len;
-    int rc;
 
-    if (!user_path || !resolved || resolved_sz == 0)
+    memset(un, 0, sizeof(*un));
+    if (!process_get_current())
+        return -ESRCH;
+    if (!uname)
         return -EFAULT;
-
-    len = copy_path_from_user(path_copy, user_path, IR0_PATH_MAX);
+    un->name = __getname();
+    if (!un->name)
+        return -ENOMEM;
+    len = copy_path_from_user(un->name, uname, IR0_PATH_MAX);
     if (len < 0)
         return (int)len;
-
-    rc = ir0_resolve_kpath_at(NULL, path_copy, resolved, resolved_sz);
-    if (rc != 0)
-        return rc;
-    return ir0_path_walk_search(resolved);
+    /* Linux getname(): an empty name is ENOENT unless AT_EMPTY_PATH. */
+    if (len == 0 && !(flags & IR0_AT_EMPTY_PATH))
+        return -ENOENT;
+    un->dir = TASK_PATH;
+    return un->name[0] == '/' || dirfd == IR0_AT_FDCWD
+               ? 0 : name_from_dirfd(dirfd, un);
 }
 
+void user_name_put(struct user_name *un)
+{
+    path_put(&un->at);
+    __putname(un->name);
+    un->name = NULL;
+}
+
+int user_path_at(int dirfd, const char *uname, int flags, struct path *out)
+{
+    struct user_name un;
+    int ret = user_name_get(dirfd, uname, flags, &un);
+
+    memset(out, 0, sizeof(*out));
+    if (ret == 0)
+        ret = filename_lookup(un.dir, un.name,
+                              LOOKUP_PERM | ((flags & IR0_AT_SYMLINK_NOFOLLOW)
+                                                 ? 0 : LOOKUP_FOLLOW),
+                              out);
+    user_name_put(&un);
+    return ret;
+}

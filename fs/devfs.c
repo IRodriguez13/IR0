@@ -123,7 +123,7 @@ int devtmpfs_mount(void)
 
     if (devfs_init() != 0)
         klog_warn("DEVTMPFS", "not every device could be registered");
-    ret = vfs_mkdir(DEVTMPFS_ROOT, 0755);
+    ret = vfs_mkdir(NULL, DEVTMPFS_ROOT, 0755);
     if (ret != 0 && ret != -EEXIST)
         klog_warn("DEVTMPFS", "no /dev directory on the root filesystem");
     ret = vfs_mount("devtmpfs", DEVTMPFS_ROOT, "devtmpfs", NULL);

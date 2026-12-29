@@ -19,6 +19,7 @@
 #include <ir0/console.h>
 #include <ir0/copy_user.h>
 #include <ir0/cred.h>
+#include <ir0/dcache.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/file.h>
@@ -193,47 +194,19 @@ void fsnotify_prepare(struct inode *inode, struct fsnotify_obj *obj)
 	obj->valid = 1;
 }
 
-/* fsnotify_prepare() of what @path names now, if anything. */
-static void fsnotify_find(const char *path, struct fsnotify_obj *obj)
+/* The event @event for the entry @name of the directory @dir. */
+static void fsnotify_entry(const struct inode *dir, const char *name,
+			   uint32_t event, uint32_t cookie)
 {
-	struct inode *inode = NULL;
+	inotify_event(dir->i_sb, dir->i_ino, event, cookie, name, 0);
+}
 
+void fsnotify_create(struct inode *dir, const char *name, struct inode *inode)
+{
 	if (inotify_active())
-		(void)vfs_lookup_inode(path, &inode);
-	fsnotify_prepare(inode, obj);
-	iput(inode);
-}
-
-/* The event @event for the entry @path in its directory. */
-static void fsnotify_parent(const char *path, uint32_t event, uint32_t cookie)
-{
-	const char *slash = strrchr(path, '/');
-	struct fsnotify_obj dir;
-	char *parent;
-	size_t n;
-
-	if (!slash || !slash[1])
-		return;
-	n = slash == path ? 1 : (size_t)(slash - path);
-	parent = kmalloc(n + 1);
-	if (!parent)
-		return;
-	memcpy(parent, path, n);
-	parent[n] = 0;
-	fsnotify_find(parent, &dir);
-	kfree(parent);
-	if (dir.valid)
-		inotify_event(dir.sb, dir.ino, event, cookie, slash + 1, 0);
-}
-
-void fsnotify_create(const char *path)
-{
-	struct fsnotify_obj obj;
-
-	if (!inotify_active())
-		return;
-	fsnotify_find(path, &obj);
-	fsnotify_parent(path, IN_CREATE | (obj.isdir ? IN_ISDIR : 0), 0);
+		fsnotify_entry(dir, name, IN_CREATE |
+			       (inode && S_ISDIR(inode->i_mode) ? IN_ISDIR : 0),
+			       0);
 }
 
 /* @obj lost a name: IN_ATTRIB while it has others, else IN_DELETE_SELF. */
@@ -245,16 +218,18 @@ static void fsnotify_unlinked(const struct fsnotify_obj *obj)
 		inotify_event(obj->sb, obj->ino, IN_DELETE_SELF, 0, NULL, 1);
 }
 
-void fsnotify_remove(const char *path, const struct fsnotify_obj *obj)
+void fsnotify_remove(struct inode *dir, const char *name,
+		     const struct fsnotify_obj *obj)
 {
 	if (!obj->valid)
 		return;
-	fsnotify_parent(path, IN_DELETE | (obj->isdir ? IN_ISDIR : 0), 0);
+	fsnotify_entry(dir, name, IN_DELETE | (obj->isdir ? IN_ISDIR : 0), 0);
 	fsnotify_unlinked(obj);
 }
 
-void fsnotify_move(const char *from, const char *to,
-		   const struct fsnotify_obj *obj, const struct fsnotify_obj *old)
+void fsnotify_move(struct inode *fromdir, const char *from, struct inode *todir,
+		   const char *to, const struct fsnotify_obj *obj,
+		   const struct fsnotify_obj *old)
 {
 	uint32_t dir;
 	uint32_t cookie;
@@ -266,36 +241,48 @@ void fsnotify_move(const char *from, const char *to,
 	cookie = ++inotify_cookie ? inotify_cookie : ++inotify_cookie;
 	ir0_spin_unlock_irqrestore(&inotify_lock, flags);
 	dir = obj->isdir ? IN_ISDIR : 0;
-	fsnotify_parent(from, IN_MOVED_FROM | dir, cookie);
-	fsnotify_parent(to, IN_MOVED_TO | dir, cookie);
+	fsnotify_entry(fromdir, from, IN_MOVED_FROM | dir, cookie);
+	fsnotify_entry(todir, to, IN_MOVED_TO | dir, cookie);
 	inotify_event(obj->sb, obj->ino, IN_MOVE_SELF, 0, NULL, 0);
 	if (old && old->valid)
 		fsnotify_unlinked(old);
 }
 
-void fsnotify_change(const char *path, struct inode *inode, uint32_t event)
+void fsnotify_dentry(struct dentry *dentry, uint32_t event)
 {
-	struct fsnotify_obj obj;
+	const struct inode *inode = dentry->d_inode;
+	const struct dentry *dir;
 
-	if (!inotify_active() || !path)
+	if (!inotify_active() || !inode)
 		return;
-	if (inode)
-	{
-		obj.sb = inode->i_sb;
-		obj.ino = inode->i_ino;
-		obj.isdir = S_ISDIR(inode->i_mode);
-		obj.valid = 1;
-	}
-	else
-	{
-		fsnotify_find(path, &obj);
-	}
-	if (!obj.valid)
-		return;
-	if (obj.isdir)
+	if (S_ISDIR(inode->i_mode))
 		event |= IN_ISDIR;
-	inotify_event(obj.sb, obj.ino, event, 0, NULL, 0);
-	fsnotify_parent(path, event, 0);
+	inotify_event(inode->i_sb, inode->i_ino, event, 0, NULL, 0);
+	/* A rename() gives it another directory and another name. */
+	rcu_read_lock();
+	dir = READ_ONCE(dentry->d_parent);
+	if (dir && !d_is_dead(dentry))
+		fsnotify_entry(dir->d_inode, dentry->d_name, event, 0);
+	rcu_read_unlock();
+}
+
+void fsnotify_path(const char *path, uint32_t event)
+{
+	struct path file;
+
+	if (!inotify_active())
+		return;
+	if (kern_path(path, &file) == 0)
+		fsnotify_dentry(file.dentry, event);
+	path_put(&file);
+}
+
+void fsnotify_file(const struct vfs_file *f, uint32_t event)
+{
+	if (f->f_dentry)
+		fsnotify_dentry(f->f_dentry, event);
+	else if (f->inode && inotify_active())
+		inotify_event(f->inode->i_sb, f->inode->i_ino, event, 0, NULL, 0);
 }
 
 void fsnotify_ino(const struct super_block *sb, ino_t dir, const char *name,
@@ -508,7 +495,7 @@ int64_t sys_inotify_add_watch(int fd, const char *pathname, uint32_t mask)
 	struct inode *inode;
 	unsigned long flags;
 	struct file *f;
-	char *path;
+	struct path path;
 	int64_t ret;
 	int err;
 
@@ -522,20 +509,20 @@ int64_t sys_inotify_add_watch(int fd, const char *pathname, uint32_t mask)
 		return err;
 	g = f->private_data;
 	/* Linux inotify_find_inode(): the lookup of stat(2), then read access. */
-	path = kmalloc(VFS_PATH_MAX);
-	ret = path ? ir0_resolve_user_path(pathname, path, VFS_PATH_MAX) : -ENOMEM;
-	if (ret >= 0 && !(mask & IN_DONT_FOLLOW))
-		ret = vfs_follow_symlinks(path, VFS_PATH_MAX);
-	if (ret >= 0)
-		ret = vfs_permission(path, ACCESS_READ, ir0_current_cred());
-	if (ret >= 0)
-		ret = vfs_lookup_inode(path, &inode);
-	kfree(path);
+	ret = user_path_at(IR0_AT_FDCWD, pathname,
+			   (mask & IN_DONT_FOLLOW) ? IR0_AT_SYMLINK_NOFOLLOW : 0,
+			   &path);
+	if (ret == 0)
+		ret = vfs_permission(&path, ACCESS_READ, ir0_current_cred());
 	if (ret < 0)
 	{
+		path_put(&path);
 		fput(f);
 		return ret;
 	}
+	inode = path.dentry->d_inode;
+	ihold(inode);
+	path_put(&path);
 	if ((mask & IN_ONLYDIR) && !S_ISDIR(inode->i_mode))
 	{
 		iput(inode);

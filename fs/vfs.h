@@ -211,13 +211,6 @@ struct stat_mount
     int root; /* the file is the root of that mount */
 };
 
-/*
- * stat(2) of the global @name in one path walk that checks search permission
- * (Linux vfs_statx()). A last symlink is followed if @follow. @name becomes
- * the resolved name, VFS_PATH_MAX bytes; @mnt may be NULL.
- */
-int vfs_statx(char *name, int follow, stat_t *buf, struct stat_mount *mnt);
-
 /* umount2(2) flags (linux/fs.h). */
 #define IR0_MNT_FORCE       1 /* no type of IR0 has requests to abort */
 #define IR0_MNT_DETACH      2 /* out of the tree now, gone when unused */
@@ -355,15 +348,16 @@ int vfs_sync(void);
  * the caller's, who looks the name up first: one that became special since
  * is ESTALE, and the caller looks again (Linux do_filp_open()).
  */
-int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out);
+int vfs_open(const struct path *dir, const char *name, int flags, mode_t mode,
+	     struct vfs_file **out);
 /*
  * open(2) O_TMPFILE (Linux do_tmpfile()): an unnamed regular file with
- * @mode (umask applied) on the filesystem of directory @path, opened with
+ * @mode (umask applied) on the filesystem of directory @name, opened with
  * @flags. EOPNOTSUPP where the filesystem has no i_op->tmpfile. Without
  * IR0_O_EXCL in @flags, vfs_link_inode() may give it a name.
  */
-int vfs_tmpfile(const char *path, int flags, mode_t mode,
-                struct vfs_file **out);
+int vfs_tmpfile(const struct path *dir, const char *name, int flags, mode_t mode,
+		struct vfs_file **out);
 int vfs_read(struct vfs_file *f, char *buf, size_t count);
 struct iov_iter;
 /*
@@ -387,64 +381,51 @@ int vfs_ftruncate(struct vfs_file *f, size_t length);
 int vfs_fallocate(struct vfs_file *f, int mode, uint64_t offset, uint64_t len);
 off_t vfs_lseek(struct vfs_file *f, off_t offset, int whence);
 
-/* Path operations */
+/*
+ * What makes, removes or moves a name takes it and the directory it begins at
+ * (TASK_PATH, <ir0/fs_struct.h>); what looks at a file or changes it takes the
+ * file, found once by filename_lookup(). @path is the kernel's own, from the
+ * root of the namespace.
+ */
+struct path;
 int vfs_stat(const char *path, stat_t *buf);
 /*
- * Kernel getxattr without the syscall permission check. Used by
- * inode_permission() for system.posix_acl_access. -ENODATA when missing.
+ * open(2) of what is no plain file goes by names. vfs_resolve_dirs(): @name of
+ * @dir with every directory resolved, the last component as it is.
+ * vfs_follow_symlinks(): the resolved @path with its last symlink followed; a
+ * missing last component keeps its name.
  */
-ssize_t vfs_getxattr_kernel(const char *path, const char *name, void *value,
-			    size_t size);
-/*
- * Resolve every symlink in the absolute @path (@size bytes), the last
- * component's included, the way the path walk does: their targets are
- * walked from the directory holding each link, ".." physically. A
- * missing last component keeps its name. ELOOP after VFS_MAXSYMLINKS;
- * other lookup errors leave @path as is for the operation to report.
- */
+int vfs_resolve_dirs(const struct path *dir, const char *name, char *out,
+		     size_t out_sz);
 int vfs_follow_symlinks(char *path, size_t size);
-/*
- * @path with every directory resolved (symlinks, "..", mounts) and the
- * last component kept as is; @path itself when the walk fails, so the
- * caller reports the error the way it always has. -ENAMETOOLONG when the
- * name does not fit @out_sz, else 0.
- */
-int vfs_resolve_dirs(const char *path, char *out, size_t out_sz);
 
-
-/*
- * Linux may_lookup(): search permission on every directory before the
- * final component. Missing is ENOENT, a non-directory is ENOTDIR, and a
- * directory without search is EACCES. Call before the final name is
- * looked up, so a denied search is not reported as ENOENT.
- */
-int vfs_check_dir_traverse(const char *path);
 struct ir0_statfs;
-int vfs_mkdir(const char *path, int mode);
-int vfs_unlink(const char *path);
-int vfs_rmdir(const char *path);
+int vfs_mkdir(const struct path *dir, const char *name, int mode);
+int vfs_unlink(const struct path *dir, const char *name);
+int vfs_rmdir(const struct path *dir, const char *name);
 /*
  * /proc/sys/fs/protected_hardlinks: with 1, only the owner of a file links it,
  * or who may read and write it when it is a plain one. As Linux, 0 at boot.
  */
 extern int sysctl_protected_hardlinks;
-int vfs_link(const char *oldpath, const char *newpath);
 /*
- * Linux vfs_link() for the inode of an open file (linkat(2) with
- * AT_EMPTY_PATH or through /proc/<pid>/fd/<n>): the name @newpath for
- * @inode. A file with no name left is ENOENT unless it is a linkable
- * O_TMPFILE file; EPERM when the filesystem cannot (no i_op->link).
+ * Linux vfs_link(): one more name, @name from @dir on, for @inode. A file with
+ * no name left is ENOENT unless it is a linkable O_TMPFILE file; EPERM when
+ * the filesystem cannot (no i_op->link).
  */
-int vfs_link_inode(struct inode *inode, const char *newpath);
-int vfs_rename(const char *oldpath, const char *newpath);
-int vfs_symlink(const char *target, const char *linkpath);
+int vfs_link_inode(struct inode *inode, const struct path *dir,
+		   const char *name);
+int vfs_rename(const struct path *olddir, const char *oldname,
+	       const struct path *newdir, const char *newname);
+int vfs_symlink(const char *target, const struct path *dir, const char *name);
 /*
- * mknod(2) of a regular file, FIFO, socket or device node @path: @mode
+ * mknod(2) of a regular file, FIFO, socket or device node @name: @mode
  * holds the type and the permissions, the umask already applied. EEXIST,
  * EROFS, EACCES when the directory may not be written, or EPERM when the
  * filesystem stores no such node.
  */
-int vfs_mknod(const char *path, mode_t mode, dev_t rdev);
+int vfs_mknod(const struct path *dir, const char *name, mode_t mode,
+	      dev_t rdev);
 /*
  * The inode @path names, its last symlink not followed, with a reference
  * (iput() it): 0 and *@out NULL when the path is on a filesystem without
@@ -464,48 +445,36 @@ int vfs_kern_mknod(const char *path, mode_t mode, dev_t rdev, uid_t uid,
 int vfs_kern_unlink(const char *path);
 /* The kernel's own symlink @path -> @target (Linux init_symlink()); EEXIST. */
 int vfs_kern_symlink(const char *target, const char *path);
-int vfs_readlink(const char *path, char *buf, size_t buflen);
+int vfs_readlink(const struct path *link, char *buf, size_t buflen);
 int vfs_readdir(const char *path, struct vfs_dirent *entries, int max);
 /*
  * The same of the open directory @f, whatever its name is by now (Linux
  * iterate_dir()): open(2) asked for the permission. -ENOENT once removed.
  */
 int vfs_iterate_dir(struct vfs_file *f, struct vfs_dirent *entries, int max);
-int vfs_chown(const char *path, uid_t owner, gid_t group);
-int vfs_chmod(const char *path, mode_t mode);
-/*
- * fchown(2)/fchmod(2) of open file @f: its inode when the backend changes
- * attributes by inode (a file with no name included), else its path.
- */
+int vfs_chown(const struct path *file, uid_t owner, gid_t group);
+int vfs_chmod(const struct path *file, mode_t mode);
+/* fchown(2) and fchmod(2): of the inode, which may have no name left. */
 int vfs_fchown(struct vfs_file *f, uid_t owner, gid_t group);
 int vfs_fchmod(struct vfs_file *f, mode_t mode);
-int vfs_truncate(const char *path, size_t length);
-int vfs_utimens(const char *path, const struct timespec times[2]);
+int vfs_truncate(const struct path *file, size_t length);
+int vfs_utimens(const struct path *file, const struct timespec times[2]);
 /*
- * swapon(2): the disk of the file @path, a name with no symlinks, and where
- * its pages are on it. -EINVAL when its filesystem has no swap files. The
- * caller frees @out after success.
- */
-int vfs_map_swap_extents(const char *path, struct ir0_swap_extents *out,
-			 dev_t *dev);
-
-/*
- * Linux inode_permission() after the lookup: may @cred access the file
- * @path names (its last symlink not followed) for @access (ACCESS_*
- * bits; 0 only checks that it exists)? 0, -EACCES or the lookup error.
+ * May @cred access @file for @access, ACCESS_* bits? 0 or -EACCES.
  */
 struct ir0_task_cred;
-int vfs_permission(const char *path, int access,
+int vfs_permission(const struct path *file, int access,
                    const struct ir0_task_cred *cred);
 
 
 /*
- * Open the program @path for execve(2) (Linux do_open_execat()): a regular
+ * Open the program @name for execve(2) (Linux do_open_execat()): a regular
  * file the caller may execute, else -EACCES. What it names is settled here,
  * once; (*out)->path is the file itself, no symlink. Until vfs_close() nobody
  * opens the file to write; -ETXTBSY when someone has.
  */
-int vfs_open_exec(const char *path, struct vfs_file **out);
+int vfs_open_exec(const struct path *dir, const char *name,
+		  struct vfs_file **out);
 /* @f no longer keeps others from writing its file (or from running it). */
 void vfs_allow_write(struct vfs_file *f);
 

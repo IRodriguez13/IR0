@@ -19,12 +19,20 @@
 #include <ir0/capability.h>
 #include <ir0/blockdev.h>
 #include <ir0/buffer.h>
+#include <ir0/dcache.h>
+#include <ir0/fcntl.h>
 #include <ir0/filemap.h>
+#include <ir0/fs_struct.h>
+#include <ir0/inode.h>
 #include <ir0/kmem.h>
 #include <string.h>
 
-/* The header of the file @path, with all that was written to it on the disk. */
-static int swap_file_header(const char *path, struct ir0_swap_header_info *info)
+/*
+ * The header of @inode, called @path, with all that was written to it on the
+ * disk. -EINVAL when another file took the name meanwhile.
+ */
+static int swap_file_header(const char *path, struct inode *inode,
+			    struct ir0_swap_header_info *info)
 {
 	struct vfs_file *file = NULL;
 	char *page;
@@ -33,11 +41,13 @@ static int swap_file_header(const char *path, struct ir0_swap_header_info *info)
 	page = kmalloc(IR0_SWAP_PAGE_SIZE);
 	if (!page)
 		return -ENOMEM;
-	rc = vfs_open(path, IR0_O_RDWR, 0, &file);
+	rc = vfs_open(NULL, path, IR0_O_RDWR, 0, &file);
 	if (rc == 0)
 	{
-		(void)filemap_writeback(file->inode);
-		rc = vfs_pread(file, page, IR0_SWAP_PAGE_SIZE, 0);
+		/* Pages that wait to be written would go over the area later. */
+		rc = file->inode == inode ? filemap_writeback(inode) : -EINVAL;
+		if (rc == 0)
+			rc = vfs_pread(file, page, IR0_SWAP_PAGE_SIZE, 0);
 		vfs_close(file);
 		if (rc >= 0)
 			rc = rc == (int)IR0_SWAP_PAGE_SIZE ?
@@ -63,20 +73,23 @@ static int swap_disk_header(dev_t dev, struct ir0_swap_header_info *info)
 	return rc;
 }
 
-/* Linux setup_swap_map_and_extents(): the pages the file has together. */
-static int swap_file_on(const char *path, const stat_t *st, int flags)
+/* Linux setup_swap_map_and_extents(): the pages @inode, marked, has together. */
+static int swap_file_install(const char *path, struct inode *inode, int flags)
 {
 	struct ir0_swap_header_info hdr;
 	struct ir0_swap_extents extents;
 	dev_t dev = 0;
+	stat_t st;
 	int rc;
 
-	rc = swap_file_header(path, &hdr);
+	rc = swap_file_header(path, inode, &hdr);
+	if (rc >= 0)
+		rc = inode_stat(inode, &st);
 	if (rc < 0)
 		return rc;
-	if ((uint64_t)st->st_size / IR0_SWAP_PAGE_SIZE <= hdr.last_page)
+	if ((uint64_t)st.st_size / IR0_SWAP_PAGE_SIZE <= hdr.last_page)
 		return -EINVAL;
-	rc = vfs_map_swap_extents(path, &extents, &dev);
+	rc = inode_map_swap_extents(inode, &extents, &dev);
 	if (rc < 0)
 		return rc;
 	if (extents.pages <= hdr.last_page)
@@ -84,10 +97,22 @@ static int swap_file_on(const char *path, const stat_t *st, int flags)
 	/* From here on the pages of the area go past the cache. */
 	rc = invalidate_bdev(dev);
 	if (rc >= 0)
-		rc = ir0_swap_area_install(path, IR0_SWAP_KIND_FILE, flags, dev,
-					   extents.list, extents.count,
-					   hdr.last_page);
+		rc = ir0_swap_area_install(path, inode, flags, dev, extents.list,
+					   extents.count, hdr.last_page);
 	ir0_swap_extents_free(&extents);
+	return rc;
+}
+
+/* Marked first: its size and its blocks stay from before they are looked at. */
+static int swap_file_on(const char *path, struct inode *inode, int flags)
+{
+	int rc = inode_set_swapfile(inode);
+
+	if (rc != 0)
+		return rc;
+	rc = swap_file_install(path, inode, flags);
+	if (rc < 0)
+		inode_clear_swapfile(inode);
 	return rc;
 }
 
@@ -98,66 +123,84 @@ static const char *swap_block_name(const char *path)
 	return path;
 }
 
+/* The file @user_path is, and in @name what it is called. */
+static int swap_path_at(const char *user_path, struct path *file, char *name,
+			size_t size)
+{
+	int rc = user_path_at(IR0_AT_FDCWD, user_path, 0, file);
+
+	if (rc == 0)
+		rc = d_absolute_path(file, name, size);
+	return rc < 0 ? rc : 0;
+}
+
+/* @name is the disk @file. */
+static int swap_disk_on(const char *name, int flags)
+{
+	struct ir0_swap_extent whole = { 0, 0, 0 };
+	struct ir0_swap_header_info hdr;
+	struct ir0_block_info binfo;
+	uint64_t device_pages;
+	dev_t dev;
+	int rc;
+
+	dev = ir0_block_lookup_by_name(swap_block_name(name));
+	if (!dev || ir0_block_get_info(dev, &binfo) != 0)
+		return -ENODEV;
+	rc = invalidate_bdev(dev);
+	if (rc >= 0)
+		rc = swap_disk_header(dev, &hdr);
+	if (rc < 0)
+		return rc;
+	device_pages = binfo.sector_count / 8ULL;
+	if (device_pages <= hdr.last_page)
+		return -EINVAL;
+	whole.nr_pages = hdr.last_page + 1U;
+	return ir0_swap_area_install(name, NULL, flags, dev, &whole, 1,
+				     hdr.last_page);
+}
+
 int64_t sys_swapon(const char *user_path, int flags)
 {
-	char resolved[256];
+	char name[256];
+	struct path file;
 	stat_t st;
-	struct ir0_swap_header_info hdr;
-	struct ir0_swap_extent whole = { 0, 0, 0 };
-	dev_t dev;
 	int rc;
 
 	if (!process_get_current() || !capable(CAP_SYS_ADMIN))
 		return -EPERM;
-	if (!user_path)
-		return -EFAULT;
-	rc = ir0_resolve_user_path(user_path, resolved, sizeof(resolved));
-	if (rc >= 0)
-		rc = vfs_follow_symlinks(resolved, sizeof(resolved));
-	if (rc < 0)
-		return rc;
-	if (vfs_stat(resolved, &st) != 0)
-		return -ENOENT;
-	if (S_ISBLK(st.st_mode))
-	{
-		struct ir0_block_info binfo;
-		uint64_t device_pages;
-
-		dev = ir0_block_lookup_by_name(swap_block_name(resolved));
-		if (!dev)
-			return -ENODEV;
-		if (ir0_block_get_info(dev, &binfo) != 0)
-			return -ENODEV;
-		rc = invalidate_bdev(dev);
-		if (rc >= 0)
-			rc = swap_disk_header(dev, &hdr);
-		if (rc < 0)
-			return rc;
-		device_pages = binfo.sector_count / 8ULL;
-		if (device_pages <= hdr.last_page)
-			return -EINVAL;
-		whole.nr_pages = hdr.last_page + 1U;
-		return ir0_swap_area_install(resolved, IR0_SWAP_KIND_BLOCK, flags,
-					     dev, &whole, 1, hdr.last_page);
-	}
-	if (S_ISREG(st.st_mode))
-		return swap_file_on(resolved, &st, flags);
-	return -EINVAL;
+	rc = swap_path_at(user_path, &file, name, sizeof(name));
+	if (rc == 0)
+		rc = inode_stat(file.dentry->d_inode, &st);
+	if (rc == 0 && S_ISBLK(st.st_mode))
+		rc = swap_disk_on(name, flags);
+	else if (rc == 0)
+		rc = S_ISREG(st.st_mode)
+			     ? swap_file_on(name, file.dentry->d_inode, flags)
+			     : -EINVAL;
+	path_put(&file);
+	return rc;
 }
 
 int64_t sys_swapoff(const char *user_path)
 {
-	char resolved[256];
+	struct inode *inode = NULL;
+	char name[256];
+	struct path file;
 	int rc;
 
 	if (!process_get_current() || !capable(CAP_SYS_ADMIN))
 		return -EPERM;
-	if (!user_path)
-		return -EFAULT;
-	rc = ir0_resolve_user_path(user_path, resolved, sizeof(resolved));
-	if (rc >= 0)
-		rc = vfs_follow_symlinks(resolved, sizeof(resolved));
-	if (rc < 0)
-		return rc;
-	return ir0_swap_area_remove(resolved);
+	rc = swap_path_at(user_path, &file, name, sizeof(name));
+	if (rc == 0)
+	{
+		if (S_ISREG(file.dentry->d_inode->i_mode))
+			inode = file.dentry->d_inode;
+		rc = ir0_swap_area_remove(name, inode);
+	}
+	/* Only one swapoff(2) of an area removes it. */
+	if (rc == 0 && inode)
+		inode_clear_swapfile(inode);
+	path_put(&file);
+	return rc;
 }

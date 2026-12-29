@@ -17,7 +17,7 @@ flowchart TD
     DEVFS[devfs nodes + ops]
   end
 
-  subgraph vfs [VFS router fs/vfs.c]
+  subgraph vfs [VFS router fs/vfs_namei.c]
     VAL[validate_path]
     MOUNT[find_mount longest prefix]
     OPS[vfs_ops dispatch]

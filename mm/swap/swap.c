@@ -209,7 +209,15 @@ static void area_free_meta(struct ir0_swap_area *a)
 	memset(a, 0, sizeof(*a));
 }
 
-int ir0_swap_area_install(const char *path, int kind, int flags, dev_t dev,
+/* Is @a the area on the file @file, or without one on the disk called @path? */
+static bool area_is(const struct ir0_swap_area *a, const char *path,
+		    const struct inode *file)
+{
+	return a->used && a->file == file && (file || strcmp(a->path, path) == 0);
+}
+
+int ir0_swap_area_install(const char *path, const struct inode *file, int flags,
+			  dev_t dev,
 			  const struct ir0_swap_extent *extents, size_t nextent,
 			  uint32_t last_page)
 {
@@ -220,8 +228,6 @@ int ir0_swap_area_install(const char *path, int kind, int flags, dev_t dev,
 	int rc;
 
 	if (!path || path[0] == '\0' || !extents || nextent == 0)
-		return -EINVAL;
-	if (kind != IR0_SWAP_KIND_BLOCK && kind != IR0_SWAP_KIND_FILE)
 		return -EINVAL;
 	if (last_page == 0 || last_page >= IR0_SWAP_MAX_PAGES)
 		return -EINVAL;
@@ -234,7 +240,7 @@ int ir0_swap_area_install(const char *path, int kind, int flags, dev_t dev,
 	irq_flags = ir0_spin_lock_irqsave(&swap_area_lock);
 	for (i = 0; i < IR0_SWAP_MAX_AREAS; i++)
 	{
-		if (g_areas[i].used && strcmp(g_areas[i].path, path) == 0)
+		if (area_is(&g_areas[i], path, file))
 		{
 			ir0_spin_unlock_irqrestore(&swap_area_lock, irq_flags);
 			return -EBUSY;
@@ -271,7 +277,7 @@ int ir0_swap_area_install(const char *path, int kind, int flags, dev_t dev,
 	memset(slot->state, 0, (size_t)last_page + 1U);
 	bitmap_set(slot->bitmap, 0);
 	slot->refs[0] = 1;
-	slot->kind = kind;
+	slot->file = file;
 	slot->prio = (flags & SWAP_FLAG_PREFER) ? (flags & SWAP_FLAG_PRIO_MASK) :
 						 --least_priority;
 	slot->dev = dev;
@@ -290,7 +296,7 @@ int ir0_swap_area_install(const char *path, int kind, int flags, dev_t dev,
 	return 0;
 }
 
-int ir0_swap_area_remove(const char *path)
+int ir0_swap_area_remove(const char *path, const struct inode *file)
 {
 	unsigned long irq_flags;
 	unsigned i;
@@ -301,7 +307,7 @@ int ir0_swap_area_remove(const char *path)
 	irq_flags = ir0_spin_lock_irqsave(&swap_area_lock);
 	for (i = 0; i < IR0_SWAP_MAX_AREAS; i++)
 	{
-		if (!g_areas[i].used || strcmp(g_areas[i].path, path) != 0)
+		if (!area_is(&g_areas[i], path, file))
 			continue;
 		if (g_areas[i].draining)
 		{
@@ -339,27 +345,6 @@ int ir0_swap_area_remove(const char *path)
 	}
 	ir0_spin_unlock_irqrestore(&swap_area_lock, irq_flags);
 	return -EINVAL;
-}
-
-int ir0_swap_path_busy(const char *path)
-{
-	unsigned long irq_flags;
-	unsigned i;
-	int busy = 0;
-
-	if (!path)
-		return 0;
-	irq_flags = ir0_spin_lock_irqsave(&swap_area_lock);
-	for (i = 0; i < IR0_SWAP_MAX_AREAS; i++)
-	{
-		if (g_areas[i].used && strcmp(g_areas[i].path, path) == 0)
-		{
-			busy = 1;
-			break;
-		}
-	}
-	ir0_spin_unlock_irqrestore(&swap_area_lock, irq_flags);
-	return busy;
 }
 
 /*
@@ -624,7 +609,7 @@ int ir0_swap_format_proc(char *buf, size_t count)
 
 		if (!g_areas[i].used)
 			continue;
-		type = g_areas[i].kind == IR0_SWAP_KIND_FILE ? "file" : "partition";
+		type = g_areas[i].file ? "file" : "partition";
 		off = swap_append(buf, count, off, g_areas[i].path);
 		off = swap_append(buf, count, off, "\t");
 		off = swap_append(buf, count, off, type);

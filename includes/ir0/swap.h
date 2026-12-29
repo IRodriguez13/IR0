@@ -34,13 +34,6 @@ struct mm_struct;
 #define SWAP_FLAG_PRIO_MASK 0x7fff
 #define SWAP_FLAG_PRIO_SHIFT 0
 
-enum ir0_swap_kind
-{
-	IR0_SWAP_KIND_NONE = 0,
-	IR0_SWAP_KIND_BLOCK,
-	IR0_SWAP_KIND_FILE
-};
-
 /* @nr_pages pages of an area, from @file_page on, together on the disk. */
 struct ir0_swap_extent
 {
@@ -95,12 +88,16 @@ int ir0_swap_extents_build(struct ir0_swap_extents *out,
 			   const struct ir0_swap_file *file);
 void ir0_swap_extents_free(struct ir0_swap_extents *extents);
 
-/* Copies @extents, that say where pages 0 to @last_page are. */
-int ir0_swap_area_install(const char *path, int kind, int flags, dev_t dev,
+struct inode;
+/*
+ * An area on the swap file @file, which is what it is known by, or with NULL on
+ * the disk @path. Copies @extents, that say where pages 0 to @last_page are.
+ */
+int ir0_swap_area_install(const char *path, const struct inode *file, int flags,
+			  dev_t dev,
 			  const struct ir0_swap_extent *extents, size_t nextent,
 			  uint32_t last_page);
-int ir0_swap_area_remove(const char *path);
-int ir0_swap_path_busy(const char *path);
+int ir0_swap_area_remove(const char *path, const struct inode *file);
 
 /*
  * Up to @count free slots in a row of the highest-priority area: the

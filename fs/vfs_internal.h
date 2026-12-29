@@ -18,6 +18,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <ir0/fs_struct.h>
 #include <ir0/cleanup.h>
 #include <ir0/fsnotify.h>
 #include "vfs.h"
@@ -158,22 +159,16 @@ int propagate_mnt(struct vfs_mount *const *tree, size_t n);
  */
 void propagate_umount(const struct vfs_mount *parent, const struct dentry *dentry);
 
-/* Change what @ia names of the file @path, a symlink itself, and say so. */
-int vfs_setattr(const char *path, const struct iattr *ia);
-
-/* Path helpers (vfs.c). */
-int vfs_validate_path(const char *path);
 
 /*
- * Path walk (Linux fs/namei.c), vfs_namei.c. vfs_path_walk() resolves the
- * absolute @path one component at a time through the dentry cache:
- * ".", "..", mount points and symlinks (at most
- * VFS_MAXSYMLINKS per walk, then ELOOP). Every mounted filesystem has
- * inode_operations.lookup and a root dentry.
+ * Path walk (Linux fs/namei.c), vfs_namei.c. vfs_path_walk() resolves a name
+ * one component at a time through the dentry cache: ".", "..", mount points
+ * and symlinks (at most VFS_MAXSYMLINKS per walk, then ELOOP). Where it stands
+ * is a dentry and its mount, never a name. Every mounted filesystem has
+ * inode_operations.lookup and a root dentry. <ir0/fs_struct.h> has the flags
+ * for everybody.
  */
-#define LOOKUP_FOLLOW 1u /* follow a symlink in the last component */
 #define LOOKUP_PARENT 2u /* stop at the directory of the last component */
-#define LOOKUP_PERM   4u /* search (exec) on every directory, may_lookup() */
 #define LOOKUP_CACHED 8u /* cached names only; -EAGAIN at the first miss */
 /*
  * vfs_name_get(): the caller goes on to vfs_name_lock(), so a last name that
@@ -187,9 +182,8 @@ int vfs_validate_path(const char *path);
 #define LOOKUP_RCU    32u
 /* For umount(2): not a use of the mount, MNT_EXPIRE (Linux mntput_no_expire()) */
 #define LOOKUP_NO_EXPIRE 64u
-
-/* Directories one walk can stand in (the ".." stack). */
-#define NAMEI_DEPTH 256
+/* mount_path() */
+#define LOOKUP_DOWN 128u
 
 struct dentry;
 struct nd_walk;
@@ -207,37 +201,31 @@ enum last_type
 struct nameidata
 {
 	/*
-	 * Resolved absolute path of the result (LOOKUP_PARENT: its parent),
-	 * VFS_PATH_MAX bytes on the heap: valid until vfs_path_release(),
-	 * NULL when the walk could not allocate it.
-	 */
-	char *path;
-	/* LOOKUP_PARENT: the last component, "" unless last_type is LAST_NORM. */
-	char last[VFS_NAME_MAX + 1];
-	/*
-	 * The result with a reference: the file (NULL when it does not
-	 * exist), or with LOOKUP_PARENT its directory.
+	 * Where the walk stands, then its result, with references: the file, a
+	 * free name (no d_inode, -ENOENT), or with LOOKUP_PARENT the directory
+	 * of the last component. NULL after another error.
 	 */
 	struct dentry *dentry;
-	/* The mount @dentry was found in, with a reference (Linux path.mnt). */
 	struct vfs_mount *mnt;
-	enum last_type last_type;
-	/* Walk state. */
+	/* Walk state. The root of the task; no dentry: the namespace's. */
+	struct path root;
 	unsigned int flags;
 	unsigned int links;
-	int depth;
 	/* Without references: what d_seq_retry() and mount_seq_retry() ask. */
 	int rcu;
 	unsigned int d_seq;
 	unsigned int m_seq;
-	/* The path buffers and the directory stack (heap, PATH_MAX names). */
+	/* Names, on the heap. */
 	struct nd_walk *w;
+	enum last_type last_type;
+	/* LOOKUP_PARENT: the last component, "" unless last_type is LAST_NORM. */
+	char last[VFS_NAME_MAX + 1];
 };
 
-int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd);
+/* @name from @dir on, as filename_lookup(). */
+int vfs_path_walk(const struct path *dir, const char *name, unsigned int flags,
+		  struct nameidata *nd);
 void vfs_path_release(struct nameidata *nd);
-/* nd->path joined with nd->last (the full resolved name) into @out. */
-int vfs_path_join_last(const struct nameidata *nd, char *out, size_t out_sz);
 
 /*
  * A name of a directory and what it refers to, found in one walk; every
@@ -247,7 +235,6 @@ struct vfs_name
 {
 	struct nameidata nd;	/* LOOKUP_PARENT: the directory */
 	struct dentry *dentry;	/* what is there; no d_inode: the name is free */
-	const char *path;	/* the whole resolved name, in nd's buffers */
 	struct vfs_mount *mounted; /* what covers it, with a reference */
 	bool locked;		/* vfs_name_lock() */
 	struct dentry *stale;	/* what @dentry was before that */
@@ -258,11 +245,14 @@ struct vfs_name
 };
 
 /*
- * Find @path, a last symlink not followed. With LOOKUP_PERM in @flags it
- * takes search permission. 0 for a free name too; give back what it returns,
- * errors included, with vfs_name_put().
+ * Find @name from @dir on, a last symlink not followed. With LOOKUP_PERM in
+ * @flags it takes search permission. 0 for a free name too; give back what it
+ * returns, errors included, with vfs_name_put().
  */
-int vfs_name_get(const char *path, unsigned int flags, struct vfs_name *n);
+int vfs_name_get(const struct path *dir, const char *name, unsigned int flags,
+		 struct vfs_name *n);
+/* What @n is called now, for showing, until vfs_name_put(). Or an ERR_PTR(). */
+const char *vfs_name_path(const struct vfs_name *n);
 /* Unlocks it too. */
 void vfs_name_put(struct vfs_name *n);
 /*
@@ -284,11 +274,11 @@ int vfs_name_make(struct vfs_name *n, mode_t mode, dev_t rdev, const char *targe
 /* The new @n takes after its directory (Linux inode_init_owner()). */
 int vfs_name_init_owner(const struct vfs_name *n);
 /*
- * Cut the file @inode, called @path, at @length; the caller did the checks.
+ * Cut the file @inode at @length; the caller did the checks.
  * Pages mapped past the end stay: the caller lets its locks go and calls
  * filemap_unmap_truncated().
  */
-int vfs_truncate_inode(const char *path, struct inode *inode, size_t length);
+int vfs_truncate_inode(struct inode *inode, size_t length);
 
 /*
  * The filesystem types built into this kernel, NULL-terminated, in
@@ -314,12 +304,9 @@ void mntput(struct vfs_mount *m);
  */
 int mnt_want_write(struct vfs_mount *m);
 void mnt_drop_write(struct vfs_mount *m);
-/* vfs_lookup_inode() to change what @path names, and mnt_want_write(). */
-int vfs_lookup_inode_write(const char *path, struct inode **out,
-			   struct vfs_mount **mnt);
 /*
- * The mount that shows @path, with a reference (mntput()), or NULL. For a
- * name; who has the file open has its mount.
+ * The mount that shows @path, with a reference (mntput()), or NULL. For the
+ * kernel's own name; who has the file open has its mount.
  */
 struct vfs_mount *vfs_find_mount(const char *path);
 /*
