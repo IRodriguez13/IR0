@@ -1322,16 +1322,32 @@ static bool prlimit_allowed(const process_t *p)
 }
 
 /*
- * Linux do_prlimit(): the soft and the hard limit. They are of the process:
- * each thread has a copy and they change together, under the registry lock
- * (Linux signal->rlim). @lim and @old can be NULL.
+ * The limits are of the process: each thread has a copy and they change
+ * together, under the registry lock, which the caller holds (Linux
+ * signal->rlim).
+ */
+void process_set_rlimit(process_t *p, unsigned int resource, uint64_t cur,
+			uint64_t max)
+{
+	process_t *t;
+
+	for (t = process_list; t; t = t->next)
+	{
+		if (t->tgid != p->tgid)
+			continue;
+		t->rlimits[resource].rlim_cur = cur;
+		t->rlimits[resource].rlim_max = max;
+	}
+}
+
+/*
+ * Linux do_prlimit(): the soft and the hard limit. @lim and @old can be NULL.
  */
 int64_t do_prlimit(pid_t pid, unsigned int resource, const uint64_t lim[2],
 		   uint64_t old[2])
 {
 	uint64_t was[2];
 	uint64_t flags;
-	process_t *t;
 	process_t *p __free(put_task) = NULL;
 
 	if (!process_get_current())
@@ -1362,13 +1378,8 @@ int64_t do_prlimit(pid_t pid, unsigned int resource, const uint64_t lim[2],
 		process_registry_unlock(flags);
 		return -EPERM;
 	}
-	for (t = lim ? process_list : NULL; t; t = t->next)
-	{
-		if (t->tgid != p->tgid)
-			continue;
-		t->rlimits[resource].rlim_cur = lim[0];
-		t->rlimits[resource].rlim_max = lim[1];
-	}
+	if (lim)
+		process_set_rlimit(p, resource, lim[0], lim[1]);
 	process_registry_unlock(flags);
 	if (old)
 		memcpy(old, was, sizeof(was));

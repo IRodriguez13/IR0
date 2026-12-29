@@ -437,6 +437,98 @@ int sched_rt_equal_priority(void)
 	return CONF_PASS;
 }
 
+static volatile long *cpu_limit_signals;
+
+static void on_cpu_limit(int sig)
+{
+	(void)sig;
+	(*cpu_limit_signals)++;
+}
+
+/*
+ * RLIMIT_RTTIME: a real-time task that does not sleep gets SIGXCPU at the
+ * soft limit, which grows a second each time, and dies at the hard one.
+ */
+int sched_rttime_kills(void)
+{
+	struct rlimit lim = { 200000, 1500000 };
+	volatile long *seen = shared_counter();
+	long start;
+	int status = 0;
+	long pid;
+
+	EXPECT(seen != 0, 1);
+	cpu_limit_signals = seen;
+	start = rt_now_ms();
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (rt_sigaction(SIGXCPU, on_cpu_limit, 0, 0) != 0 ||
+		    S2(SYS_setrlimit, RLIMIT_RTTIME, &lim) != 0 ||
+		    set_policy(0, POL_RR, 10) != 0)
+			rt_exit(1);
+		while (*seen == 0 && rt_now_ms() - start < WAIT_MS / 2)
+			;
+		seen[1] = rt_now_ms() - start;
+		S2(SYS_getrlimit, RLIMIT_RTTIME, &lim);
+		seen[2] = (long)lim.rlim_cur;
+		while (rt_now_ms() - start < WAIT_MS / 2)
+			;
+		rt_exit(2);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, SIGKILL);
+	EXPECT(seen[0], 2);
+	rt_diag("ms to the first signal", seen[1]);
+	EXPECT(seen[1] >= 200, 1);
+	EXPECT(seen[2], 1200000);
+	EXPECT(rt_now_ms() - start >= 1500, 1);
+	return CONF_PASS;
+}
+
+/* 0, or the step where the time counted was not that since the last sleep. */
+static int rttime_steps(volatile long *seen)
+{
+	struct rlimit lim = { 200000, RLIM_INFINITY };
+	long end;
+	int i;
+
+	if (rt_sigaction(SIGXCPU, on_cpu_limit, 0, 0) != 0 ||
+	    S2(SYS_setrlimit, RLIMIT_RTTIME, &lim) != 0)
+		return 1;
+	spin_ms(400);
+	if (*seen != 0 || set_policy(0, POL_FIFO, 10) != 0)
+		return 2;
+	for (i = 0; i < 5; i++)
+	{
+		spin_ms(100);
+		rt_sleep_ms(5);
+	}
+	if (*seen != 0)
+		return 3;
+	/* sched_yield(2) is no sleep. */
+	end = rt_now_ms() + 500;
+	while (rt_now_ms() < end)
+		S0(SYS_sched_yield);
+	return *seen == 1 ? 0 : 4;
+}
+
+/* Only a real-time task counts, and a sleep starts the count again. */
+int sched_rttime_since_sleep(void)
+{
+	int status = 0;
+	long pid;
+
+	cpu_limit_signals = shared_counter();
+	EXPECT(cpu_limit_signals != 0, 1);
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(rttime_steps(cpu_limit_signals));
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
 static long sysctl_write(const char *path, const char *text)
 {
 	long fd = S3(SYS_openat, AT_FDCWD, path, 1 /* O_WRONLY */);

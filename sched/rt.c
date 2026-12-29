@@ -17,7 +17,9 @@
 #include <ir0/clock.h>
 #include <ir0/errno.h>
 #include <ir0/mutex.h>
+#include <ir0/signals.h>
 #include <ir0/timekeeping.h>
+#include <linux/resource.h>
 
 #define TICK_USEC (USEC_PER_SEC / CONFIG_TICK_RATE_HZ)
 #define RT_PERIOD_US 1000000
@@ -183,6 +185,37 @@ int rt_tick(struct rt_rq *rt, process_t *curr, uint64_t ticks)
 		}
 	}
 	return throttled || rt_runtime_exceeded(rt);
+}
+
+/*
+ * Linux watchdog() and the real-time part of check_thread_timers(): past the
+ * soft limit SIGXCPU, and the limit grows by a second; past the hard one
+ * SIGKILL. The first tick may have been of another task, so it is not counted.
+ */
+void rt_watchdog(process_t *curr, uint64_t ticks)
+{
+	uint64_t soft = curr->rlimits[IR0_RLIMIT_RTTIME].rlim_cur;
+	uint64_t hard = curr->rlimits[IR0_RLIMIT_RTTIME].rlim_max;
+	uint64_t flags;
+	uint64_t used;
+
+	if (soft == RLIM_INFINITY || !ticks)
+		return;
+	curr->rt_timeout += (uint32_t)ticks;
+	used = (uint64_t)(curr->rt_timeout - 1) * TICK_USEC;
+	if (used < soft && used < hard)
+		return;
+	flags = process_registry_lock();
+	if (used >= hard)
+	{
+		(void)send_signal_locked(SIGKILL, NULL, curr, 1);
+	}
+	else
+	{
+		process_set_rlimit(curr, IR0_RLIMIT_RTTIME, soft + USEC_PER_SEC, hard);
+		(void)send_signal_locked(SIGXCPU, NULL, curr, 1);
+	}
+	process_registry_unlock(flags);
 }
 
 /* Boot selftest on a private queue; nothing here runs. */

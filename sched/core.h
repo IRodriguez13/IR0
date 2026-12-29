@@ -159,6 +159,11 @@ process_t *rt_pick_migratable(struct rt_rq *rt, unsigned int cpu);
 int rt_throttled(struct rt_rq *rt, uint64_t now);
 /* Charge @ticks to the running @curr; 1 when the CPU must pick again. */
 int rt_tick(struct rt_rq *rt, process_t *curr, uint64_t ticks);
+/*
+ * RLIMIT_RTTIME of the running @curr, which used @ticks more. It sends
+ * signals: no rq lock may be held.
+ */
+void rt_watchdog(process_t *curr, uint64_t ticks);
 /* The turn of an SCHED_RR task, in ticks. */
 uint64_t rr_timeslice(void);
 int rt_selftest(void);

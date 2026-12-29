@@ -467,6 +467,9 @@ int try_to_wake_up(process_t *p, unsigned int state)
 		return 0;
 	}
 	process_set_sched_state(p, PROCESS_READY);
+	/* It slept: RLIMIT_RTTIME counts from here (Linux enqueue_rt_entity()). */
+	if (!p->task.on_rq)
+		p->rt_timeout = 0;
 	/*
 	 * A task still queued has not gone to sleep yet, or runs: its state is
 	 * all it needs (Linux ttwu_runnable()). One that left its queue did it
@@ -532,6 +535,7 @@ void sched_fork(process_t *p, const process_t *parent)
 	}
 	p->sched_reset_on_fork = 0;
 	p->rt_slice = 0;
+	p->rt_timeout = 0;
 	p->sched_prio = prio_band(p);
 	p->task.on_rq = 0;
 	p->task.cpu = (uint16_t)cpu_id();
@@ -755,10 +759,12 @@ void sched_tick(uint64_t ticks)
 	unsigned long flags = rq_lock(rq);
 	process_t *curr = rq_curr(rq);
 	int over = 0;
+	int rt = 0;
 
 	if (curr && curr != rq->idle && ticks)
 	{
-		if (rt_task(curr) && curr->task.on_rq)
+		rt = rt_task(curr) && curr->task.on_rq;
+		if (rt)
 		{
 			over = rt_tick(&rq->rt, curr, ticks);
 		}
@@ -777,6 +783,8 @@ void sched_tick(uint64_t ticks)
 	if (over)
 		resched_rq(rq);
 	rq_unlock(rq, flags);
+	if (rt)
+		rt_watchdog(curr, ticks);
 }
 
 int sched_selftest(void)

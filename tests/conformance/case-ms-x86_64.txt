@@ -549,6 +549,8 @@ pty_devpts_mount 19
 pty_open_slave_as_ctty 18
 sched_rt_sysctl_files 20
 sched_rt_sysctl_obeyed 2800
+sched_rttime_kills 1700
+sched_rttime_since_sleep 1500
 select_pipe_hup_ebadf 13
 sem_info_limits 11
 sem_sleep_ends 70

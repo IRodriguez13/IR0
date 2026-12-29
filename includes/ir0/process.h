@@ -376,6 +376,7 @@ typedef struct process
 #define IR0_RLIMIT_SIGPENDING 11
 #define IR0_RLIMIT_NICE 13
 #define IR0_RLIMIT_RTPRIO 14
+#define IR0_RLIMIT_RTTIME 15
 /* Default RLIMIT_SIGPENDING, soft and hard (Linux: max_threads / 2). */
 #define IR0_SIGPENDING_DEFAULT 1024
 	struct
@@ -511,12 +512,14 @@ typedef struct process
 	/*
 	 * sched_setscheduler(2): the policy, its priority (1 to 99 for
 	 * SCHED_FIFO and SCHED_RR, 0 for the others), whether children start
-	 * without them, and the ticks an SCHED_RR task used of its turn.
+	 * without them, the ticks an SCHED_RR task used of its turn, and those
+	 * a real-time one ran since it last slept, for RLIMIT_RTTIME.
 	 */
 	uint8_t sched_policy;
 	uint8_t rt_priority;
 	uint8_t sched_reset_on_fork;
 	uint32_t rt_slice;
+	uint32_t rt_timeout;
 
 	/* personality(2) persona (Linux uapi/linux/personality.h). */
 	uint32_t personality;
@@ -770,6 +773,9 @@ void process_exit_notify(process_t *dying);
  */
 uint64_t process_registry_lock(void);
 void process_registry_unlock(uint64_t irq_flags);
+/* Change a limit of the process of @p, with the registry lock held. */
+void process_set_rlimit(process_t *p, unsigned int resource, uint64_t cur,
+			uint64_t max);
 
 /*
  * Task lifetime (Linux get_task_struct() / put_task_struct()). The last
