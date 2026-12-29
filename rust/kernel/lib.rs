@@ -135,6 +135,11 @@ mod ata_piix;
 #[path = "../../drivers/storage/ata/ahci.rs"]
 mod ahci;
 
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
+#[path = "../../lib/cbpf.rs"]
+mod cbpf;
+
 #[deny(unsafe_code)]
 #[path = "../../kernel/cgroup/cgroup.rs"]
 mod cgroup_core;

@@ -5,11 +5,12 @@
 //! interface or all of them, through its classic BPF filter; ETH_P_ALL
 //! sockets also hear what the host sends. Opening one needs CAP_NET_RAW.
 
+use crate::cbpf::Program;
 use crate::errno::{
     Result, EAGAIN, EINVAL, EMSGSIZE, ENETDOWN, ENODEV, ENOENT, ENOPROTOOPT, ENXIO,
     EOPNOTSUPP, EPERM, ESOCKTNOSUPPORT,
 };
-use crate::filter::{self, Filter};
+use crate::filter;
 use crate::heap::KVec;
 use crate::inet::{opt_int, slot_insert};
 use crate::net::{Dev, Net, NetId, PacketBuf, ETH_ALEN};
@@ -98,7 +99,7 @@ struct Pkt {
     /// 0: every interface.
     ifindex: i32,
     rx: KVec<Frame>,
-    filter: Option<Filter>,
+    filter: Option<Program>,
     /// SO_LOCK_FILTER: the filter can no longer change.
     locked: bool,
     /// What wakes the socket: a frame came.
@@ -236,7 +237,7 @@ impl PacketSock {
 
     /// SO_ATTACH_FILTER (Linux sk_attach_filter()).
     fn attach_filter(&self, val: &[u8]) -> Result {
-        let f = Filter::from_fprog(val)?;
+        let f = filter::from_fprog(val)?;
         self.with(|p| {
             if p.locked {
                 return Err(EPERM);

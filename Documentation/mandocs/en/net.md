@@ -199,7 +199,7 @@ ASCII:
 | Syscalls | socket/bind/listen/accept/connect/send/recv → `net/socket_sys.c` |
 | netlink | NETLINK_ROUTE (`net/rtnetlink.rs`) and NETLINK_GENERIC with its controller only (`net/genetlink.rs`); both parse through `net/nlmsg.rs`; sockets join multicast groups, and address and route changes are announced to them |
 | addresses and routes | Per-interface IPv4 addresses in `net/devinet.rs`; the main routing table (interface, metric, protocol, preferred source) in `net/fib.rs`; C reaches them through `inet_ifa_get/set()` and `ip_route_add/del/walk()` |
-| packet sockets | AF_PACKET in Rust (`net/packet.rs`) hears every frame before the stack and ETH_P_ALL sockets hear what it sends; `net/filter.rs` checks and runs classic BPF |
+| packet sockets | AF_PACKET in Rust (`net/packet.rs`) hears every frame before the stack and ETH_P_ALL sockets hear what it sends; `net/filter.rs` runs their classic BPF (`lib/cbpf.rs`) |
 | procfs | `/proc/netinfo`, `/proc/net/{dev,route,pnp,tcp,udp,raw,unix}`; `pnp` gives the DHCP name server in resolv.conf syntax |
 | userspace (BusyBox) | `cmd_ping.c`, `cmd_ifconfig.c`, etc. |
 
