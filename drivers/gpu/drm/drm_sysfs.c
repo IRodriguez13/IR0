@@ -5,8 +5,8 @@
  *
  * File: drm_sysfs.c
  * Description: What /sys/class/drm shows of every card (Linux drm_sysfs.c):
- * the cards and render nodes, and card<N>-<connector> with its status and
- * modes, which udev and compositors read.
+ * the cards and render nodes, and card<N>-<connector> with its status, modes
+ * and EDID, which udev and compositors read.
  */
 
 #include "drm_internal.h"
@@ -109,6 +109,24 @@ static ssize_t connector_id_show(struct kobject *kobj, const struct attribute *a
 	return snprintf(buf, SYSFS_ATTR_SIZE, "%u\n", to_connector(kobj)->base.id);
 }
 
+static ssize_t edid_read(struct kobject *kobj, const struct bin_attribute *attr, char *buf,
+			 off_t offset, size_t count)
+{
+	const struct drm_connector *connector = to_connector(kobj);
+	size_t left = 0;
+
+	(void)attr;
+	mutex_lock(&drm_modeset_lock);
+	if (offset >= 0 && (uint64_t)offset < connector->edid_length)
+		left = connector->edid_length - (size_t)offset;
+	if (count > left)
+		count = left;
+	if (count)
+		memcpy(buf, connector->edid + offset, count);
+	mutex_unlock(&drm_modeset_lock);
+	return (ssize_t)count;
+}
+
 static const struct attribute status_attr = {
 	.name = "status", .mode = 0644, .show = status_show, .store = status_store,
 };
@@ -120,11 +138,15 @@ static const struct attribute modes_attr = { .name = "modes", .mode = 0444, .sho
 static const struct attribute connector_id_attr = {
 	.name = "connector_id", .mode = 0444, .show = connector_id_show,
 };
+static const struct bin_attribute edid_attr = { .name = "edid", .mode = 0444, .read = edid_read };
 
 static const struct attribute *const connector_attrs[] = {
 	&status_attr, &enabled_attr, &dpms_attr, &modes_attr, &connector_id_attr, NULL,
 };
-static const struct attribute_group connector_group = { .attrs = connector_attrs };
+static const struct bin_attribute *const connector_bin_attrs[] = { &edid_attr, NULL };
+static const struct attribute_group connector_group = {
+	.attrs = connector_attrs, .bin_attrs = connector_bin_attrs,
+};
 static const struct attribute_group *const connector_groups[] = { &connector_group, NULL };
 
 /* Linux's device types, by which udev's listeners tell cards and connectors. */

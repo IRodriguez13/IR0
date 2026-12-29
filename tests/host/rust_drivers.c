@@ -421,6 +421,7 @@ static struct
 	struct drm_device *dev;
 	struct drm_output *out;
 	uint32_t width, height;
+	uint32_t edid_length;
 } card;
 
 int drm_dev_register(struct drm_device *dev)
@@ -456,6 +457,14 @@ void drm_connector_set_mode(struct drm_connector *connector, uint32_t width, uin
 	CHECK(card.out && connector == &card.out->connector);
 	card.width = width;
 	card.height = height;
+}
+
+int drm_edid_connector_update(struct drm_connector *connector, const uint8_t *edid,
+			      uint32_t length)
+{
+	CHECK(card.out && connector == &card.out->connector && edid[1] == 0xff);
+	card.edid_length = length;
+	return 0;
 }
 
 /* The host link has no mode list: the driver only has to be able to call it. */
@@ -945,11 +954,14 @@ static void test_bochs(void)
 	bochs.mmio[58] = (640 >> 8) << 4;
 	bochs.mmio[59] = 480 & 0xff;
 	bochs.mmio[61] = (480 >> 8) << 4;
+	/* One extension. */
+	bochs.mmio[126] = 1;
 	set_dispi(0x0, 0xb0c5);
 	set_dispi(0xa, BOCHS_VRAM_64K);
 	bochs.mmio[0x600] = 8;
 	CHECK(drm_pci_probe() == 1);
 	CHECK(card.dev && card.width == 640 && card.height == 480);
+	CHECK(card.edid_length == 256);
 	memcpy(&endian, bochs.mmio + 0x604, 4);
 	CHECK(endian == 0x1e1e1e1e);
 	/* A second probe finds the device taken. */

@@ -15,6 +15,8 @@ use crate::virtio::{Buf, Channel, Transport, Wait};
 
 /// VIRTIO_GPU_F_VIRGL: 3D commands (virtio spec 5.7.3). Bit 0.
 const F_VIRGL: u64 = 1;
+/// VIRTIO_GPU_F_EDID: CMD_GET_EDID. Bit 1.
+const F_EDID: u64 = 2;
 const QUEUE_SIZE: u16 = 64;
 const CURSOR_QUEUE_SIZE: u16 = 16;
 /// controlq and cursorq (5.7.2).
@@ -45,6 +47,7 @@ const CMD_TRANSFER_TO_HOST_2D: u32 = 0x0105;
 const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
 const CMD_GET_CAPSET_INFO: u32 = 0x0108;
 const CMD_GET_CAPSET: u32 = 0x0109;
+const CMD_GET_EDID: u32 = 0x010a;
 const CMD_CTX_CREATE: u32 = 0x0200;
 const CMD_CTX_DESTROY: u32 = 0x0201;
 const CMD_CTX_ATTACH_RESOURCE: u32 = 0x0202;
@@ -62,6 +65,9 @@ const RESP_OK_NODATA: u32 = 0x1100;
 const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
 const RESP_OK_CAPSET_INFO: u32 = 0x1102;
 const RESP_OK_CAPSET: u32 = 0x1103;
+const RESP_OK_EDID: u32 = 0x1104;
+/// struct virtio_gpu_resp_edid: header, size, padding, edid.
+const EDID_MAX: usize = 1024;
 /// Linux virtio_gpu_get_capsets() reads at most this many.
 const MAX_CAPSETS: usize = 16;
 /// Same cap as C virtgpu_add_capset().
@@ -110,6 +116,8 @@ static GPU: Gpu = Gpu {
     cursors: Mutex::new([Cursor { resource: 0, hot: (0, 0) }; MAX_OUTPUTS]),
 };
 static BOUND: AtomicBool = AtomicBool::new(false);
+/// The device agreed to F_EDID.
+static HAS_EDID: AtomicBool = AtomicBool::new(false);
 
 /// Linux drivers/gpu/drm/virtio: name, desc and version as it reports them.
 static DRIVER: drm::Driver = drm::Driver::new(
@@ -289,12 +297,38 @@ pub fn mode(scanout: usize) -> Option<Mode> {
     GPU.scanouts.lock().get(scanout).copied().flatten()
 }
 
+/// The EDID of `scanout` in `edid`: its length (Linux virtio_gpu_cmd_get_edids()).
+fn read_edid(scanout: usize, edid: &mut [u8; EDID_MAX]) -> Result<usize> {
+    command(
+        |c| {
+            header(c, CMD_GET_EDID);
+            c.write32(HDR_LEN, scanout as u32);
+            c.write32(HDR_LEN + 4, 0);
+            HDR_LEN + 8
+        },
+        RESP_OK_EDID,
+        HDR_LEN + 8 + EDID_MAX,
+        |r| {
+            let len = (r.read32(HDR_LEN) as usize).min(EDID_MAX);
+            r.read_bytes(HDR_LEN + 8, &mut edid[..len]);
+            len
+        },
+    )
+}
+
 /// What the host offers on each output: its mode first, then any other size.
 fn update_outputs(count: usize) {
     for (i, output) in OUTPUTS.iter().enumerate().take(count.min(MAX_OUTPUTS)) {
         let m = mode(i).unwrap_or_default();
         output.set_mode(m.width, m.height);
         output.add_standard_modes();
+        if HAS_EDID.load(Ordering::Relaxed) {
+            let mut edid = [0u8; EDID_MAX];
+            let len = read_edid(i, &mut edid).unwrap_or(0);
+            if output.set_edid(&edid[..len]).is_err() {
+                klog::error(c"VIRTIO", format_args!("gpu: scanout {i}: damaged EDID"));
+            }
+        }
         if m.width != 0 {
             klog::info(c"VIRTIO", format_args!("gpu: scanout {i} {}x{}", m.width, m.height));
         }
@@ -330,10 +364,11 @@ pub fn probe(transport: Transport) -> Result {
         return Err(ENOSPC);
     }
     let setup = || -> Result<(Messages, bool)> {
-        // Ask for VIRGL only; the device keeps it if it offers it (Linux
-        // virtgpu_drv.c features[]). Blob and CONTEXT_INIT stay off: this
+        // The device keeps what it offers of these (Linux virtgpu_drv.c
+        // features[]). Blob and CONTEXT_INIT stay off: this
         // host's QEMU did not offer them to a Linux guest.
-        let agreed = transport.negotiate(F_VIRGL)?;
+        let agreed = transport.negotiate(F_VIRGL | F_EDID)?;
+        HAS_EDID.store(agreed & F_EDID != 0, Ordering::Relaxed);
         let virgl = agreed & F_VIRGL != 0;
         drm::set_virgl(virgl);
         *GPU.cursor_msg.lock() = Some(DmaBuf::zeroed(CURSOR_CMD_LEN)?);

@@ -323,6 +323,19 @@ impl Output {
         unsafe { bindings::drm_connector_set_mode(&mut (*self.0.get()).connector, width, height) }
     }
 
+    /// The EDID its display gave, empty when it gave none; EINVAL, and none
+    /// is kept, when it is damaged.
+    pub fn set_edid(&self, edid: &[u8]) -> Result {
+        // SAFETY: as in set_mode(); C copies the bytes of the slice.
+        from_c(unsafe {
+            bindings::drm_edid_connector_update(
+                &mut (*self.0.get()).connector,
+                edid.as_ptr(),
+                edid.len() as u32,
+            )
+        })
+    }
+
     /// After set_mode(): the standard sizes too, on a display that shows
     /// any size (once added to its device).
     pub fn add_standard_modes(&self) {

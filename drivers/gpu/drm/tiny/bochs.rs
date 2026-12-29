@@ -20,6 +20,7 @@ const MMIO_BAR: u8 = 2;
 const MMIO_SIZE: usize = 4096;
 const VRAM_BAR: u8 = 0;
 const EDID_LEN: usize = 128;
+const EDID_EXTENSIONS: usize = 126;
 const VGA_BASE: usize = 0x400;
 const DISPI_BASE: usize = 0x500;
 const QEXT_SIZE: usize = 0x600;
@@ -156,12 +157,21 @@ impl Bochs {
     }
 }
 
-/// The preferred mode of an EDID 1.x base block: its first detailed timing.
-fn edid_mode(mmio: &Regs) -> Option<(u32, u32)> {
-    let mut edid = [0u8; EDID_LEN];
-    for (i, b) in edid.iter_mut().enumerate() {
-        *b = mmio.read8(i);
+/// Read QEMU's EDID into `edid`: the base block and the extensions it
+/// counts. Returns their length (Linux bochs_get_edid_block()).
+fn read_edid(mmio: &Regs, edid: &mut [u8; VGA_BASE]) -> usize {
+    for i in 0..EDID_LEN {
+        edid[i] = mmio.read8(i);
     }
+    let len = ((edid[EDID_EXTENSIONS] as usize + 1) * EDID_LEN).min(edid.len());
+    for i in EDID_LEN..len {
+        edid[i] = mmio.read8(i);
+    }
+    len
+}
+
+/// The preferred mode of an EDID 1.x base block: its first detailed timing.
+fn edid_mode(edid: &[u8]) -> Option<(u32, u32)> {
     if edid[..8] != [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00] {
         return None;
     }
@@ -213,11 +223,15 @@ pub fn probe(f: pci::Function) -> Result {
         }
     };
     let fits = |(w, h): (u32, u32)| (w * CPP) as usize * h as usize <= dev.vram_size;
-    let (width, height) = edid_mode(&dev.mmio).filter(|&m| fits(m)).unwrap_or(DEFAULT_MODE);
+    let mut edid = [0u8; VGA_BASE];
+    let edid_len = read_edid(&dev.mmio, &mut edid);
+    let (width, height) = edid_mode(&edid).filter(|&m| fits(m)).unwrap_or(DEFAULT_MODE);
     *BOCHS.lock() = Some(dev);
     CARD.set_parent(f.sysfs_device());
     CARD.add_output(&OUTPUT, &FORMATS, &[])?;
     OUTPUT.set_mode(width, height);
+    // Without a good one /sys shows none.
+    let _ = OUTPUT.set_edid(&edid[..edid_len]);
     CARD.register()?;
     klog::info(c"DRM", format_args!("bochs: /dev/dri/card{} {width}x{height}", CARD.index()));
     // Without fbdev emulation the card still works for KMS clients.

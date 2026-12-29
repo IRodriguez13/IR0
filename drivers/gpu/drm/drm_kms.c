@@ -24,6 +24,10 @@
 #define DRM_MIN_SIZE 32
 #define DRM_MAX_SIZE 8192
 
+/* An EDID block, and where the first one says how many follow. */
+#define EDID_LENGTH 128
+#define EDID_EXTENSIONS 126
+
 /* CVT 1.2 reduced blanking (Linux drm_cvt_mode()). */
 #define CVT_RB_H_BLANK 160
 #define CVT_RB_H_SYNC 32
@@ -298,6 +302,40 @@ void drm_add_modes_noedid(struct drm_connector *connector)
 							    config->max_height);
 	drm_connector_update(connector);
 	mutex_unlock(&drm_modeset_lock);
+}
+
+/* The length of the whole blocks in @edid, 0 if they are damaged. */
+static uint32_t drm_edid_size(const uint8_t *edid, uint32_t length)
+{
+	static const uint8_t header[] = { 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00 };
+	uint32_t size;
+	uint32_t i;
+	uint8_t sum = 0;
+
+	if (length < EDID_LENGTH || memcmp(edid, header, sizeof(header)) != 0)
+		return 0;
+	size = (edid[EDID_EXTENSIONS] + 1u) * EDID_LENGTH;
+	if (size > length || size > DRM_EDID_MAX)
+		return 0;
+	for (i = 0; i < size; i++)
+	{
+		sum = (uint8_t)(sum + edid[i]);
+		if (i % EDID_LENGTH == EDID_LENGTH - 1 && sum)
+			return 0;
+	}
+	return size;
+}
+
+int drm_edid_connector_update(struct drm_connector *connector, const uint8_t *edid,
+			      uint32_t length)
+{
+	uint32_t size = length ? drm_edid_size(edid, length) : 0;
+
+	mutex_lock(&drm_modeset_lock);
+	connector->edid_length = size;
+	memcpy(connector->edid, edid, size);
+	mutex_unlock(&drm_modeset_lock);
+	return length && !size ? -EINVAL : 0;
 }
 
 void drm_mode_to_user(struct drm_mode_modeinfo *out,

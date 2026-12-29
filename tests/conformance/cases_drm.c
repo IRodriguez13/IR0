@@ -2819,6 +2819,21 @@ static long connector_force(const char *dir, const char *word)
 	return n;
 }
 
+/* The EDID of @dir is whole blocks that sum 0. */
+static int connector_edid_good(const char *dir)
+{
+	static char edid[2048];
+	long n = connector_read(dir, "edid", edid, sizeof(edid));
+	unsigned char sum = 0;
+	long i;
+
+	if (n < 128 || n % 128 || !rt_memeq(edid, "\0\xff\xff\xff\xff\xff\xff\0", 8))
+		return 0;
+	for (i = 0; i < n; i++)
+		sum = (unsigned char)(sum + (unsigned char)edid[i]);
+	return sum == 0 && n == (edid[126] + 1) * 128;
+}
+
 /* What sysfs says of connector @id of card @card is what its ioctls say. */
 static int connector_same(long fd, int card, unsigned int id)
 {
@@ -2862,6 +2877,9 @@ static int connector_same(long fd, int card, unsigned int id)
 	rt_catn(devt, sizeof(devt), card);
 	rt_cat(devt, sizeof(devt), "\n");
 	CHECK(connector_is(dir, "device/dev", devt));
+	/* QEMU gives a display that is there an EDID. */
+	if (conn.connection == DRM_MODE_CONNECTED)
+		CHECK(connector_edid_good(dir));
 	return CONF_PASS;
 }
 

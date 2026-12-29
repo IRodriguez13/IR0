@@ -177,6 +177,8 @@ struct drm_encoder
 #define connector_status_disconnected 2
 
 #define DRM_CONNECTOR_MAX_MODES 32
+/* The base block and the extensions virtio-gpu has room for. */
+#define DRM_EDID_MAX 1024
 
 /* What the user says of a connector, whatever the device says (Linux). */
 enum drm_connector_force
@@ -205,6 +207,8 @@ struct drm_connector
 	uint32_t probed_status;
 	unsigned int probed_count;
 	enum drm_connector_force force;
+	unsigned int edid_length;	/* 0: the display gave none */
+	uint8_t edid[DRM_EDID_MAX];
 };
 
 /*
@@ -273,6 +277,15 @@ void drm_fb_memcpy(void *dst, uint32_t dst_pitch, const struct drm_framebuffer *
  */
 void drm_connector_set_mode(struct drm_connector *connector, uint32_t width,
 			    uint32_t height);
+
+/*
+ * drm_edid_connector_update - @length bytes of @edid came from the display on
+ * @connector; 0 of them: it gave none. The blocks that the first one counts
+ * are kept; -EINVAL, and none is, if one is missing or damaged (Linux
+ * drm_edid_connector_update() and drm_edid_valid()).
+ */
+int drm_edid_connector_update(struct drm_connector *connector, const uint8_t *edid,
+			      uint32_t length);
 
 /*
  * drm_add_modes_noedid - After drm_connector_set_mode(), also offer the
