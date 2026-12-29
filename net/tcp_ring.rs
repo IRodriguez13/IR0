@@ -85,8 +85,12 @@ impl Ring {
 
     pub fn consume(&mut self, n: usize) {
         let n = n.min(self.len);
+        if n == 0 {
+            return;
+        }
         self.len -= n;
-        self.head = if self.len == 0 { 0 } else { (self.head + n) % self.cap() };
+        // Also when it empties: what came out of order is past the head.
+        self.head = (self.head + n) % self.cap();
     }
 }
 
