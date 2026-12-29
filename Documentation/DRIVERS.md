@@ -77,9 +77,8 @@ IR0 uses a centralized registry and bootstrap path for core and optional drivers
 - **Playback (2026-09-01):** `sb16_play_pcm()` copies PCM into static ping-pong buffers (8192 B max, identity-mapped). DMA is programmed **before** `SB16_DSP_PLAY_8BIT` (0x14). Buffers are never `kfree`'d while DMA may still reference them (fixes Doom-class UAF on `/dev/audio` writes).
 - **IRQ:** PIC IRQ **5** → `sb16_irq_handler()` in `arch/x86-64/sources/interrupt/isr_handlers.c` (ack DSP data port, clears `sb16_hw_playing`). Registered with `resource_register_irq(5, "sb16")` on successful probe.
 - QEMU 8+ needs an audiodev before the ISA device.
-- Interactive (`make run` / Doom GUI): audio is **opt-in** with `IR0_AUDIO=1`
-  (`IR0_AUDIO=1 make run`). Default backend is PulseAudio; override with
-  `QEMU_AUDIO_BACKEND=alsa|sdl|pipewire|none`.
-- Automated/host runs leave audio off by default, so CI does not require a mixer.
+- `make run` attaches an Intel HDA; the ISA cards need `IR0_AUDIO=sb16 make run`,
+  and `IR0_AUDIO=0` attaches none. QEMU plays on the sound server that the host
+  runs, or on `none` without one; `QEMU_AUDIO_BACKEND` names another.
 - Gate is **SB16 DSP detect**; Adlib may still report ABSENT on some QEMU builds
   (logged as note, not a fail).

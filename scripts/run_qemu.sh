@@ -22,7 +22,10 @@
 #   IR0_DENNIS_9P=0         disable the host tree 9p share
 #   IR0_DISPLAY=sdl|gtk|... window of the gui mode (x86; default: sdl where QEMU
 #                           has it, else gtk)
-#   IR0_AUDIO=1             enable SB16/AdLib (x86 only; default off)
+#   IR0_AUDIO=hda|sb16|0    sound card (x86 only; default: hda, an Intel HDA for
+#                           /dev/snd; sb16: SB16 and AdLib for /dev/audio)
+#   QEMU_AUDIO_BACKEND=...  where QEMU plays it (default: the sound server that
+#                           the host runs, else none, a card nobody hears)
 #   IR0_QEMU_EXTRA="..."    extra arguments appended verbatim
 #
 # Keep this POSIX: contributors run it on Linux, BSD and macOS hosts.
@@ -254,10 +257,44 @@ else
 			-fsdev "local,id=dennisfs,path=$ROOT,security_model=none" \
 			-device virtio-9p-pci,fsdev=dennisfs,mount_tag=dennis,disable-legacy=on
 	fi
-	if [ "${IR0_AUDIO:-0}" = 1 ]; then
-		set -- "$@" -audiodev "${QEMU_AUDIO_BACKEND:-pa},id=snd0" \
-			-device sb16,audiodev=snd0 -device adlib,audiodev=snd0
-	fi
+fi
+
+# QEMU does not start when it cannot reach the sound server it is told of, so
+# only one that is there is named.
+audio_backend() {
+	known=$("$qemu" -audiodev help 2>/dev/null) || known=
+	run="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+	for backend in pa pipewire coreaudio; do
+		echo "$known" | grep -qx "$backend" || continue
+		case "$backend" in
+		pa) [ -n "${PULSE_SERVER:-}" ] || [ -S "$run/pulse/native" ] || continue ;;
+		pipewire) [ -S "$run/pipewire-0" ] || continue ;;
+		esac
+		echo "$backend"
+		return
+	done
+	echo none
+}
+
+# The ARM64 kernel has no PCI yet, and so no card.
+if [ "$ARCH" = x86-64 ]; then
+	audio="${IR0_AUDIO:-hda}"
+else
+	audio=0
+fi
+if [ "$audio" != 0 ]; then
+	backend="${QEMU_AUDIO_BACKEND:-$(audio_backend)}"
+	set -- "$@" -audiodev "$backend,id=snd0"
+	case "$audio" in
+	hda | 1) set -- "$@" -device intel-hda -device hda-duplex,audiodev=snd0 ;;
+	sb16)
+		set -- "$@" -device sb16,audiodev=snd0 -device adlib,audiodev=snd0
+		;;
+	*)
+		echo "✗ run: IR0_AUDIO=$audio (use hda, sb16 or 0)" >&2
+		exit 2
+		;;
+	esac
 fi
 
 # Extra arguments are intentionally word-split: callers use this for ad-hoc

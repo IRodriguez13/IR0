@@ -42,5 +42,5 @@ IR0 usa un registry central y un bootstrap unificado para drivers core y opciona
 ## Audio (SB16 / Adlib)
 
 - Probe SB16 OK emite `SB16_DSP_OK`. **Reproducción (2026-09-01):** buffers ping-pong estáticos, DMA antes de `PLAY`, sin UAF post-`write`. IRQ PIC **5** → `sb16_irq_handler()`.
-- Audio interactivo opt-in: `IR0_AUDIO=1 make run` (backend `pa` por defecto; override `QEMU_AUDIO_BACKEND=alsa|sdl|pipewire|none`). No hay target `smoke-sb16-probe`; el gate es el detect SB16 y Adlib puede quedar ABSENT (nota, no fallo).
+- `make run` conecta una Intel HDA (`/dev/snd`); las placas ISA piden `IR0_AUDIO=sb16`, y `IR0_AUDIO=0` no conecta ninguna. Suena en el servidor de sonido del host, o en `none` si no hay; `QEMU_AUDIO_BACKEND` elige otro. No hay target `smoke-sb16-probe`; el gate es el detect SB16 y Adlib puede quedar ABSENT (nota, no fallo).
 - Detalle canónico: [`../DRIVERS.md`](../DRIVERS.md).

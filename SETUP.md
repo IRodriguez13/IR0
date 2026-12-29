@@ -205,7 +205,7 @@ Runtime variables:
 | `IR0_MEM=1G` | Guest memory (default 512M x86, 1G ARM64) |
 | `IR0_NET=0` | Disable the default user-mode NIC |
 | `IR0_DENNIS_9P=0` | Disable the host-tree 9p share |
-| `IR0_AUDIO=1` | Enable SB16/AdLib (x86 only) |
+| `IR0_AUDIO=sb16` | SB16/AdLib in place of the Intel HDA card (x86 only); `0`: no card |
 | `IR0_QEMU_EXTRA="…"` | Extra QEMU arguments appended verbatim |
 
 The launcher (`scripts/run_qemu.sh`) is POSIX `sh` and can be called directly
