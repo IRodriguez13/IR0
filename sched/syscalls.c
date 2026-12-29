@@ -16,6 +16,7 @@
 #include <kernel/process/process_syscalls.h>
 #include <errno.h>
 #include <ir0/capability.h>
+#include <ir0/compat.h>
 #include <ir0/copy_user.h>
 #include <ir0/time_user.h>
 #include <ir0/cpu.h>
@@ -193,6 +194,8 @@ static process_t *sched_affinity_task(pid_t pid, int set, int64_t *err)
  */
 int64_t sys_sched_getaffinity(pid_t pid, unsigned int len, void *mask)
 {
+	/* The mask of the program is made of its longs. */
+	const unsigned int word = (unsigned int)long_user_bytes();
 	uint64_t online = sched_online_mask();
 	uint64_t kmask;
 	int64_t err;
@@ -201,15 +204,15 @@ int64_t sys_sched_getaffinity(pid_t pid, unsigned int len, void *mask)
 	if (!process_get_current())
 		return -ESRCH;
 	if ((uint64_t)len * 8 < (uint64_t)sys_devices_cpu_online_count() ||
-	    (len & (sizeof(uint64_t) - 1)))
+	    (len & (word - 1)))
 		return -EINVAL;
 	p = sched_affinity_task(pid, 0, &err);
 	if (!p)
 		return err;
 	kmask = p->cpu_affinity & online;
-	if (copy_to_user(mask, &kmask, sizeof(kmask)) != 0)
-		return -EFAULT;
-	return (int64_t)sizeof(kmask);
+	if (len > sizeof(kmask))
+		len = sizeof(kmask);
+	return copy_to_user(mask, &kmask, len) != 0 ? -EFAULT : (int64_t)len;
 }
 
 /*

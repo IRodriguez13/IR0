@@ -60,6 +60,7 @@ EMBED(ia32thr);
 EMBED(ia32time);
 EMBED(ia32net);
 EMBED(ia32ipc);
+EMBED(ia32misc);
 EMBED(ia32dyn);
 EMBED(ia32interp);
 
@@ -466,6 +467,28 @@ int x86_ia32_limits(void)
 {
 	EXPECT(ia32_supported(), 0);
 	EXPECT(PART_OF(ia32ipc, "limits"), 0);
+	return CONF_PASS;
+}
+
+/* Calls that are the same in both ABIs, or almost: x86/ia32misc.c. */
+int x86_ia32_misc_task(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32misc, "task"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_misc_files(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32misc, "files"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_misc_ldt(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32misc, "ldt"), 0);
 	return CONF_PASS;
 }
 
@@ -1030,6 +1053,9 @@ X86_ONLY(x86_ia32_siginfo)
 X86_ONLY(x86_ia32_sigaltstack)
 X86_ONLY(x86_ia32_signal_hostile)
 X86_ONLY(x86_ia32_handler_of_64bit)
+X86_ONLY(x86_ia32_misc_task)
+X86_ONLY(x86_ia32_misc_files)
+X86_ONLY(x86_ia32_misc_ldt)
 X86_ONLY(x86_ia32_sysv_sem)
 X86_ONLY(x86_ia32_sysv_msg)
 X86_ONLY(x86_ia32_sysv_shm)

@@ -187,6 +187,22 @@ static int adapt_clone(uint64_t args[6])
 	return 0;
 }
 
+/* fadvise64(fd, loff_t, size_t, advice). */
+static int adapt_fadvise64(uint64_t args[6])
+{
+	args[1] = arg_u64(args[1], args[2]);
+	args[2] = args[3];
+	args[3] = args[4];
+	return 0;
+}
+
+/* The first umount(2) and eventfd(2) have no flags. */
+static int adapt_no_flags(uint64_t args[6])
+{
+	args[1] = 0;
+	return 0;
+}
+
 /* msgrcv(id, buffer, size, type, flags): two longs with a sign. */
 static int adapt_msgrcv(uint64_t args[6])
 {
@@ -312,6 +328,14 @@ static int64_t ia32_socketcall(uint64_t a1, uint64_t a2, uint64_t a3,
 	return compat_sys_socketcall((int)a1, (const uint32_t *)a2);
 }
 
+static int64_t ia32_sendfile(uint64_t a1, uint64_t a2, uint64_t a3,
+			     uint64_t a4, uint64_t a5, uint64_t a6)
+{
+	(void)a5;
+	(void)a6;
+	return compat_sys_sendfile((int)a1, (int)a2, (void *)a3, a4);
+}
+
 static int64_t ia32_ipc(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
 			uint64_t a5, uint64_t a6)
 {
@@ -356,6 +380,8 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_chmod] = NATIVE(CHMOD),
 	[__NR_lseek] = ADAPT(LSEEK, adapt_off_t),
 	[__NR_getpid] = NATIVE(GETPID),
+	[__NR_mount] = NATIVE(MOUNT),
+	[__NR_umount] = ADAPT(UMOUNT2, adapt_no_flags),
 	[__NR_alarm] = NATIVE(ALARM),
 	[__NR_pause] = NATIVE(PAUSE),
 	[__NR_access] = NATIVE(ACCESS),
@@ -368,6 +394,7 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_pipe] = NATIVE(PIPE),
 	[__NR_times] = NATIVE(TIMES),
 	[__NR_brk] = NATIVE(BRK),
+	[__NR_umount2] = NATIVE(UMOUNT2),
 	[__NR_ioctl] = ADAPT(IOCTL, adapt_ioctl),
 	[__NR_fcntl] = ADAPT(FCNTL, adapt_fcntl),
 	[__NR_setpgid] = NATIVE(SETPGID),
@@ -377,6 +404,7 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_getppid] = NATIVE(GETPPID),
 	[__NR_getpgrp] = NATIVE(GETPGRP),
 	[__NR_setsid] = NATIVE(SETSID),
+	[__NR_sethostname] = NATIVE(SETHOSTNAME),
 	[__NR_setrlimit] = IA32(ia32_setrlimit),
 	[__NR_getrlimit] = IA32(ia32_old_getrlimit),
 	[__NR_getrusage] = NATIVE(GETRUSAGE),
@@ -384,6 +412,8 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_settimeofday] = NATIVE(SETTIMEOFDAY),
 	[__NR_symlink] = NATIVE(SYMLINK),
 	[__NR_readlink] = NATIVE(READLINK),
+	[__NR_swapon] = NATIVE(SWAPON),
+	[__NR_reboot] = NATIVE(REBOOT),
 	[__NR_munmap] = NATIVE(MUNMAP),
 	[__NR_truncate] = ADAPT(TRUNCATE, adapt_off_t),
 	[__NR_ftruncate] = ADAPT(FTRUNCATE, adapt_off_t),
@@ -393,18 +423,23 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_statfs] = IA32(ia32_statfs),
 	[__NR_fstatfs] = IA32(ia32_fstatfs),
 	[__NR_socketcall] = IA32_TIME32(ia32_socketcall),
+	[__NR_syslog] = NATIVE(SYSLOG),
 	[__NR_setitimer] = NATIVE(SETITIMER),
 	[__NR_getitimer] = NATIVE(GETITIMER),
 	[__NR_wait4] = NATIVE(WAIT4),
+	[__NR_swapoff] = NATIVE(SWAPOFF),
 	[__NR_sysinfo] = NATIVE(SYSINFO),
 	[__NR_ipc] = IA32_TIME32(ia32_ipc),
 	[__NR_fsync] = NATIVE(FSYNC),
 	[__NR_sigreturn] = IA32(sys_ia32_sigreturn),
 	[__NR_clone] = ADAPT(CLONE, adapt_clone),
+	[__NR_setdomainname] = NATIVE(SETDOMAINNAME),
 	[__NR_uname] = NATIVE(UNAME),
+	[__NR_modify_ldt] = NATIVE(MODIFY_LDT),
 	[__NR_mprotect] = NATIVE(MPROTECT),
 	[__NR_getpgid] = NATIVE(GETPGID),
 	[__NR_fchdir] = NATIVE(FCHDIR),
+	[__NR_personality] = NATIVE(PERSONALITY),
 	[__NR__llseek] = IA32(ia32_llseek),
 	[__NR__newselect] = NATIVE(SELECT),
 	[__NR_flock] = NATIVE(FLOCK),
@@ -417,11 +452,18 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_munlock] = NATIVE(MUNLOCK),
 	[__NR_mlockall] = NATIVE(MLOCKALL),
 	[__NR_munlockall] = NATIVE(MUNLOCKALL),
+	[__NR_sched_setparam] = NATIVE(SCHED_SETPARAM),
+	[__NR_sched_getparam] = NATIVE(SCHED_GETPARAM),
+	[__NR_sched_setscheduler] = NATIVE(SCHED_SETSCHEDULER),
+	[__NR_sched_getscheduler] = NATIVE(SCHED_GETSCHEDULER),
 	[__NR_sched_yield] = NATIVE(SCHED_YIELD),
+	[__NR_sched_get_priority_max] = NATIVE(SCHED_GET_PRIORITY_MAX),
+	[__NR_sched_get_priority_min] = NATIVE(SCHED_GET_PRIORITY_MIN),
 	[__NR_sched_rr_get_interval] = TIME32(SCHED_RR_GET_INTERVAL),
 	[__NR_nanosleep] = TIME32(NANOSLEEP),
 	[__NR_mremap] = NATIVE(MREMAP),
 	[__NR_poll] = NATIVE(POLL),
+	[__NR_prctl] = NATIVE(PRCTL),
 	[__NR_rt_sigreturn] = IA32(sys_ia32_rt_sigreturn),
 	[__NR_rt_sigaction] = NATIVE(RT_SIGACTION),
 	[__NR_rt_sigprocmask] = NATIVE(RT_SIGPROCMASK),
@@ -432,7 +474,10 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_pread64] = ADAPT(PREAD64, adapt_pread64),
 	[__NR_pwrite64] = ADAPT(PWRITE64, adapt_pread64),
 	[__NR_getcwd] = NATIVE(GETCWD),
+	[__NR_capget] = NATIVE(CAPGET),
+	[__NR_capset] = NATIVE(CAPSET),
 	[__NR_sigaltstack] = NATIVE(SIGALTSTACK),
+	[__NR_sendfile] = IA32(ia32_sendfile),
 	[__NR_vfork] = NATIVE(VFORK),
 	[__NR_ugetrlimit] = IA32(ia32_getrlimit),
 	[__NR_mmap2] = ADAPT(MMAP, adapt_mmap2),
@@ -458,17 +503,33 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_chown32] = NATIVE(CHOWN),
 	[__NR_setuid32] = NATIVE(SETUID),
 	[__NR_setgid32] = NATIVE(SETGID),
+	[__NR_pivot_root] = NATIVE(PIVOT_ROOT),
 	[__NR_mincore] = NATIVE(MINCORE),
 	[__NR_madvise] = NATIVE(MADVISE),
 	[__NR_getdents64] = NATIVE(GETDENTS64),
 	[__NR_fcntl64] = ADAPT(FCNTL, adapt_fcntl),
 	[__NR_gettid] = NATIVE(GETTID),
 	[__NR_readahead] = ADAPT(READAHEAD, adapt_readahead),
+	[__NR_setxattr] = NATIVE(SETXATTR),
+	[__NR_lsetxattr] = NATIVE(LSETXATTR),
+	[__NR_fsetxattr] = NATIVE(FSETXATTR),
+	[__NR_getxattr] = NATIVE(GETXATTR),
+	[__NR_lgetxattr] = NATIVE(LGETXATTR),
+	[__NR_fgetxattr] = NATIVE(FGETXATTR),
+	[__NR_listxattr] = NATIVE(LISTXATTR),
+	[__NR_llistxattr] = NATIVE(LLISTXATTR),
+	[__NR_flistxattr] = NATIVE(FLISTXATTR),
+	[__NR_removexattr] = NATIVE(REMOVEXATTR),
+	[__NR_lremovexattr] = NATIVE(LREMOVEXATTR),
+	[__NR_fremovexattr] = NATIVE(FREMOVEXATTR),
 	[__NR_tkill] = NATIVE(TKILL),
 	[__NR_sendfile64] = NATIVE(SENDFILE),
 	[__NR_futex] = TIME32(FUTEX),
+	[__NR_sched_setaffinity] = NATIVE(SCHED_SETAFFINITY),
+	[__NR_sched_getaffinity] = NATIVE(SCHED_GETAFFINITY),
 	[__NR_set_thread_area] = IA32(ia32_set_thread_area),
 	[__NR_get_thread_area] = IA32(ia32_get_thread_area),
+	[__NR_fadvise64] = ADAPT(FADVISE64, adapt_fadvise64),
 	[__NR_exit_group] = NATIVE(EXIT_GROUP),
 	[__NR_epoll_create] = NATIVE(EPOLL_CREATE),
 	[__NR_epoll_ctl] = NATIVE(EPOLL_CTL),
@@ -494,6 +555,9 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_mq_notify] = NATIVE(MQ_NOTIFY),
 	[__NR_mq_getsetattr] = NATIVE(MQ_GETSETATTR),
 	[__NR_waitid] = NATIVE(WAITID),
+	[__NR_inotify_init] = NATIVE(INOTIFY_INIT),
+	[__NR_inotify_add_watch] = NATIVE(INOTIFY_ADD_WATCH),
+	[__NR_inotify_rm_watch] = NATIVE(INOTIFY_RM_WATCH),
 	[__NR_openat] = NATIVE(OPENAT),
 	[__NR_mkdirat] = NATIVE(MKDIRAT),
 	[__NR_mknodat] = NATIVE(MKNODAT),
@@ -508,24 +572,36 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_faccessat] = NATIVE(FACCESSAT),
 	[__NR_pselect6] = TIME32(PSELECT6),
 	[__NR_ppoll] = TIME32(PPOLL),
+	[__NR_unshare] = NATIVE(UNSHARE),
 	[__NR_set_robust_list] = NATIVE(SET_ROBUST_LIST),
 	[__NR_get_robust_list] = NATIVE(GET_ROBUST_LIST),
+	[__NR_splice] = NATIVE(SPLICE),
+	[__NR_tee] = NATIVE(TEE),
+	[__NR_vmsplice] = NATIVE(VMSPLICE),
+	[__NR_getcpu] = NATIVE(GETCPU),
 	[__NR_epoll_pwait] = NATIVE(EPOLL_PWAIT),
 	[__NR_utimensat] = TIME32(UTIMENSAT),
+	[__NR_signalfd] = NATIVE(SIGNALFD),
 	[__NR_timerfd_create] = NATIVE(TIMERFD_CREATE),
+	[__NR_eventfd] = ADAPT(EVENTFD2, adapt_no_flags),
 	[__NR_fallocate] = ADAPT(FALLOCATE, adapt_fallocate),
 	[__NR_timerfd_settime] = TIME32(TIMERFD_SETTIME),
 	[__NR_timerfd_gettime] = TIME32(TIMERFD_GETTIME),
+	[__NR_signalfd4] = NATIVE(SIGNALFD4),
 	[__NR_eventfd2] = NATIVE(EVENTFD2),
 	[__NR_epoll_create1] = NATIVE(EPOLL_CREATE1),
 	[__NR_dup3] = NATIVE(DUP3),
 	[__NR_pipe2] = NATIVE(PIPE2),
+	[__NR_inotify_init1] = NATIVE(INOTIFY_INIT1),
 	[__NR_preadv] = ADAPT(PREADV, adapt_pread64),
 	[__NR_pwritev] = ADAPT(PWRITEV, adapt_pread64),
 	[__NR_rt_tgsigqueueinfo] = NATIVE(RT_TGSIGQUEUEINFO),
 	[__NR_recvmmsg] = TIME32(RECVMMSG),
 	[__NR_prlimit64] = NATIVE(PRLIMIT64),
 	[__NR_sendmmsg] = NATIVE(SENDMMSG),
+	[__NR_setns] = NATIVE(SETNS),
+	[__NR_sched_setattr] = NATIVE(SCHED_SETATTR),
+	[__NR_sched_getattr] = NATIVE(SCHED_GETATTR),
 	[__NR_getrandom] = NATIVE(GETRANDOM),
 	[__NR_memfd_create] = NATIVE(MEMFD_CREATE),
 	[__NR_execveat] = NATIVE(EXECVEAT),
@@ -544,7 +620,10 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_recvfrom] = NATIVE(RECVFROM),
 	[__NR_recvmsg] = NATIVE(RECVMSG),
 	[__NR_shutdown] = NATIVE(SHUTDOWN),
+	[__NR_mlock2] = NATIVE(MLOCK2),
 	[__NR_copy_file_range] = NATIVE(COPY_FILE_RANGE),
+	[__NR_preadv2] = ADAPT(PREADV2, adapt_pread64),
+	[__NR_pwritev2] = ADAPT(PWRITEV2, adapt_pread64),
 	[__NR_statx] = NATIVE(STATX),
 	[__NR_semget] = NATIVE(SEMGET),
 	[__NR_semctl] = NATIVE(SEMCTL),
@@ -575,9 +654,12 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_futex_time64] = NATIVE(FUTEX),
 	[__NR_sched_rr_get_interval_time64] = NATIVE(SCHED_RR_GET_INTERVAL),
 	[__NR_pidfd_send_signal] = NATIVE(PIDFD_SEND_SIGNAL),
+	[__NR_pidfd_open] = NATIVE(PIDFD_OPEN),
 	[__NR_clone3] = NATIVE(CLONE3),
 	[__NR_close_range] = NATIVE(CLOSE_RANGE),
+	[__NR_pidfd_getfd] = NATIVE(PIDFD_GETFD),
 	[__NR_faccessat2] = NATIVE(FACCESSAT2),
+	[__NR_fchmodat2] = NATIVE(FCHMODAT2),
 };
 
 static const struct compat_syscall_table ia32_syscall_table = {

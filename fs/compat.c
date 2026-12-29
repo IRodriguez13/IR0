@@ -8,7 +8,8 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: compat.c
- * Description: The structures of file system calls of a 32-bit ABI (Linux fs/statfs.c, fcntl.c).
+ * Description: File system calls of a 32-bit ABI whose structures or offsets
+ *              differ (Linux fs/statfs.c, fcntl.c, read_write.c).
  */
 
 #include <ir0/fs_compat.h>
@@ -18,6 +19,7 @@
 #include <ir0/fcntl.h>
 #include <ir0/statfs.h>
 #include <fs/fs_path_syscalls.h>
+#include <fs/fs_syscalls.h>
 #include <string.h>
 
 /* The last offset a struct flock of 32 bits tells. */
@@ -161,6 +163,28 @@ int64_t compat_sys_fstatfs64(int fd, size_t size, void *buf)
 		return -EINVAL;
 	ret = fd_statfs(fd, &st);
 	return ret ? ret : put_compat_statfs64(&st, buf);
+}
+
+int64_t compat_sys_sendfile(int out_fd, int in_fd, void *offset, size_t count)
+{
+	int32_t pos32;
+	off_t pos;
+	int64_t ret;
+
+	if (!offset)
+		return do_sendfile(out_fd, in_fd, NULL, count);
+	if (copy_from_user(&pos32, offset, sizeof(pos32)) != 0)
+		return -EFAULT;
+	pos = pos32;
+	if (pos == COMPAT_OFF_T_MAX)
+		return -EOVERFLOW;
+	if (pos >= 0 && count > (size_t)(COMPAT_OFF_T_MAX - pos))
+		count = (size_t)(COMPAT_OFF_T_MAX - pos);
+	ret = do_sendfile(out_fd, in_fd, &pos, count);
+	pos32 = (int32_t)pos;
+	if (ret > 0 && copy_to_user(offset, &pos32, sizeof(pos32)) != 0)
+		return -EFAULT;
+	return ret;
 }
 
 static int cmd_has_flock32(int cmd)

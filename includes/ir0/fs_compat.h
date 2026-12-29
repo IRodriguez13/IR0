@@ -14,6 +14,9 @@ int64_t compat_sys_fstatfs(int fd, void *buf);
 int64_t compat_sys_statfs64(const char *pathname, size_t size, void *buf);
 int64_t compat_sys_fstatfs64(int fd, size_t size, void *buf);
 
+/* sendfile(2) with an offset of 32 bits: EOVERFLOW from 2 GiB on. */
+int64_t compat_sys_sendfile(int out_fd, int in_fd, void *offset, size_t count);
+
 /*
  * The lock at @uarg of the command @cmd of fcntl(2) in either ABI. The 32-bit
  * one has a struct flock with offsets of 32 bits, and a struct flock64 for

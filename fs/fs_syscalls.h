@@ -35,6 +35,8 @@ int64_t sys_preadv2(int fd, const struct iovec *uvec, int iovcnt,
                     unsigned long pos_l, unsigned long pos_h, int flags);
 int64_t sys_pwritev2(int fd, const struct iovec *uvec, int iovcnt,
                      unsigned long pos_l, unsigned long pos_h, int flags);
+/* sendfile(2) from *@offset, that moves, or from the file's position. */
+int64_t do_sendfile(int out_fd, int in_fd, off_t *offset, size_t count);
 int64_t sys_sendfile(int out_fd, int in_fd, off_t *offset, size_t count);
 int64_t sys_copy_file_range(int fd_in, off_t *off_in, int fd_out,
                             off_t *off_out, size_t len, unsigned int flags);

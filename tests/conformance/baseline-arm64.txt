@@ -121,3 +121,6 @@ x86_ia32_sysv_shm TCONF  # x86-64 only
 x86_ia32_statfs TCONF  # x86-64 only
 x86_ia32_locks TCONF  # x86-64 only
 x86_ia32_limits TCONF  # x86-64 only
+x86_ia32_misc_task TCONF  # x86-64 only
+x86_ia32_misc_files TCONF  # x86-64 only
+x86_ia32_misc_ldt TCONF  # x86-64 only

@@ -461,7 +461,7 @@ static int64_t copy_account(int64_t ret)
  * sendfile(2): from a regular file to any writer. With @offset it reads
  * there and moves *@offset; without, at and past the file position.
  */
-int64_t sys_sendfile(int out_fd, int in_fd, off_t *offset, size_t count)
+int64_t do_sendfile(int out_fd, int in_fd, off_t *offset, size_t count)
 {
   struct file *in __free(fput) = fget_read(in_fd);
   struct file *out __free(fput) = fget_write(out_fd);
@@ -476,8 +476,7 @@ int64_t sys_sendfile(int out_fd, int in_fd, off_t *offset, size_t count)
     return -EINVAL;
   if (offset)
   {
-    if (copy_from_user(&pos, offset, sizeof(pos)) != 0)
-      return -EFAULT;
+    pos = *offset;
     if (pos < 0)
       return -EINVAL;
   }
@@ -489,11 +488,7 @@ int64_t sys_sendfile(int out_fd, int in_fd, off_t *offset, size_t count)
   }
   ret = file_copy(vf, pos, out, NULL, 0, count);
   if (ret > 0 && offset)
-  {
-    pos += ret;
-    if (copy_to_user(offset, &pos, sizeof(pos)) != 0)
-      return -EFAULT;
-  }
+    *offset = pos + ret;
   else if (ret > 0)
   {
     mutex_lock(&in->f_pos_lock);
@@ -501,6 +496,21 @@ int64_t sys_sendfile(int out_fd, int in_fd, off_t *offset, size_t count)
     mutex_unlock(&in->f_pos_lock);
   }
   return copy_account(ret);
+}
+
+int64_t sys_sendfile(int out_fd, int in_fd, off_t *offset, size_t count)
+{
+  off_t pos;
+  int64_t ret;
+
+  if (!offset)
+    return do_sendfile(out_fd, in_fd, NULL, count);
+  if (copy_from_user(&pos, offset, sizeof(pos)) != 0)
+    return -EFAULT;
+  ret = do_sendfile(out_fd, in_fd, &pos, count);
+  if (ret > 0 && copy_to_user(offset, &pos, sizeof(pos)) != 0)
+    return -EFAULT;
+  return ret;
 }
 
 /* *@uoff, or the position of @f: where a copy_file_range(2) end starts. */

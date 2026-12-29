@@ -869,3 +869,6 @@ x86_ia32_sysv_shm 5
 x86_ia32_statfs 5
 x86_ia32_locks 20
 x86_ia32_limits 5
+x86_ia32_misc_task 5
+x86_ia32_misc_files 10
+x86_ia32_misc_ldt 5
