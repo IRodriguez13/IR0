@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include <ir0/errno.h>
+#include <ir0/signals.h>
 #include <ir0/stat.h>
 
 /* No address is of a 32-bit program. */
@@ -12,7 +13,10 @@
 #define COMPAT_ELF_ET_DYN_BASE 0UL
 #define COMPAT_ELF_PLATFORM ""
 
+struct arch_syscall_frame;
+struct k_sigaction;
 struct process;
+struct sigcontext;
 
 /* 1 when the ISA runs 32-bit programs of the ELF machine @machine. */
 static inline int compat_elf_check_arch(uint16_t machine)
@@ -39,4 +43,27 @@ static inline int cp_stat64(void *ubuf, const stat_t *stat)
 	(void)ubuf;
 	(void)stat;
 	return -EFAULT;
+}
+
+/* No action has SA_COMPAT_ABI. */
+static inline int compat_setup_frame(int sig, const struct k_sigaction *ka,
+				     const siginfo_t *info, uint64_t mask,
+				     const struct sigcontext *ctx,
+				     struct arch_syscall_frame *regs)
+{
+	(void)sig;
+	(void)ka;
+	(void)info;
+	(void)mask;
+	(void)ctx;
+	(void)regs;
+	return -EFAULT;
+}
+
+static inline void
+compat_redirect_irq_frame(uint64_t *frame,
+			  const struct arch_syscall_frame *regs)
+{
+	(void)frame;
+	(void)regs;
 }

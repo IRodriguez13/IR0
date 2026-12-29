@@ -103,6 +103,18 @@ typedef struct
 #define SA_RESTORER   0x04000000U
 #define SA_RESTART    0x10000000U
 #define SA_RESETHAND  0x80000000U
+#define SA_NOCLDWAIT  0x00000002U
+#define SA_EXPOSE_TAGBITS 0x00000800U
+
+/* The flags that rt_sigaction(2) keeps and shows (Linux UAPI_SA_FLAGS). */
+#define UAPI_SA_FLAGS                                                         \
+	(SA_NOCLDSTOP | SA_NOCLDWAIT | SA_SIGINFO | SA_ONSTACK | SA_RESTART | \
+	 SA_NODEFER | SA_RESETHAND | SA_EXPOSE_TAGBITS | SA_RESTORER)
+/*
+ * Never shown: the 32-bit ABI set the handler, and that is the code it is and
+ * the frame it gets, whatever it interrupts (Linux SA_IA32_ABI).
+ */
+#define SA_COMPAT_ABI 0x02000000U
 
 /* sigaltstack(2) ss_flags. SS_ONSTACK is only reported, never installed. */
 #define SS_ONSTACK    1
@@ -486,6 +498,14 @@ void signal_delay_for_forks(const process_t *leader, int sig);
  */
 void signal_group_stop_check(process_t *t);
 
+/* A siginfo_t in user memory, of the ABI of the system call. 0 or -EFAULT. */
+int copy_siginfo_to_user(siginfo_t *to, const siginfo_t *from);
+int copy_siginfo_from_user(siginfo_t *to, const siginfo_t *from);
+/*
+ * Linux do_sigaltstack() for the caller, that runs on its syscall frame's
+ * stack: what it has into @old, then @ss instead. Either may be NULL.
+ */
+int do_sigaltstack(const struct sigaltstack *ss, struct sigaltstack *old);
 /*
  * Linux force_sigsegv(): the caller gets SIGSEGV on its way to user mode, as
  * no frame of @sig's handler could be set up or read back (@sig 0: whose is

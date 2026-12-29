@@ -29,9 +29,15 @@ arguments. A structure in user memory is converted by the one function that
 copies it, which asks `in_compat_syscall()` (`<ir0/compat.h>`):
 `import_iovec()`, `ir0_copy_stat_to_user()`, the vectors of `execve`. A new call
 joins the table once all it takes is the same in both ABIs or converted; until
-then it is `-ENOSYS`: signal handlers, `futex`, threads with TLS, sockets with
+then it is `-ENOSYS`: `futex`, threads with TLS, sockets with
 `msghdr` or options, 32-bit times. 32-bit `SYSCALL` and `SYSENTER` are closed, as
 there is no 32-bit vDSO.
+
+A handler set by the 32-bit `rt_sigaction` runs as 32-bit code on a frame of
+i386 (`arch/x86-64/sources/signal_ia32.c`), whatever program set it. It has to
+give `SA_RESTORER`, as the C libraries do when `AT_SYSINFO_EHDR` is absent:
+without it the return address is the code in the frame, on a stack that is not
+executable, so the handler runs and the return from it is a `SIGSEGV`.
 
 A 32-bit ELF file goes through the loader of `fs/binfmt_elf.c`, its headers
 widened by `fs/elf32.rs`. `mm->task_size` bounds every mapping of its program

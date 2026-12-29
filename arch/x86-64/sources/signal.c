@@ -240,21 +240,6 @@ static uint64_t ucontext_fpregs_va(uint64_t user_va)
 	       offsetof(struct sigcontext, fpstate);
 }
 
-/*
- * Linux check_xstate_in_sigframe(): without both marks the image is an
- * FXSAVE area, and the AVX upper halves return to their init state.
- */
-static void ucontext_fp_import(struct fpu_xstate *fp)
-{
-	uint32_t size;
-	uint64_t xf = fpu_xstate_features(&size);
-
-	if (fpu_xstate_marked(fp, xf, size))
-		return;
-	memset(&fp->xstate_bv, 0, sizeof(*fp) - sizeof(fp->legacy));
-	fp->xstate_bv = xf & 3u;
-}
-
 void ucontext_export(const struct sigcontext *ctx, uint64_t user_va,
 			  uint64_t mask, void *image)
 {
@@ -325,6 +310,6 @@ void ucontext_import(const void *image, uint64_t user_va,
 	    ctx->cs == USER_CODE_SEL)
 		ctx->ss = handler_ss((uint16_t)ctx->ss);
 	if (uc->fpregs == ucontext_fpregs_va(user_va))
-		ucontext_fp_import(&ctx->fpstate);
+		fpu_xstate_import(&ctx->fpstate);
 	*mask = uc->sigmask[0];
 }

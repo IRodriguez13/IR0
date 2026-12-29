@@ -138,6 +138,13 @@ mod idmap_core;
 #[deny(unsafe_code)]
 #[path = "../../fs/elf32.rs"]
 mod elf32;
+#[deny(unsafe_code)]
+#[path = "../../kernel/signals/compat_siginfo.rs"]
+mod compat_siginfo;
+#[cfg(target_arch = "x86_64")]
+#[deny(unsafe_code)]
+#[path = "../../arch/x86-64/sources/ia32_fpstate.rs"]
+mod ia32_fpstate;
 
 #[cfg(ir0_net)]
 #[deny(unsafe_code)]

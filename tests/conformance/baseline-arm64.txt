@@ -91,3 +91,10 @@ x86_ia32_ptrace TCONF  # x86-64 only
 x86_ia32_restart TCONF  # x86-64 only
 x86_ptrace_call_number TCONF  # x86-64 only
 x86_sigreturn_restarts_nothing TCONF  # x86-64 only
+x86_ia32_sigaction TCONF  # x86-64 only
+x86_ia32_signal_frames TCONF  # x86-64 only
+x86_ia32_signal_edit TCONF  # x86-64 only
+x86_ia32_siginfo TCONF  # x86-64 only
+x86_ia32_sigaltstack TCONF  # x86-64 only
+x86_ia32_signal_hostile TCONF  # x86-64 only
+x86_ia32_handler_of_64bit TCONF  # x86-64 only

@@ -230,6 +230,30 @@ static int64_t ia32_get_thread_area(uint64_t a1, uint64_t a2, uint64_t a3,
 	return sys_get_thread_area((struct user_desc *)a1);
 }
 
+static int64_t sys_ia32_sigreturn(uint64_t a1, uint64_t a2, uint64_t a3,
+				  uint64_t a4, uint64_t a5, uint64_t a6)
+{
+	(void)a1;
+	(void)a2;
+	(void)a3;
+	(void)a4;
+	(void)a5;
+	(void)a6;
+	return ia32_sigreturn();
+}
+
+static int64_t sys_ia32_rt_sigreturn(uint64_t a1, uint64_t a2, uint64_t a3,
+				     uint64_t a4, uint64_t a5, uint64_t a6)
+{
+	(void)a1;
+	(void)a2;
+	(void)a3;
+	(void)a4;
+	(void)a5;
+	(void)a6;
+	return ia32_rt_sigreturn();
+}
+
 /* _llseek(fd, high, low, result, whence). */
 static int64_t ia32_llseek(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
 			   uint64_t a5, uint64_t a6)
@@ -294,6 +318,7 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_setpriority] = NATIVE(SETPRIORITY),
 	[__NR_fsync] = NATIVE(FSYNC),
 	[__NR_clone] = ADAPT(CLONE, adapt_clone),
+	[__NR_sigreturn] = IA32(sys_ia32_sigreturn),
 	[__NR_uname] = NATIVE(UNAME),
 	[__NR_mprotect] = NATIVE(MPROTECT),
 	[__NR_getpgid] = NATIVE(GETPGID),
@@ -312,12 +337,16 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_sched_yield] = NATIVE(SCHED_YIELD),
 	[__NR_mremap] = NATIVE(MREMAP),
 	[__NR_poll] = NATIVE(POLL),
+	[__NR_rt_sigreturn] = IA32(sys_ia32_rt_sigreturn),
+	[__NR_rt_sigaction] = NATIVE(RT_SIGACTION),
 	[__NR_rt_sigprocmask] = NATIVE(RT_SIGPROCMASK),
 	[__NR_rt_sigpending] = NATIVE(RT_SIGPENDING),
+	[__NR_rt_sigqueueinfo] = NATIVE(RT_SIGQUEUEINFO),
 	[__NR_rt_sigsuspend] = NATIVE(RT_SIGSUSPEND),
 	[__NR_pread64] = ADAPT(PREAD64, adapt_pread64),
 	[__NR_pwrite64] = ADAPT(PWRITE64, adapt_pread64),
 	[__NR_getcwd] = NATIVE(GETCWD),
+	[__NR_sigaltstack] = NATIVE(SIGALTSTACK),
 	[__NR_vfork] = NATIVE(VFORK),
 	[__NR_mmap2] = ADAPT(MMAP, adapt_mmap2),
 	[__NR_truncate64] = ADAPT(TRUNCATE, adapt_loff_t),
@@ -375,6 +404,7 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_pipe2] = NATIVE(PIPE2),
 	[__NR_preadv] = ADAPT(PREADV, adapt_pread64),
 	[__NR_pwritev] = ADAPT(PWRITEV, adapt_pread64),
+	[__NR_rt_tgsigqueueinfo] = NATIVE(RT_TGSIGQUEUEINFO),
 	[__NR_prlimit64] = NATIVE(PRLIMIT64),
 	[__NR_getrandom] = NATIVE(GETRANDOM),
 	[__NR_memfd_create] = NATIVE(MEMFD_CREATE),
@@ -383,6 +413,7 @@ static const struct compat_syscall ia32_syscalls[] = {
 	[__NR_statx] = NATIVE(STATX),
 	[__NR_clock_gettime64] = NATIVE(CLOCK_GETTIME),
 	[__NR_clock_getres_time64] = NATIVE(CLOCK_GETRES),
+	[__NR_pidfd_send_signal] = NATIVE(PIDFD_SEND_SIGNAL),
 	[__NR_close_range] = NATIVE(CLOSE_RANGE),
 	[__NR_faccessat2] = NATIVE(FACCESSAT2),
 };
@@ -446,6 +477,12 @@ static void ia32_frame_restore(const syscall_user_frame_t *sf, uint64_t *stack)
 	stack[FRAME_R11] = sf->r11;
 	stack[FRAME_CS] = sf->cs | SEGMENT_RPL_MASK;
 	stack[FRAME_SS] = sf->ss | SEGMENT_RPL_MASK;
+}
+
+void compat_redirect_irq_frame(uint64_t *frame,
+			       const struct arch_syscall_frame *regs)
+{
+	ia32_frame_restore(regs, frame);
 }
 
 void ia32_syscall(uint64_t *stack)

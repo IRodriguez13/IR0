@@ -15,10 +15,13 @@
 
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include <asm/sigcontext.h>
 
+/* XCR0 bits of the state the FXSAVE area holds: x87 and SSE. */
+#define FPU_XFEATURES_LEGACY 0x3ULL
 /* XCR0 bit of the AVX state (the upper halves of ymm0..ymm15). */
 #define FPU_XFEATURE_YMM 0x4ULL
 /* Linux FP_XSTATE_MAGIC1/2 and where struct _fpx_sw_bytes sits. */
@@ -57,6 +60,11 @@ static inline void fpu_xstate_mark(struct fpu_xstate *fp, uint64_t xf,
 
 	if (!xf || size + sizeof(magic2) > sizeof(*fp))
 		return;
+	/*
+	 * The legacy area counts even where the CPU had its init state: what a
+	 * handler writes there is the program's.
+	 */
+	fp->xstate_bv |= xf & FPU_XFEATURES_LEGACY;
 	memset(&sw, 0, sizeof(sw));
 	sw.magic1 = FPU_XSTATE_MAGIC1;
 	sw.extended_size = size + (uint32_t)sizeof(magic2);
@@ -84,3 +92,38 @@ static inline int fpu_xstate_marked(const struct fpu_xstate *fp, uint64_t xf,
 	memcpy(&magic2, (const unsigned char *)fp + size, sizeof(magic2));
 	return magic2 == FPU_XSTATE_MAGIC2;
 }
+
+/* The FXSAVE area of @fp says that XSAVE state follows it. */
+static inline int fpu_xstate_announced(const struct fpu_xstate *fp)
+{
+	uint32_t magic1;
+
+	memcpy(&magic1, (const unsigned char *)fp + FPU_SW_BYTES_OFF,
+	       sizeof(magic1));
+	return magic1 == FPU_XSTATE_MAGIC1;
+}
+
+/*
+ * Linux check_xstate_in_sigframe(): without both marks the image is an
+ * FXSAVE area, and the AVX upper halves return to their init state.
+ */
+static inline void fpu_xstate_import(struct fpu_xstate *fp)
+{
+	uint32_t size;
+	uint64_t xf = fpu_xstate_features(&size);
+
+	if (fpu_xstate_marked(fp, xf, size))
+		return;
+	memset(&fp->xstate_bv, 0, sizeof(*fp) - sizeof(fp->legacy));
+	fp->xstate_bv = xf & FPU_XFEATURES_LEGACY;
+}
+
+/*
+ * The x87 state between the FXSAVE image and the FSAVE one, with which it
+ * starts in a signal frame of i386 (ia32_fpstate.rs). Bytes written, or
+ * -EINVAL when a buffer is too short.
+ */
+int ia32_fsave_from_fxsave(const uint8_t *in, size_t in_len, uint8_t *out,
+			   size_t out_len);
+int ia32_fsave_to_fxsave(const uint8_t *in, size_t in_len, uint8_t *out,
+			 size_t out_len);

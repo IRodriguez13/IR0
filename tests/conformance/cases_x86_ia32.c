@@ -9,6 +9,8 @@
 
 #ifdef __x86_64__
 
+#include <string.h>
+#include <sys/mman.h>
 #include <ucontext.h>
 
 #define WAIT_MS 10000L
@@ -53,6 +55,7 @@
 
 EMBED(regs64);
 EMBED(ia32);
+EMBED(ia32sig);
 EMBED(ia32dyn);
 EMBED(ia32interp);
 
@@ -154,6 +157,144 @@ int x86_ia32_start(void)
 	return CONF_PASS;
 }
 
+/* All of them but RSP, in the order int80_regs() goes through. */
+struct regs80
+{
+	unsigned long ax, bx, cx, dx, si, di, bp;
+	unsigned long r[8];
+};
+
+/* int $0x80 with the registers of @regs, which it leaves there after. */
+void int80_regs(struct regs80 *regs);
+
+/* A part of x86/ia32sig.c. */
+static long ia32sig_run(char *part)
+{
+	char *argv[] = { "ia32sig", part, 0 };
+	long r = PROGRAM(ia32sig);
+
+	if (r == 0)
+		r = program_status("ia32sig", argv, 0);
+	S1(SYS_unlink, "ia32sig");
+	return r;
+}
+
+/* The struct sigaction of i386, and what of its flags is shown. */
+int x86_ia32_sigaction(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(ia32sig_run("action"), 0);
+	return CONF_PASS;
+}
+
+/* The two frames of i386, and every register back after each. */
+int x86_ia32_signal_frames(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(ia32sig_run("frames"), 0);
+	return CONF_PASS;
+}
+
+/* What a handler writes in its frame is what the program goes on with. */
+int x86_ia32_signal_edit(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(ia32sig_run("edit"), 0);
+	return CONF_PASS;
+}
+
+/* siginfo_t of a fault, of rt_sigqueueinfo(2) and of a child. */
+int x86_ia32_siginfo(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(ia32sig_run("siginfo"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_sigaltstack(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(ia32sig_run("altstack"), 0);
+	return CONF_PASS;
+}
+
+/* Forged frames: selectors, flags, addresses and FP state. */
+int x86_ia32_signal_hostile(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(ia32sig_run("hostile"), 0);
+	return CONF_PASS;
+}
+
+/* exit_group(7) if it runs as 32-bit code for SIGUSR1. */
+extern const unsigned char handler32[], handler32_end[];
+__asm__(".pushsection .rodata\n"
+	".code32\n"
+	"handler32:\n"
+	"	mov $1, %ebx\n"
+	"	cmp $10, %eax\n"
+	"	jne 1f\n"
+	"	mov %cs, %edx\n"
+	"	cmp $0x23, %edx\n"
+	"	jne 1f\n"
+	"	push %edx\n"
+	"	pop %ecx\n"
+	"	cmp %edx, %ecx\n"
+	"	jne 1f\n"
+	"	mov $7, %ebx\n"
+	"1:	mov $252, %eax\n"
+	"	int $0x80\n"
+	"handler32_end:\n"
+	".code64\n"
+	".popsection\n");
+
+/*
+ * The call that sets a handler says what code it is, not the program: a
+ * 64-bit one may have a handler of i386, on a stack that one reaches. On its
+ * own, past 4 GiB, there is no place for the frame.
+ */
+int x86_ia32_handler_of_64bit(void)
+{
+	int onstack;
+	int status;
+	long pid;
+
+	EXPECT(ia32_supported(), 0);
+	for (onstack = 0; onstack < 2; onstack++)
+	{
+		OK(pid, rt_fork());
+		if (pid == 0)
+		{
+			char *low = (char *)S6(SYS_mmap, 0x10000000, 0x4000, 7,
+					       MAP_PRIVATE | MAP_ANONYMOUS |
+						       MAP_FIXED,
+					       -1, 0);
+			unsigned int *act = (unsigned int *)low;
+			struct regs80 r = { .ax = 174, .bx = SIGUSR1,
+					    .cx = (unsigned long)low, .si = 8 };
+			stack_t ss = { .ss_sp = low + 0x2000,
+				       .ss_size = 0x2000 };
+
+			memcpy(low + 0x1000, handler32,
+			       (size_t)(handler32_end - handler32));
+			act[0] = (unsigned int)(unsigned long)low + 0x1000;
+			act[1] = onstack ? SA_ONSTACK : 0;
+			S2(SYS_sigaltstack, &ss, 0);
+			int80_regs(&r);
+			if (r.ax != 0)
+				rt_exit(2);
+			S2(SYS_kill, S0(SYS_getpid), SIGUSR1);
+			rt_exit(3);
+		}
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+		if (onstack)
+			EXPECT(status, 7 << 8);
+		else
+			EXPECT(status, SIGSEGV);
+	}
+	return CONF_PASS;
+}
+
 /* No mapping and no buffer past 4 GiB, by the calls of either ABI. */
 int x86_ia32_address_limit(void)
 {
@@ -250,15 +391,6 @@ int x86_ia32_bad_elf(void)
 	return CONF_PASS;
 }
 
-/* All of them but RSP, in the order int80_regs() goes through. */
-struct regs80
-{
-	unsigned long ax, bx, cx, dx, si, di, bp;
-	unsigned long r[8];
-};
-
-/* int $0x80 with the registers of @regs, which it leaves there after. */
-void int80_regs(struct regs80 *regs);
 __asm__(".text\n"
 	"int80_regs:\n"
 	"	push %rbx\n"
@@ -717,5 +849,12 @@ X86_ONLY(x86_ia32_ptrace)
 X86_ONLY(x86_ia32_restart)
 X86_ONLY(x86_ptrace_call_number)
 X86_ONLY(x86_sigreturn_restarts_nothing)
+X86_ONLY(x86_ia32_sigaction)
+X86_ONLY(x86_ia32_signal_frames)
+X86_ONLY(x86_ia32_signal_edit)
+X86_ONLY(x86_ia32_siginfo)
+X86_ONLY(x86_ia32_sigaltstack)
+X86_ONLY(x86_ia32_signal_hostile)
+X86_ONLY(x86_ia32_handler_of_64bit)
 
 #endif

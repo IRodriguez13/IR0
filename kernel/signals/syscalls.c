@@ -23,6 +23,7 @@
 #include <ir0/context.h>
 #include <ir0/clock.h>
 #include <ir0/clock_wait.h>
+#include <ir0/compat.h>
 #include <ir0/copy_user.h>
 #include <ir0/file.h>
 #include <ir0/pid_namespace.h>
@@ -77,14 +78,70 @@ static size_t rt_sigaction_user_copy_size(size_t sigsetsize)
 	return sizeof(struct sigaction);
 }
 
+static int sigaction_from_user(struct k_sigaction *ka,
+			       const struct sigaction *act, size_t sigsetsize)
+{
+	struct sigaction kact;
+	struct compat_sigaction cact;
+
+	if (in_compat_syscall())
+	{
+		if (copy_from_user(&cact, act, sizeof(cact)) != 0)
+			return -EFAULT;
+		ka->handler = (void (*)(int))compat_ptr(cact.sa_handler);
+		ka->restorer = (void (*)(void))compat_ptr(cact.sa_restorer);
+		ka->flags = cact.sa_flags;
+		ka->mask = cact.sa_mask[0] | (uint64_t)cact.sa_mask[1] << 32;
+	}
+	else
+	{
+		memset(&kact, 0, sizeof(kact));
+		if (copy_from_user(&kact, act,
+				   rt_sigaction_user_copy_size(sigsetsize)) != 0)
+			return -EFAULT;
+		ka->handler = kact.sa_handler;
+		ka->restorer = kact.sa_restorer;
+		ka->flags = (uint32_t)kact.sa_flags;
+		ka->mask = rt_sigaction_mask_from_sigset(&kact.sa_mask,
+							 sigsetsize);
+	}
+	ka->mask &= ~SIGNAL_UNBLOCKABLE;
+	if (!(ka->flags & SA_RESTORER))
+		ka->restorer = NULL;
+	return 0;
+}
+
+static int sigaction_to_user(struct sigaction *oldact,
+			     const struct k_sigaction *old, size_t sigsetsize)
+{
+	struct sigaction kold;
+	struct compat_sigaction cold;
+
+	if (in_compat_syscall())
+	{
+		cold.sa_handler = (compat_uptr_t)(uintptr_t)old->handler;
+		cold.sa_restorer = (compat_uptr_t)(uintptr_t)old->restorer;
+		cold.sa_flags = old->flags;
+		cold.sa_mask[0] = (uint32_t)old->mask;
+		cold.sa_mask[1] = (uint32_t)(old->mask >> 32);
+		return copy_to_user(oldact, &cold, sizeof(cold)) != 0 ? -EFAULT
+								      : 0;
+	}
+	memset(&kold, 0, sizeof(kold));
+	kold.sa_handler = old->handler;
+	kold.sa_restorer = old->restorer;
+	kold.sa_flags = old->flags;
+	rt_sigaction_mask_to_sigset(&kold.sa_mask, sigsetsize, old->mask);
+	return copy_to_user(oldact, &kold,
+			    rt_sigaction_user_copy_size(sigsetsize)) != 0 ?
+		       -EFAULT : 0;
+}
+
 int64_t sys_rt_sigaction(int signum, const struct sigaction *act,
 			 struct sigaction *oldact, size_t sigsetsize)
 {
-	struct sigaction kact;
-	struct sigaction kold;
 	struct k_sigaction ka;
 	struct k_sigaction old;
-	size_t user_bytes;
 	int ret;
 
 	if (!process_get_current())
@@ -94,38 +151,20 @@ int64_t sys_rt_sigaction(int signum, const struct sigaction *act,
 	if (signum == SIGKILL || signum == SIGSTOP)
 		return -EINVAL;
 	/* sigsetsize=8 (uapi compact) or sizeof(sigset_t); anything else -EINVAL. */
-	if (sigsetsize != sizeof(sigset_t) && sigsetsize != sizeof(uint64_t))
+	if (sigsetsize != sizeof(uint64_t) &&
+	    (sigsetsize != sizeof(sigset_t) || in_compat_syscall()))
 		return -EINVAL;
-
-	user_bytes = rt_sigaction_user_copy_size(sigsetsize);
 
 	if (act)
 	{
-		memset(&kact, 0, sizeof(kact));
-		if (copy_from_user(&kact, act, user_bytes) != 0)
-			return -EFAULT;
-		ka.handler = kact.sa_handler;
-		ka.mask = rt_sigaction_mask_from_sigset(&kact.sa_mask,
-							sigsetsize) &
-			  ~SIGNAL_UNBLOCKABLE;
-		ka.flags = (uint32_t)kact.sa_flags;
-		ka.restorer = (kact.sa_flags & SA_RESTORER) ? kact.sa_restorer
-							    : NULL;
+		ret = sigaction_from_user(&ka, act, sigsetsize);
+		if (ret != 0)
+			return ret;
 	}
 	ret = do_sigaction(signum, act ? &ka : NULL, &old);
-	if (ret != 0)
+	if (ret != 0 || !oldact)
 		return ret;
-	if (oldact)
-	{
-		memset(&kold, 0, sizeof(kold));
-		kold.sa_handler = old.handler;
-		rt_sigaction_mask_to_sigset(&kold.sa_mask, sigsetsize, old.mask);
-		kold.sa_flags = (unsigned long)old.flags;
-		kold.sa_restorer = old.restorer;
-		if (copy_to_user(oldact, &kold, user_bytes) != 0)
-			return -EFAULT;
-	}
-	return 0;
+	return sigaction_to_user(oldact, &old, sigsetsize);
 }
 
 int64_t sys_rt_sigprocmask(int how, const sigset_t *set, sigset_t *oldset,
@@ -342,7 +381,7 @@ int64_t sys_rt_sigtimedwait(const sigset_t *uthese, siginfo_t *uinfo,
 	}
 	if (!sig)
 		return ret;
-	if (uinfo && copy_to_user(uinfo, &info, sizeof(info)) != 0)
+	if (uinfo && copy_siginfo_to_user(uinfo, &info) != 0)
 		return -EFAULT;
 	return sig;
 }
@@ -456,7 +495,7 @@ int64_t sys_tgkill(pid_t tgid, pid_t tid, int sig)
 static int64_t sigqueue_info_from_user(siginfo_t *info, const siginfo_t *uinfo,
 				       int sig, pid_t tgid)
 {
-	if (copy_from_user(info, uinfo, sizeof(*info)) != 0)
+	if (copy_siginfo_from_user(info, uinfo) != 0)
 		return -EFAULT;
 	if ((info->si_code >= 0 || info->si_code == SI_TKILL) &&
 	    tgid != pid_vnr(process_get_current()->tgid))
@@ -603,7 +642,7 @@ static int64_t pidfd_siginfo(siginfo_t *info, const siginfo_t *uinfo, int sig,
 		sender_info(info, sig, SI_USER);
 		return 0;
 	}
-	if (copy_from_user(info, uinfo, sizeof(*info)) != 0)
+	if (copy_siginfo_from_user(info, uinfo) != 0)
 		return -EFAULT;
 	if (info->si_signo != sig)
 		return -EINVAL;
@@ -675,58 +714,29 @@ int64_t sys_sigaltstack(const struct sigaltstack *ss,
 {
 	struct sigaltstack kss;
 	struct sigaltstack kold;
-	int mode;
-	uint64_t sp;
+	struct compat_sigaltstack compat;
+	int ret;
 
 	if (!process_get_current())
 		return -ESRCH;
-
-	if (old_ss)
+	if (ss && in_compat_syscall())
 	{
-		memset(&kold, 0, sizeof(kold));
-		kold.ss_sp = (void *)(uintptr_t)process_get_current()->sas_ss_sp;
-		kold.ss_size = (size_t)process_get_current()->sas_ss_size;
-		if (process_get_current()->sas_ss_size == 0)
-			kold.ss_flags = SS_DISABLE;
-		else if (process_on_altstack(process_get_current(),
-					     process_syscall_sp(process_get_current())))
-			kold.ss_flags = SS_ONSTACK;
-		if (copy_to_user(old_ss, &kold, sizeof(kold)) != 0)
+		if (copy_from_user(&compat, ss, sizeof(compat)) != 0)
 			return -EFAULT;
+		sigaltstack_from_compat(&kss, &compat);
 	}
-
-	if (!ss)
-		return 0;
-
-	memset(&kss, 0, sizeof(kss));
-	if (copy_from_user(&kss, ss, sizeof(kss)) != 0)
+	else if (ss && copy_from_user(&kss, ss, sizeof(kss)) != 0)
 		return -EFAULT;
-
-	sp = process_syscall_sp(process_get_current());
-	if (process_on_altstack(process_get_current(), sp))
-		return -EPERM;
-
-	mode = kss.ss_flags;
-	if (mode != 0 && mode != SS_DISABLE)
-		return -EINVAL;
-
-	if (mode == SS_DISABLE)
-	{
-		process_get_current()->sas_ss_sp = 0;
-		process_get_current()->sas_ss_size = 0;
-		process_get_current()->sas_ss_flags = SS_DISABLE;
-		return 0;
-	}
-
-	if ((uint64_t)kss.ss_size < (uint64_t)MINSIGSTKSZ)
-		return -ENOMEM;
-	if ((uint64_t)(uintptr_t)kss.ss_sp > UINT64_MAX - (uint64_t)kss.ss_size)
-		return -ENOMEM;
-
-	process_get_current()->sas_ss_sp = (uint64_t)(uintptr_t)kss.ss_sp;
-	process_get_current()->sas_ss_size = (uint64_t)kss.ss_size;
-	process_get_current()->sas_ss_flags = 0;
-	return 0;
+	ret = do_sigaltstack(ss ? &kss : NULL, &kold);
+	if (ret != 0 || !old_ss)
+		return ret;
+	if (!in_compat_syscall())
+		return copy_to_user(old_ss, &kold, sizeof(kold)) != 0 ? -EFAULT
+								     : 0;
+	compat.ss_sp = (compat_uptr_t)(uintptr_t)kold.ss_sp;
+	compat.ss_flags = kold.ss_flags;
+	compat.ss_size = (uint32_t)kold.ss_size;
+	return copy_to_user(old_ss, &compat, sizeof(compat)) != 0 ? -EFAULT : 0;
 }
 
 /**

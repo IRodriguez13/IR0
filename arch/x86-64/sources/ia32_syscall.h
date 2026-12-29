@@ -20,3 +20,7 @@
  * it. Returns with interrupts masked and the exit work done.
  */
 void ia32_syscall(uint64_t *stack);
+
+/* sigreturn(2) and rt_sigreturn(2) of i386: what goes back in EAX. */
+int64_t ia32_sigreturn(void);
+int64_t ia32_rt_sigreturn(void);

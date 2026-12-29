@@ -1170,9 +1170,7 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 		*infop = info;
 		return 0;
 	}
-	if (copy_to_user(infop, &info, sizeof(info)) != 0)
-		return -EFAULT;
-	return 0;
+	return copy_siginfo_to_user(infop, &info);
 }
 
 /*

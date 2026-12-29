@@ -17,6 +17,7 @@
 #include <ir0/mm_range.h>
 #include <ir0/sched.h>
 #include <ir0/clock.h>
+#include <ir0/compat.h>
 #include <ir0/paging.h>
 #include <ir0/signal_irq.h>
 #include <ir0/sigtramp.h>
@@ -184,16 +185,29 @@ int signals_deliver_from_irq_frame(process_t *p, int sig, uint64_t *frame,
 	info.si_code = si_code ? si_code : SI_KERNEL;
 	if (si_code)
 		info._sifields._sigfault.si_addr = (void *)(uintptr_t)fault_addr;
-	if (signal_setup_frame(p, sig, &ka, &ctx, &info, &setup) != SIGFRAME_OK)
+	if (ka.flags & SA_COMPAT_ABI)
 	{
 		signal_fill_syscall_frame_from_sigcontext(&p->syscall_frame, &ctx);
-		signal_exit_current(SIGSEGV);
+		if (compat_setup_frame(sig, &ka, &info, sigmask_to_save(p),
+				       &ctx, &p->syscall_frame) != 0)
+			signal_exit_current(SIGSEGV);
+		compat_redirect_irq_frame(frame, &p->syscall_frame);
 	}
-
-	signal_redirect_irq_frame(frame, (void *)ka.handler, sig, setup.sp,
-				  setup.info_addr, setup.uctx_addr,
-				  (ka.flags & SA_SIGINFO) ? 1 : 0,
-				  setup.restorer);
+	else
+	{
+		if (signal_setup_frame(p, sig, &ka, &ctx, &info, &setup) !=
+		    SIGFRAME_OK)
+		{
+			signal_fill_syscall_frame_from_sigcontext(
+				&p->syscall_frame, &ctx);
+			signal_exit_current(SIGSEGV);
+		}
+		signal_redirect_irq_frame(frame, (void *)ka.handler, sig,
+					  setup.sp, setup.info_addr,
+					  setup.uctx_addr,
+					  (ka.flags & SA_SIGINFO) ? 1 : 0,
+					  setup.restorer);
+	}
 	process_save_user_exception_frame(frame);
 
 	if (ka.flags & SA_RESETHAND)
@@ -1527,6 +1541,9 @@ static void syscall_restart_or_eintr(arch_syscall_frame_t *regs, int handler,
 {
 	int restart;
 
+	/* No system call is there, whatever a sigreturn put as its result. */
+	if ((int64_t)syscall_frame_nr(regs) == -1)
+		return;
 	switch ((int64_t)syscall_frame_return(regs))
 	{
 	case -ERESTARTSYS:
@@ -1549,6 +1566,30 @@ static void syscall_restart_or_eintr(arch_syscall_frame_t *regs, int handler,
 }
 
 /*
+ * The frame of @sig's handler goes on the user stack and @regs into the
+ * handler (Linux setup_rt_frame()). 0 or -EFAULT.
+ */
+static int setup_rt_frame(process_t *p, int sig, const struct k_sigaction *ka,
+			  const siginfo_t *info, const struct sigcontext *ctx,
+			  arch_syscall_frame_t *regs)
+{
+	struct signal_frame_setup setup;
+
+	if (ka->flags & SA_COMPAT_ABI)
+		return compat_setup_frame(sig, ka, info, sigmask_to_save(p),
+					  ctx, regs);
+	if (signal_setup_frame(p, sig, ka, ctx, info, &setup) != SIGFRAME_OK)
+		return -EFAULT;
+	syscall_frame_set_ip(regs, (uint64_t)(uintptr_t)ka->handler);
+	syscall_frame_set_sp(regs, setup.sp);
+	syscall_frame_set_arg(regs, 0, (uint64_t)(uint32_t)sig);
+	syscall_frame_set_arg(regs, 1, setup.info_addr);
+	syscall_frame_set_arg(regs, 2, setup.uctx_addr);
+	signal_set_return(regs, setup.restorer);
+	return 0;
+}
+
+/*
  * handle_signal - Make @p return to userspace into @sig's handler (Linux
  * handle_signal()). The interrupted state goes into the handler frame for
  * rt_sigreturn: @interrupted when the caller has the full user context
@@ -1563,7 +1604,6 @@ static int handle_signal(process_t *p, int sig, const struct k_sigaction *ka,
 			 const struct sigcontext *interrupted)
 {
 	arch_syscall_frame_t *regs = &p->syscall_frame;
-	struct signal_frame_setup setup;
 	struct sigcontext ctx;
 
 	if (interrupted)
@@ -1572,19 +1612,12 @@ static int handle_signal(process_t *p, int sig, const struct k_sigaction *ka,
 		signal_fill_sigcontext_from_syscall_frame(&ctx, regs,
 							  syscall_frame_return(regs));
 
-	if (signal_setup_frame(p, sig, ka, &ctx, info, &setup) != SIGFRAME_OK)
+	if (setup_rt_frame(p, sig, ka, info, &ctx, regs) != 0)
 	{
 		/* Linux force_sigsegv(): no frame, no handler. */
 		force_sigsegv(sig);
 		return 0;
 	}
-
-	syscall_frame_set_ip(regs, (uint64_t)(uintptr_t)ka->handler);
-	syscall_frame_set_sp(regs, setup.sp);
-	syscall_frame_set_arg(regs, 0, (uint64_t)(uint32_t)sig);
-	syscall_frame_set_arg(regs, 1, setup.info_addr);
-	syscall_frame_set_arg(regs, 2, setup.uctx_addr);
-	signal_set_return(regs, setup.restorer);
 
 	signals_apply_handler_mask(p, sig, ka);
 	p->restore_sigmask = 0;
@@ -1640,6 +1673,67 @@ void do_signal(process_t *p, const struct sigcontext *interrupted)
 	}
 }
 
+int copy_siginfo_to_user(siginfo_t *to, const siginfo_t *from)
+{
+	uint8_t compat[COMPAT_SIGINFO_BYTES];
+
+	if (!in_compat_syscall())
+		return copy_to_user(to, from, sizeof(*from)) != 0 ? -EFAULT : 0;
+	if (siginfo_to_compat((const uint8_t *)from, sizeof(*from), compat,
+			      sizeof(compat)) < 0)
+		return -EFAULT;
+	return copy_to_user(to, compat, sizeof(compat)) != 0 ? -EFAULT : 0;
+}
+
+int copy_siginfo_from_user(siginfo_t *to, const siginfo_t *from)
+{
+	uint8_t compat[COMPAT_SIGINFO_BYTES];
+
+	if (!in_compat_syscall())
+		return copy_from_user(to, from, sizeof(*to)) != 0 ? -EFAULT : 0;
+	if (copy_from_user(compat, from, sizeof(compat)) != 0)
+		return -EFAULT;
+	return siginfo_from_compat(compat, sizeof(compat), (uint8_t *)to,
+				   sizeof(*to)) < 0 ? -EFAULT : 0;
+}
+
+int do_sigaltstack(const struct sigaltstack *ss, struct sigaltstack *old)
+{
+	process_t *p = process_get_current();
+	const int on_stack = process_on_altstack(p, process_syscall_sp(p));
+
+	if (old)
+	{
+		memset(old, 0, sizeof(*old));
+		old->ss_sp = (void *)(uintptr_t)p->sas_ss_sp;
+		old->ss_size = (size_t)p->sas_ss_size;
+		if (p->sas_ss_size == 0)
+			old->ss_flags = SS_DISABLE;
+		else if (on_stack)
+			old->ss_flags = SS_ONSTACK;
+	}
+	if (!ss)
+		return 0;
+	if (on_stack)
+		return -EPERM;
+	if (ss->ss_flags == SS_DISABLE)
+	{
+		p->sas_ss_sp = 0;
+		p->sas_ss_size = 0;
+		p->sas_ss_flags = SS_DISABLE;
+		return 0;
+	}
+	if (ss->ss_flags != 0)
+		return -EINVAL;
+	if (ss->ss_size < MINSIGSTKSZ ||
+	    (uint64_t)(uintptr_t)ss->ss_sp > UINT64_MAX - ss->ss_size)
+		return -ENOMEM;
+	p->sas_ss_sp = (uint64_t)(uintptr_t)ss->ss_sp;
+	p->sas_ss_size = ss->ss_size;
+	p->sas_ss_flags = 0;
+	return 0;
+}
+
 int do_sigaction(int sig, const struct k_sigaction *act,
 		 struct k_sigaction *old)
 {
@@ -1653,10 +1747,16 @@ int do_sigaction(int sig, const struct k_sigaction *act,
 		return -EFAULT;
 	flags = process_registry_lock();
 	if (old)
+	{
 		*old = *cur;
+		old->flags &= UAPI_SA_FLAGS;
+	}
 	if (act)
 	{
 		*cur = *act;
+		cur->flags &= UAPI_SA_FLAGS;
+		if (in_compat_syscall())
+			cur->flags |= SA_COMPAT_ABI;
 		if (act->handler == SIG_IGN ||
 		    (act->handler == SIG_DFL && signal_default_ignored(sig)))
 			process_sighand_flush(self, sig);

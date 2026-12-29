@@ -20,10 +20,14 @@
 
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
+#include <ir0/signals.h>
 #include <ir0/syscall_id.h>
 #include <ir0/syscall_table.h>
 #include <asm/compat.h>
+
+#define COMPAT_SIGINFO_BYTES 128
 
 /* A pointer in the memory of a 32-bit program. */
 typedef uint32_t compat_uptr_t;
@@ -38,6 +42,38 @@ struct compat_iovec
 	compat_uptr_t iov_base;
 	uint32_t iov_len;
 };
+
+struct compat_sigaction
+{
+	compat_uptr_t sa_handler;
+	uint32_t sa_flags;
+	compat_uptr_t sa_restorer;
+	uint32_t sa_mask[2];
+};
+
+struct compat_sigaltstack
+{
+	compat_uptr_t ss_sp;
+	int32_t ss_flags;
+	uint32_t ss_size;
+};
+
+static inline void sigaltstack_from_compat(struct sigaltstack *to,
+					   const struct compat_sigaltstack *from)
+{
+	to->ss_sp = compat_ptr(from->ss_sp);
+	to->ss_flags = from->ss_flags;
+	to->ss_size = from->ss_size;
+}
+
+/*
+ * A siginfo_t between the two layouts (kernel/signals/compat_siginfo.rs).
+ * Bytes written, or -EINVAL when a buffer is too short.
+ */
+int siginfo_to_compat(const uint8_t *in, size_t in_len, uint8_t *out,
+		      size_t out_len);
+int siginfo_from_compat(const uint8_t *in, size_t in_len, uint8_t *out,
+			size_t out_len);
 
 /*
  * One system call of the 32-bit ABI. Its arguments are the low halves of the

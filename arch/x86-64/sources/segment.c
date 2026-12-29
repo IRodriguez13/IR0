@@ -372,6 +372,27 @@ void segments_start_ia32(struct task *t)
 	irq_restore(flags);
 }
 
+/* Linux fixup_rpl(): ring 3, but null as it is. */
+static uint16_t selector_rpl3(uint16_t sel)
+{
+	return selector_is_null(sel) ? sel : sel | SEGMENT_RPL_MASK;
+}
+
+void segments_restore_ia32(struct task *t, uint16_t ds, uint16_t es,
+			   uint16_t fs, uint16_t gs)
+{
+	unsigned long flags = irq_save();
+
+	/* For the bases: one that was not in use does not come back. */
+	segments_save(t);
+	t->arch.ds = selector_rpl3(ds);
+	t->arch.es = selector_rpl3(es);
+	t->arch.fs = selector_rpl3(fs);
+	t->arch.gs = selector_rpl3(gs);
+	segments_load(t);
+	irq_restore(flags);
+}
+
 /*
  * Linux start_thread(): a new image starts with null selectors, zero bases
  * and no LDT. The address space is its own by now: the one it had, emptied,

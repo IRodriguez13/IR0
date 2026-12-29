@@ -31,6 +31,12 @@ void segments_refresh_ldt(void);
 
 /* DS and ES of a task without any become the flat data segment. */
 void segments_start_ia32(struct task *t);
+/*
+ * What a signal frame of i386 gives back to current @t, any of them forged
+ * (Linux reload_segments()): one that selects nothing is null.
+ */
+void segments_restore_ia32(struct task *t, uint16_t ds, uint16_t es,
+			   uint16_t fs, uint16_t gs);
 
 /* set_thread_area(2) and get_thread_area(2) of the 32-bit ABI (tls.c). */
 int64_t sys_set_thread_area(struct user_desc *u_info);

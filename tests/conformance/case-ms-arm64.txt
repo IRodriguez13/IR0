@@ -833,3 +833,10 @@ x86_ptrace_call_number 1
 x86_sigreturn_restarts_nothing 8
 sig_mask_after_nested_handler 2
 sig_sigreturn_without_frame 4
+x86_ia32_sigaction 5
+x86_ia32_signal_frames 5
+x86_ia32_signal_edit 5
+x86_ia32_siginfo 5
+x86_ia32_sigaltstack 5
+x86_ia32_signal_hostile 60
+x86_ia32_handler_of_64bit 5

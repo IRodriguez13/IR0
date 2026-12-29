@@ -118,3 +118,10 @@ x86_ia32_bad_elf TCONF  # hosted runs programs of the native ABI only
 x86_int80_from_64bit TCONF  # hosted runs programs of the native ABI only
 x86_ia32_ptrace TCONF  # hosted runs programs of the native ABI only
 x86_ia32_restart TCONF  # hosted runs programs of the native ABI only
+x86_ia32_sigaction TCONF  # hosted runs programs of the native ABI only
+x86_ia32_signal_frames TCONF  # hosted runs programs of the native ABI only
+x86_ia32_signal_edit TCONF  # hosted runs programs of the native ABI only
+x86_ia32_siginfo TCONF  # hosted runs programs of the native ABI only
+x86_ia32_sigaltstack TCONF  # hosted runs programs of the native ABI only
+x86_ia32_signal_hostile TCONF  # hosted runs programs of the native ABI only
+x86_ia32_handler_of_64bit TCONF  # hosted runs programs of the native ABI only

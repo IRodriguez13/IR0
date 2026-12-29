@@ -31,7 +31,7 @@
  * This file implements operators and functions required for freestanding C++.
  */
 
-#include <ir0/compat.h>
+#include <stddef.h>
 #include <ir0/kmem.h>
 #include <ir0/oops.h>
 

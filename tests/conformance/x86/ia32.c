@@ -11,6 +11,7 @@
 #include <asm/unistd_32.h>
 #include <linux/auxvec.h>
 #include <linux/elf.h>
+#include "ia32.h"
 
 #define TASK_SIZE	0xffffe000U
 #define PAGE		4096U
@@ -36,17 +37,6 @@
 #define SYS64_MUNMAP	11
 #define SYS64_MREMAP	25
 #define SYS64_GETPID	39
-
-#define NARGS(a)	((long)(a))
-#define SC(nr, a, b, c, d, e, f)                                             \
-	sys(nr, NARGS(a), NARGS(b), NARGS(c), NARGS(d), NARGS(e), NARGS(f))
-#define SC3(nr, a, b, c) SC(nr, a, b, c, 0, 0, 0)
-#define CHECK(cond)                                                          \
-	do                                                                   \
-	{                                                                    \
-		if (!(cond))                                                 \
-			fail(__LINE__);                                      \
-	} while (0)
 
 struct iovec32
 {
@@ -116,30 +106,6 @@ __asm__(".text\n"
 	"	lretl\n"
 	".code32\n");
 
-static long sys(long nr, long a, long b, long c, long d, long e, long f)
-{
-	long args[7] = { nr, b, c, d, e, f, a };
-	long ret;
-
-	/* EBX and EBP by hand: the compiler may need them. */
-	__asm__ volatile("push %%ebx\n"
-			 "push %%ebp\n"
-			 "mov 24(%%eax), %%ebx\n"
-			 "mov 4(%%eax), %%ecx\n"
-			 "mov 8(%%eax), %%edx\n"
-			 "mov 12(%%eax), %%esi\n"
-			 "mov 16(%%eax), %%edi\n"
-			 "mov 20(%%eax), %%ebp\n"
-			 "mov (%%eax), %%eax\n"
-			 "int $0x80\n"
-			 "pop %%ebp\n"
-			 "pop %%ebx\n"
-			 : "=a"(ret)
-			 : "0"(args)
-			 : "ecx", "edx", "esi", "edi", "memory", "cc");
-	return ret;
-}
-
 static int64_t sys64(uint64_t nr, uint64_t a, uint64_t b, uint64_t c,
 		     uint64_t d, uint64_t e, uint64_t f)
 {
@@ -154,42 +120,6 @@ static int64_t sys64(uint64_t nr, uint64_t a, uint64_t b, uint64_t c,
 			 : : : "eax", "ecx", "edx", "esi", "edi", "memory",
 			   "cc");
 	return (int64_t)call64_ret;
-}
-
-static __attribute__((noreturn)) void quit(int code)
-{
-	for (;;)
-		SC3(__NR_exit_group, code, 0, 0);
-}
-
-static uint32_t length(const char *s)
-{
-	uint32_t n = 0;
-
-	while (s[n])
-		n++;
-	return n;
-}
-
-static int same(const char *a, const char *b)
-{
-	while (*a && *a == *b)
-	{
-		a++;
-		b++;
-	}
-	return *a == *b;
-}
-
-static __attribute__((noreturn)) void fail(int line)
-{
-	char text[] = "# x86/ia32.c:0000\n";
-	int i;
-
-	for (i = 16; i > 12; i--, line /= 10)
-		text[i] = (char)('0' + line % 10);
-	SC3(__NR_write, 1, text, sizeof(text) - 1);
-	quit(1);
 }
 
 /* argc, argv, envp and auxv, in words of 4 bytes. */
@@ -396,7 +326,7 @@ static __attribute__((used, noreturn)) void start_c(uint32_t *sp)
 	else if (same(what, "read"))
 		run_read();
 	else
-		fail(__LINE__);
+		fail(__FILE__, __LINE__);
 	SC3(__NR_write, 1, "# ia32 ok\n", length("# ia32 ok\n"));
 	quit(0);
 }

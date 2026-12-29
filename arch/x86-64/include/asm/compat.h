@@ -4,6 +4,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <ir0/signals.h>
 #include <ir0/stat.h>
 
 /* Linux IA32_PAGE_OFFSET: where the addresses of a 32-bit program end. */
@@ -13,7 +14,10 @@
 #define COMPAT_ELF_PLATFORM "i686"
 #define COMPAT_ELF_MACHINE 3	/* EM_386 */
 
+struct arch_syscall_frame;
+struct k_sigaction;
 struct process;
+struct sigcontext;
 
 static inline int compat_elf_check_arch(uint16_t machine)
 {
@@ -35,3 +39,17 @@ int in_compat_syscall(void);
 
 /* Write @stat as the struct stat64 of i386 to user memory. 0 or -EFAULT. */
 int cp_stat64(void *ubuf, const stat_t *stat);
+
+/*
+ * Make @regs, the current task's, enter the handler of @sig in @ka, one of
+ * the 32-bit ABI (SA_COMPAT_ABI), with its frame on the stack: @ctx is what
+ * the signal interrupts, @mask what to block after it. 0, or -EFAULT when
+ * there is no place for the frame.
+ */
+int compat_setup_frame(int sig, const struct k_sigaction *ka,
+		       const siginfo_t *info, uint64_t mask,
+		       const struct sigcontext *ctx,
+		       struct arch_syscall_frame *regs);
+/* The exception @frame returns to @regs instead. */
+void compat_redirect_irq_frame(uint64_t *frame,
+			       const struct arch_syscall_frame *regs);

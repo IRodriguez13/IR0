@@ -27,9 +27,14 @@ tabla de Linux `syscall_32.tbl`, con el mismo despachador. Una entrada es la
 identidad del handler nativo y, si hace falta, una función que adapta los
 argumentos. Una estructura en memoria de usuario la convierte la única función
 que la copia, que consulta `in_compat_syscall()` (`<ir0/compat.h>`). Lo que aún
-no se convierte es `-ENOSYS`: handlers de señales, `futex`, hilos con TLS,
+no se convierte es `-ENOSYS`: `futex`, hilos con TLS,
 sockets con `msghdr` u opciones, tiempos de 32 bits. `SYSCALL` y `SYSENTER` de
 32 bits están cerrados: no hay vDSO de 32 bits.
+
+Un handler puesto con el `rt_sigaction` de 32 bits corre como código de 32 bits
+sobre un marco de i386 (`arch/x86-64/sources/signal_ia32.c`). Tiene que dar
+`SA_RESTORER`, como hacen las bibliotecas de C cuando falta `AT_SYSINFO_EHDR`:
+sin él vuelve al código del marco, en una pila no ejecutable, y es `SIGSEGV`.
 
 Un ELF de 32 bits pasa por el cargador de `fs/binfmt_elf.c`, con las cabeceras
 ensanchadas por `fs/elf32.rs`. `mm->task_size` limita todo mapeo de su programa,
