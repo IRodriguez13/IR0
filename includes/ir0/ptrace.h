@@ -97,6 +97,8 @@ void ptrace_report_syscall_exit(process_t *p);
  * must not run: 1, or 0 for the call that is in the frame now.
  */
 int ptrace_report_seccomp(process_t *p, uint32_t data);
+/* The tracer of @p has PTRACE_O_SUSPEND_SECCOMP: its filters do not run. */
+bool ptrace_suspends_seccomp(const process_t *p);
 
 /*
  * A handler of @p is entered next: the step it was in, if any, ends here, and

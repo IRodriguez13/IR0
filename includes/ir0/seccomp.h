@@ -47,6 +47,15 @@ int64_t prctl_set_seccomp(unsigned long mode, void *filter);
  */
 int seccomp_syscall_enter(struct process *p);
 
+/*
+ * PTRACE_SECCOMP_GET_FILTER and _GET_METADATA, of stopped @t: the filter @off,
+ * of which 0 is the first installed. The number of its instructions, which go
+ * to @uinsns unless that is NULL; the bytes of the struct seccomp_metadata at
+ * @umeta, of @size bytes, that were written.
+ */
+int64_t seccomp_get_filter(struct process *t, uint64_t off, void *uinsns);
+int64_t seccomp_get_metadata(struct process *t, uint64_t size, void *umeta);
+
 /* The seccomp state of @parent for its new @child. Registry lock held. */
 void copy_seccomp(struct process *child, const struct process *parent);
 /* @p, which ends or never ran, lets go of its filters. */
@@ -61,4 +70,6 @@ struct seccomp_prog;
 int seccomp_prog_create(uint64_t insns, size_t len, struct seccomp_prog **out);
 /* What it returns for the struct seccomp_data @data: SECCOMP_RET_*. */
 uint32_t seccomp_prog_run(const struct seccomp_prog *prog, const void *data);
+/* Its instructions to user address @insns: 0 or -EFAULT. */
+int seccomp_prog_to_user(const struct seccomp_prog *prog, uint64_t insns);
 void seccomp_prog_free(struct seccomp_prog *prog);

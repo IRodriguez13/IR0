@@ -996,3 +996,6 @@ openat2_in_root_rename_race 1510
 restart_futex_after_stop 1127
 restart_nanosleep_after_stop 627
 restart_syscall_by_hand 218
+seccomp_get_filter 36
+seccomp_suspend 38
+seccomp_suspend_refused 25

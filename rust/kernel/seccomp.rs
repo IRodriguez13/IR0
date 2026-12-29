@@ -6,7 +6,7 @@ use core::ffi::c_int;
 use core::mem::ManuallyDrop;
 
 use crate::cbpf::Program;
-use crate::errno::{to_c, EINVAL};
+use crate::errno::{to_c, EFAULT, EINVAL};
 use crate::heap::HeapArray;
 use crate::seccomp_bpf::{self, SeccompData, DATA_WORDS};
 
@@ -40,6 +40,17 @@ pub extern "C" fn seccomp_prog_run(prog: *const Handle, data: *const [u32; DATA_
     match unsafe { (prog.as_ref(), data.as_ref()) } {
         (Some(Some(prog)), Some(data)) => prog.run(&SeccompData(data)),
         _ => RET_KILL_PROCESS,
+    }
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn seccomp_prog_to_user(prog: *const Handle, insns: u64) -> c_int {
+    // SAFETY: a program of seccomp_prog_create() that is not freed yet, which
+    // nobody writes.
+    match unsafe { prog.as_ref() } {
+        Some(Some(prog)) => to_c(prog.to_user(insns)),
+        _ => EFAULT.to_c(),
     }
 }
 

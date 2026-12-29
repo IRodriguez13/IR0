@@ -15,6 +15,7 @@
 
 #include "seccomp_internal.h"
 #include <ir0/seccomp.h>
+#include <ir0/capability.h>
 #include <ir0/compat.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
@@ -35,6 +36,7 @@
 #include <linux/audit.h>
 #include <linux/capability.h>
 #include <linux/filter.h>
+#include <linux/ptrace.h>
 #include <string.h>
 
 /* Linux MAX_INSNS_PER_PATH: all that one system call may have to run. */
@@ -139,6 +141,81 @@ static void seccomp_assign(process_t *p, int mode,
 	WRITE_ONCE(p->seccomp.mode, mode);
 	smp_wmb();
 	WRITE_ONCE(p->syscall_work, p->syscall_work | SYSCALL_WORK_SECCOMP);
+}
+
+/*
+ * The filter @off of @t, the first installed being 0, with a reference (Linux
+ * get_nth_filter()). NULL, and -errno in *@err, without it.
+ */
+static struct seccomp_filter *get_nth_filter(process_t *t, uint64_t off,
+					     int *err)
+{
+	uint64_t flags = process_registry_lock();
+	struct seccomp_filter *filter = NULL;
+	struct seccomp_filter *f;
+	uint64_t count = 0;
+
+	*err = t->seccomp.mode == SECCOMP_MODE_FILTER ? -ENOENT : -EINVAL;
+	if (t->seccomp.mode == SECCOMP_MODE_FILTER)
+		filter = t->seccomp.filter;
+	for (f = filter; f; f = f->prev)
+		count++;
+	if (off >= count)
+		filter = NULL;
+	for (; filter && count > off + 1; count--)
+		filter = filter->prev;
+	if (filter)
+		refcount_inc(&filter->refs);
+	process_registry_unlock(flags);
+	return filter;
+}
+
+/* Who may see the filters of others: root, that has none itself. */
+static bool may_get_filters(void)
+{
+	return capable(CAP_SYS_ADMIN) && process_get_current()->seccomp.mode ==
+						 SECCOMP_MODE_DISABLED;
+}
+
+int64_t seccomp_get_filter(process_t *t, uint64_t off, void *uinsns)
+{
+	struct seccomp_filter *filter;
+	int ret = 0;
+
+	if (!may_get_filters())
+		return -EACCES;
+	filter = get_nth_filter(t, off, &ret);
+	if (!filter)
+		return ret;
+	ret = (int)filter->len;
+	if (uinsns && seccomp_prog_to_user(filter->prog,
+					   (uint64_t)(uintptr_t)uinsns) != 0)
+		ret = -EFAULT;
+	put_seccomp_filter(filter);
+	return ret;
+}
+
+int64_t seccomp_get_metadata(process_t *t, uint64_t size, void *umeta)
+{
+	struct seccomp_metadata meta = { 0 };
+	struct seccomp_filter *filter;
+	int ret = 0;
+
+	if (!may_get_filters())
+		return -EACCES;
+	if (size < sizeof(meta.filter_off))
+		return -EINVAL;
+	if (size > sizeof(meta))
+		size = sizeof(meta);
+	if (copy_from_user(&meta.filter_off, umeta, sizeof(meta.filter_off)) != 0)
+		return -EFAULT;
+	filter = get_nth_filter(t, meta.filter_off, &ret);
+	if (!filter)
+		return ret;
+	if (filter->log)
+		meta.flags |= SECCOMP_FILTER_FLAG_LOG;
+	put_seccomp_filter(filter);
+	return copy_to_user(umeta, &meta, size) != 0 ? -EFAULT : (int64_t)size;
 }
 
 /* A mode is for ever: strict to filter, or back, there is no way. */
@@ -644,6 +721,8 @@ static void seccomp_strict_syscall(process_t *p)
 
 int seccomp_syscall_enter(process_t *p)
 {
+	if (ptrace_suspends_seccomp(p))
+		return 0;
 	/* With that of seccomp_assign(): the bit was seen, so is the rest. */
 	smp_rmb();
 	switch (READ_ONCE(p->seccomp.mode))

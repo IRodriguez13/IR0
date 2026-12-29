@@ -83,6 +83,13 @@ impl Insn {
             k: u32::from_ne_bytes([b[4], b[5], b[6], b[7]]),
         }
     }
+
+    /// And back.
+    pub fn to_bytes(self) -> [u8; INSN_LEN] {
+        let code = self.code.to_ne_bytes();
+        let k = self.k.to_ne_bytes();
+        [code[0], code[1], self.jt, self.jf, k[0], k[1], k[2], k[3]]
+    }
 }
 
 /// What a program runs on.
@@ -154,6 +161,15 @@ impl Program {
             insns.push(Insn::from_bytes(&b))?;
         }
         Program::new(insns)
+    }
+
+    /// Its instructions, as they were given, to user address `at`.
+    pub fn to_user(&self, at: u64) -> Result {
+        for (i, insn) in self.insns.iter().enumerate() {
+            let to = at.checked_add((i * INSN_LEN) as u64).ok_or(EFAULT)?;
+            crate::uaccess::copy_to_user(to, &insn.to_bytes()).map_err(|_| EFAULT)?;
+        }
+        Ok(())
     }
 
     /// Linux bpf_check_classic(): every code known, jumps forward and inside

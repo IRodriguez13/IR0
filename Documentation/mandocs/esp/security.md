@@ -118,8 +118,12 @@ puede cargar.
   lista, y quien completa una espera lo tiene. `users` de un filtro son las
   tareas que aún pueden hacer una llamada; `refs`, también su oyente.
 
-No está: `PTRACE_SECCOMP_GET_FILTER` y `_METADATA`,
-`PTRACE_O_SUSPEND_SECCOMP`, ni `/proc/sys/kernel/seccomp`.
+- `PTRACE_O_SUSPEND_SECCOMP` (`ptrace_suspends_seccomp()`): ningún filtro se
+  ejecuta, ni el modo estricto, mientras el trazador tiene la opción. Pide
+  `CAP_SYS_ADMIN` y un trazador sin filtros; también `PTRACE_SECCOMP_GET_FILTER`
+  y `_METADATA`, que devuelven el programa como se instaló.
+
+No está: `/proc/sys/kernel/seccomp`.
 
 ## 6. Relación con otros subsistemas
 

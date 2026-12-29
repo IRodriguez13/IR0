@@ -25,14 +25,8 @@
 #include <ir0/user_namespace.h>
 #include <linux/ptrace.h>
 #include <linux/sched.h>
+#include <linux/seccomp.h>
 #include <string.h>
-
-/* The PTRACE_O_* implemented. */
-#define PTRACE_O_SUPPORTED                                                  \
-	(PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | \
-	 PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC |                         \
-	 PTRACE_O_TRACEVFORKDONE | PTRACE_O_TRACEEXIT |                     \
-	 PTRACE_O_TRACESECCOMP | PTRACE_O_EXITKILL)
 
 /* NT_PRSTATUS: the general registers regset. */
 
@@ -335,6 +329,32 @@ int ptrace_report_syscall_entry(process_t *p)
 			    PTRACE_STOP_SYSCALL_ENTRY);
 	ptrace_release(p);
 	return syscall_frame_nr(&p->syscall_frame) == (uint64_t)-1;
+}
+
+bool ptrace_suspends_seccomp(const process_t *p)
+{
+	const struct ptrace_state *ps = ptrace_of(p);
+
+	return ps && (ps->options & PTRACE_O_SUSPEND_SECCOMP);
+}
+
+/*
+ * 0, -EINVAL or -EPERM: may the caller trace with @options (Linux
+ * check_ptrace_options())? Who suspends the filters of others is root, and has
+ * none that it could get out of this way, suspended or not.
+ */
+static int ptrace_check_options(uint64_t options)
+{
+	const process_t *self = process_get_current();
+
+	if (options & ~(uint64_t)PTRACE_O_MASK)
+		return -EINVAL;
+	if ((options & PTRACE_O_SUSPEND_SECCOMP) &&
+	    (!capable(CAP_SYS_ADMIN) ||
+	     self->seccomp.mode != SECCOMP_MODE_DISABLED ||
+	     ptrace_suspends_seccomp(self)))
+		return -EPERM;
+	return 0;
 }
 
 int ptrace_report_seccomp(process_t *p, uint32_t data)
@@ -742,8 +762,11 @@ static int64_t ptrace_attach(process_t *self, pid_t pid, int seize,
 	uint64_t flags;
 	int ret;
 
-	if (seize && (addr != 0 || (data & ~(uint64_t)PTRACE_O_SUPPORTED)))
+	if (seize && (addr != 0 || (data & ~(uint64_t)PTRACE_O_MASK)))
 		return -EIO;
+	ret = seize ? ptrace_check_options(data) : 0;
+	if (ret != 0)
+		return ret;
 	spare = kmalloc(sizeof(*spare));
 	if (!spare)
 		return -ENOMEM;
@@ -1031,6 +1054,7 @@ static int64_t ptrace_request(process_t *t, long request, uint64_t addr,
 			      uint64_t data)
 {
 	struct ptrace_state *ps = t->ptrace;
+	int ret;
 
 	switch (request)
 	{
@@ -1048,10 +1072,10 @@ static int64_t ptrace_request(process_t *t, long request, uint64_t addr,
 	case PTRACE_LISTEN:
 		return ptrace_listen(t);
 	case PTRACE_SETOPTIONS:
-		if (data & ~(uint64_t)PTRACE_O_SUPPORTED)
-			return -EINVAL;
-		ps->options = (unsigned long)data;
-		return 0;
+		ret = ptrace_check_options(data);
+		if (ret == 0)
+			ps->options = (unsigned long)data;
+		return ret;
 	case PTRACE_GETEVENTMSG:
 		return copy_to_user((void *)data, &ps->message,
 				    long_user_bytes()) ? -EFAULT : 0;
@@ -1064,6 +1088,10 @@ static int64_t ptrace_request(process_t *t, long request, uint64_t addr,
 		return ptrace_regset(t, request == PTRACE_SETREGSET, addr, data);
 	case PTRACE_GET_SYSCALL_INFO:
 		return ptrace_syscall_info(t, addr, data);
+	case PTRACE_SECCOMP_GET_FILTER:
+		return seccomp_get_filter(t, addr, (void *)data);
+	case PTRACE_SECCOMP_GET_METADATA:
+		return seccomp_get_metadata(t, addr, (void *)data);
 	default:
 		return ptrace_isa_request(t, request, addr, data);
 	}

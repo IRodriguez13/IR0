@@ -116,8 +116,12 @@ checks and runs them is Rust: `lib/cbpf.rs`, which socket filters use too, and
   that list, and whoever completes a wait holds it. `users` of a filter is the
   tasks that can still make a call, `refs` also its listener.
 
-Not there: `PTRACE_SECCOMP_GET_FILTER` and `_METADATA`,
-`PTRACE_O_SUSPEND_SECCOMP`, and `/proc/sys/kernel/seccomp`.
+- `PTRACE_O_SUSPEND_SECCOMP` (`ptrace_suspends_seccomp()`): no filter runs, nor
+  strict mode, while the tracer has the option. It needs `CAP_SYS_ADMIN`, and a
+  tracer without filters; so do `PTRACE_SECCOMP_GET_FILTER` and `_METADATA`,
+  which give back the program as it was installed.
+
+Not there: `/proc/sys/kernel/seccomp`.
 
 ## 6. Relations to other subsystems
 

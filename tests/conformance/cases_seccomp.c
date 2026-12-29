@@ -565,6 +565,277 @@ int seccomp_trace(void)
 	return CONF_PASS;
 }
 
+/* A child of the caller that runs @fn from its first stop on, traced. */
+static long traced_stopped(int (*fn)(void))
+{
+	int status = 0;
+	long pid = rt_fork();
+
+	if (pid == 0)
+	{
+		if (S4(SYS_ptrace, PTRACE_TRACEME, 0, 0, 0) != 0)
+			rt_exit(120);
+		rt_exit(fn());
+	}
+	if (pid > 0 && (conf_child_status(pid, &status, WAIT_MS) != pid ||
+			status != (SIGSTOP << 8 | 0x7f)))
+		return -1;
+	return pid;
+}
+
+static int stop_self(void)
+{
+	return S2(SYS_kill, S0(SYS_getpid), SIGSTOP) != 0;
+}
+
+static int stop_with_two_filters(void)
+{
+	struct sock_filter log[] = { RETURN(SECCOMP_RET_ALLOW) };
+
+	if (filter_nr(SYS_getppid, SECCOMP_RET_ERRNO | 5) != 0 ||
+	    filter_of(SECCOMP_FILTER_FLAG_LOG, log, 1) != 0)
+		return 1;
+	return stop_self();
+}
+
+/* Traced by a child of its own that is not root, or that has a filter. */
+static int filters_of_others(void)
+{
+	struct sock_filter ok[] = { RETURN(SECCOMP_RET_ALLOW) };
+	struct seccomp_metadata meta = { 0, 0 };
+	long pid = traced_stopped(stop_with_two_filters);
+	const long to = pid;
+
+	if (pid <= 0)
+		return 1;
+	EXPECT(S4(SYS_ptrace, PTRACE_SECCOMP_GET_FILTER, pid, 1, 0), 1);
+	pid = rt_fork();
+	if (pid == 0)
+		rt_exit(S4(SYS_ptrace, PTRACE_SECCOMP_GET_FILTER, to, 1, 0) !=
+			-ESRCH);
+	EXPECT(conf_child_status(pid, &(int){ 0 }, WAIT_MS), pid);
+	EXPECT(filter_of(0, ok, 1), 0);
+	EXPECT_ERR(S4(SYS_ptrace, PTRACE_SECCOMP_GET_FILTER, to, 1, 0), EACCES);
+	EXPECT_ERR(S4(SYS_ptrace, PTRACE_SECCOMP_GET_METADATA, to,
+		      sizeof(meta), &meta), EACCES);
+	return S2(SYS_kill, to, SIGKILL) != 0;
+}
+
+static int filters_as_nobody(void)
+{
+	long pid;
+
+	EXPECT(no_new_privs(), 0);
+	EXPECT(S3(SYS_setresuid, NOBODY, NOBODY, NOBODY), 0);
+	pid = traced_stopped(stop_with_two_filters);
+	CHECK(pid > 0);
+	EXPECT_ERR(S4(SYS_ptrace, PTRACE_SECCOMP_GET_FILTER, pid, 0, 0), EACCES);
+	EXPECT_ERR(S4(SYS_ptrace, PTRACE_SETOPTIONS, pid, 0,
+		      PTRACE_O_SUSPEND_SECCOMP), EPERM);
+	return S2(SYS_kill, pid, SIGKILL) != 0;
+}
+
+/* PTRACE_SECCOMP_GET_FILTER and _GET_METADATA: the programs as they came. */
+int seccomp_get_filter(void)
+{
+	const struct sock_filter first[] = {
+		LOAD(nr), ONLY_IF(SYS_getppid), RETURN(SECCOMP_RET_ERRNO | 5),
+		RETURN(SECCOMP_RET_ALLOW),
+	};
+	struct sock_filter got[5];
+	struct seccomp_metadata meta[2];
+	long pid;
+
+	if (S0(SYS_getuid) != 0)
+		return CONF_TCONF;
+	OK(pid, traced_stopped(stop_with_two_filters));
+	__builtin_memset(got, 0x5a, sizeof(got));
+	EXPECT(S4(SYS_ptrace, PTRACE_SECCOMP_GET_FILTER, pid, 0, 0), 4);
+	EXPECT(S4(SYS_ptrace, PTRACE_SECCOMP_GET_FILTER, pid, 0, got), 4);
+	CHECK(rt_memeq(got, first, sizeof(first)));
+	EXPECT(got[4].k, 0x5a5a5a5aU);
+	EXPECT(S4(SYS_ptrace, PTRACE_SECCOMP_GET_FILTER, pid, 1, got), 1);
+	EXPECT(got[0].k, SECCOMP_RET_ALLOW);
+	EXPECT_ERR(S4(SYS_ptrace, PTRACE_SECCOMP_GET_FILTER, pid, 2, got), ENOENT);
+	EXPECT_ERR(S4(SYS_ptrace, PTRACE_SECCOMP_GET_FILTER, pid, -1L, got),
+		   ENOENT);
+	EXPECT_ERR(S4(SYS_ptrace, PTRACE_SECCOMP_GET_FILTER, pid, 0, 8), EFAULT);
+	/* An address of the kernel, and one whose end is past the last. */
+	EXPECT_ERR(S4(SYS_ptrace, PTRACE_SECCOMP_GET_FILTER, pid, 0, 1L << 63),
+		   EFAULT);
+	EXPECT_ERR(S4(SYS_ptrace, PTRACE_SECCOMP_GET_FILTER, pid, 0, -8L), EFAULT);
+
+	__builtin_memset(meta, 0x5a, sizeof(meta));
+	meta[0].filter_off = 1;
+	EXPECT_ERR(S4(SYS_ptrace, PTRACE_SECCOMP_GET_METADATA, pid, 7, meta),
+		   EINVAL);
+	EXPECT(S4(SYS_ptrace, PTRACE_SECCOMP_GET_METADATA, pid, 8, meta), 8);
+	EXPECT(meta[0].flags, 0x5a5a5a5a5a5a5a5aUL);
+	EXPECT(S4(SYS_ptrace, PTRACE_SECCOMP_GET_METADATA, pid, sizeof(meta),
+		  meta), sizeof(meta[0]));
+	EXPECT(meta[0].flags, SECCOMP_FILTER_FLAG_LOG);
+	EXPECT(meta[1].filter_off, 0x5a5a5a5a5a5a5a5aUL);
+	meta[0].filter_off = 0;
+	EXPECT(S4(SYS_ptrace, PTRACE_SECCOMP_GET_METADATA, pid, 16, meta), 16);
+	EXPECT(meta[0].flags, 0);
+	meta[0].filter_off = 2;
+	EXPECT_ERR(S4(SYS_ptrace, PTRACE_SECCOMP_GET_METADATA, pid, 16, meta),
+		   ENOENT);
+	EXPECT_ERR(S4(SYS_ptrace, PTRACE_SECCOMP_GET_METADATA, pid, 16, 8),
+		   EFAULT);
+	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+	EXPECT(conf_child_status(pid, &(int){ 0 }, WAIT_MS), pid);
+
+	OK(pid, traced_stopped(stop_self));
+	EXPECT_ERR(S4(SYS_ptrace, PTRACE_SECCOMP_GET_FILTER, pid, 0, 0), EINVAL);
+	EXPECT(next_event(PTRACE_CONT, pid), -2);
+	EXPECT(child_status(filters_of_others), 0);
+	EXPECT(child_status(filters_as_nobody), 0);
+	return CONF_PASS;
+}
+
+/*
+ * Stopped before each part: with the filter suspended, in a child too; with
+ * it back; and without a tracer at the end.
+ */
+static int suspended_calls(void)
+{
+	const long parent = S0(SYS_getppid);
+	int status = 0;
+	long pid;
+
+	if (filter_nr(SYS_getppid, SECCOMP_RET_ERRNO | 5) != 0 ||
+	    S0(SYS_getppid) != -5 || stop_self() != 0)
+		return 1;
+	if (S0(SYS_getppid) != parent)
+		return 2;
+	pid = rt_fork();
+	if (pid == 0)
+		rt_exit(S0(SYS_getppid) <= 0);
+	if (S4(SYS_wait4, pid, &status, 0, 0) != pid || status != 0)
+		return 3;
+	if (stop_self() != 0 || S0(SYS_getppid) != -5)
+		return 4;
+	if (stop_self() != 0 || S0(SYS_getppid) != parent)
+		return 5;
+	if (stop_self() != 0 || S0(SYS_getppid) != -5)
+		return 6;
+	return 0;
+}
+
+static int suspended_strict(void)
+{
+	if (stop_self() != 0 || seccomp(SECCOMP_SET_MODE_STRICT, 0, 0) != 0)
+		return 1;
+	if (S0(SYS_getpid) <= 0 || stop_self() != 0)
+		return 2;
+	S0(SYS_getpid);
+	return 3;
+}
+
+/* PTRACE_O_SUSPEND_SECCOMP: while it is there the filters do not run. */
+int seccomp_suspend(void)
+{
+	const long stop = SIGSTOP;
+	const long options = PTRACE_O_SUSPEND_SECCOMP | PTRACE_O_TRACEFORK;
+	unsigned long child = 0;
+	int status = 0;
+	long pid;
+
+	if (S0(SYS_getuid) != 0)
+		return CONF_TCONF;
+	OK(pid, traced_stopped(suspended_calls));
+	EXPECT(S4(SYS_ptrace, PTRACE_SETOPTIONS, pid, 0, options), 0);
+	EXPECT(next_event(PTRACE_CONT, pid),
+	       SIGTRAP | PTRACE_EVENT_FORK << 8);
+	EXPECT(S4(SYS_ptrace, PTRACE_GETEVENTMSG, pid, 0, &child), 0);
+	EXPECT(conf_child_status(child, &status, WAIT_MS), child);
+	/* Its parent looks at how it ended. */
+	(void)next_event(PTRACE_CONT, child);
+	/* The end of its child, and the stop after it. */
+	EXPECT(next_event(PTRACE_CONT, pid), SIGCHLD);
+	EXPECT(next_event(PTRACE_CONT, pid), stop);
+	EXPECT(S4(SYS_ptrace, PTRACE_SETOPTIONS, pid, 0, 0), 0);
+	EXPECT(next_event(PTRACE_CONT, pid), stop);
+	EXPECT(S4(SYS_ptrace, PTRACE_SETOPTIONS, pid, 0,
+		  PTRACE_O_SUSPEND_SECCOMP), 0);
+	EXPECT(next_event(PTRACE_CONT, pid), stop);
+	EXPECT(S4(SYS_ptrace, PTRACE_DETACH, pid, 0, 0), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+
+	OK(pid, traced_stopped(suspended_strict));
+	EXPECT(S4(SYS_ptrace, PTRACE_SETOPTIONS, pid, 0,
+		  PTRACE_O_SUSPEND_SECCOMP), 0);
+	EXPECT(next_event(PTRACE_CONT, pid), stop);
+	EXPECT(S4(SYS_ptrace, PTRACE_DETACH, pid, 0, 0), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, SIGKILL);
+	return CONF_PASS;
+}
+
+/* A tracer that is suspended itself, or that has a filter, may not. */
+static int suspends_with_filter(void)
+{
+	long pid = traced_stopped(stop_self);
+
+	CHECK(pid > 0);
+	EXPECT(filter_nr(SYS_getppid, SECCOMP_RET_ERRNO | 5), 0);
+	EXPECT_ERR(S4(SYS_ptrace, PTRACE_SETOPTIONS, pid, 0,
+		      PTRACE_O_SUSPEND_SECCOMP), EPERM);
+	EXPECT(S4(SYS_ptrace, PTRACE_SETOPTIONS, pid, 0, PTRACE_O_EXITKILL), 0);
+	return 0;
+}
+
+static int suspends_suspended(void)
+{
+	long pid;
+
+	if (stop_self() != 0)
+		return 1;
+	pid = traced_stopped(stop_self);
+	CHECK(pid > 0);
+	EXPECT_ERR(S4(SYS_ptrace, PTRACE_SETOPTIONS, pid, 0,
+		      PTRACE_O_SUSPEND_SECCOMP), EPERM);
+	return S2(SYS_kill, pid, SIGKILL) != 0;
+}
+
+static int sleep_long(void)
+{
+	rt_sleep_ms(WAIT_MS);
+	return 0;
+}
+
+int seccomp_suspend_refused(void)
+{
+	int status = 0;
+	long event;
+	long pid;
+
+	if (S0(SYS_getuid) != 0)
+		return CONF_TCONF;
+	EXPECT(child_status(suspends_with_filter), 0);
+	OK(pid, traced_stopped(suspends_suspended));
+	EXPECT_ERR(S4(SYS_ptrace, PTRACE_SETOPTIONS, pid, 0, 1L << 22), EINVAL);
+	EXPECT(S4(SYS_ptrace, PTRACE_SETOPTIONS, pid, 0,
+		  PTRACE_O_SUSPEND_SECCOMP), 0);
+	/* The end of its child can stop it before its own. */
+	event = next_event(PTRACE_CONT, pid);
+	while (event == SIGCHLD)
+		event = next_event(PTRACE_CONT, pid);
+	EXPECT(event, -2);
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(sleep_long());
+	EXPECT_ERR(S4(SYS_ptrace, PTRACE_SEIZE, pid, 0, 1L << 22), EIO);
+	EXPECT(S4(SYS_ptrace, PTRACE_SEIZE, pid, 0, PTRACE_O_SUSPEND_SECCOMP), 0);
+	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, SIGKILL);
+	return CONF_PASS;
+}
+
 #define SYNC_THREADS 3
 #define SYNC_ROUNDS 200
 
