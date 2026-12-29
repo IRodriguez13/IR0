@@ -4,11 +4,13 @@
 #include <stdint.h>
 
 /*
- * Local APIC in xAPIC (MMIO) mode, the subset SMP bring-up needs (Linux
+ * Local APIC, by MMIO or as an x2APIC, the subset SMP bring-up needs (Linux
  * arch/x86/kernel/apic/apic.c). The boot CPU's APIC keeps its firmware
  * setup, so the 8259 PIC still delivers device IRQs through LINT0.
  */
 uint32_t apic_read_id(void);
+/* This CPU: the mode the boot CPU chose, before anything uses its APIC. */
+void x2apic_setup(void);
 void apic_eoi(void);
 /* Linux wakeup_secondary_cpu_via_init(): INIT, then SIPI twice. */
 int apic_wakeup_secondary(uint32_t apicid, uintptr_t start_phys);

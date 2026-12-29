@@ -157,6 +157,7 @@ static void __attribute__((noreturn)) x86_secondary_entry(unsigned int cpu)
 	gdt_load_secondary(cpu);
 	percpu_init_secondary(cpu);
 	idt_load64();
+	x2apic_setup();
 	x86_cpu_enable_sse();
 	x86_cpu_init_pat();
 	fpu_init();

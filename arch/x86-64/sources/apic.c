@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /*
- * Local APIC, xAPIC MMIO mode (Linux arch/x86/kernel/apic/apic.c,
+ * Local APIC, by its MSRs (x2APIC) or its page of MMIO (Linux arch/x86/kernel/apic/apic.c,
  * smpboot.c): read the id, EOI, wake an AP with INIT-SIPI-SIPI, and a
  * periodic local timer per CPU calibrated once on the boot CPU.
  */
@@ -8,6 +8,7 @@
 #include <asm/apic.h>
 #include <asm/irq_vectors.h>
 #include <asm/msr.h>
+#include <asm/processor.h>
 #include <ir0/clock.h>
 #include <ir0/cpu.h>
 #include <ir0/delay.h>
@@ -17,9 +18,17 @@
 #include <ir0/process.h>
 #include <ir0/timekeeping.h>
 #include <config.h>
+#include <stdbool.h>
 
 #define MSR_IA32_APIC_BASE	0x1BU
+#define APIC_BASE_EXTD		(1ULL << 10)
 #define APIC_BASE_ADDR_MASK	0xFFFFFF000ULL
+
+/* The registers of x2APIC: the MMIO offset, one MSR for every 16 bytes. */
+#define MSR_X2APIC(reg)		(0x800U + (reg) / 16U)
+
+#define CPUID_1_ECX_X2APIC	(1U << 21)
+#define CPUID_1_ECX_HYPERVISOR	(1U << 31)
 
 #define APIC_ID			0x020
 #define APIC_EOI		0x0B0
@@ -42,17 +51,52 @@
 #define APIC_CALIBRATE_MS	10U
 
 static volatile uint32_t *apic_regs;
+/* Every CPU is in the mode of the boot CPU. */
+static bool x2apic_mode;
 /* Timer counts per scheduler tick at divide-by-16, from the boot CPU. */
 static uint32_t apic_timer_period;
 /* The CPUs whose local timer runs one-shot under clockevent_program(). */
 static uint8_t apic_timer_oneshot[NR_CPUS];
 
+/*
+ * In a virtual machine each access to the page leaves the guest to decode an
+ * instruction, and an MSR is much cheaper. On bare metal x2APIC goes with
+ * interrupt remapping, unless the firmware left it on: then the page is gone
+ * (Linux try_to_enable_x2apic()).
+ */
+static bool x2apic_wanted(void)
+{
+	uint32_t eax;
+	uint32_t ebx;
+	uint32_t ecx;
+	uint32_t edx;
+
+	if (rdmsr(MSR_IA32_APIC_BASE) & APIC_BASE_EXTD)
+		return true;
+	cpuid(1, &eax, &ebx, &ecx, &edx);
+	return (ecx & CPUID_1_ECX_X2APIC) && (ecx & CPUID_1_ECX_HYPERVISOR);
+}
+
+void x2apic_setup(void)
+{
+	uint64_t base = rdmsr(MSR_IA32_APIC_BASE);
+
+	if (x2apic_mode && !(base & APIC_BASE_EXTD))
+		wrmsr(MSR_IA32_APIC_BASE, base | APIC_BASE_EXTD);
+}
+
 static int apic_map(void)
 {
 	uintptr_t phys;
 
-	if (apic_regs)
+	if (apic_regs || x2apic_mode)
 		return 0;
+	if (x2apic_wanted())
+	{
+		x2apic_mode = true;
+		x2apic_setup();
+		return 0;
+	}
 	phys = (uintptr_t)(rdmsr(MSR_IA32_APIC_BASE) & APIC_BASE_ADDR_MASK);
 	apic_regs = ioremap(phys, 0x1000);
 	return apic_regs ? 0 : -ENOMEM;
@@ -60,19 +104,24 @@ static int apic_map(void)
 
 static uint32_t apic_read(uint32_t reg)
 {
+	if (x2apic_mode)
+		return (uint32_t)rdmsr(MSR_X2APIC(reg));
 	return apic_regs[reg / 4U];
 }
 
 static void apic_write(uint32_t reg, uint32_t value)
 {
-	apic_regs[reg / 4U] = value;
+	if (x2apic_mode)
+		wrmsr(MSR_X2APIC(reg), value);
+	else
+		apic_regs[reg / 4U] = value;
 }
 
 uint32_t apic_read_id(void)
 {
 	if (apic_map() != 0)
 		return 0;
-	return apic_read(APIC_ID) >> 24;
+	return x2apic_mode ? apic_read(APIC_ID) : apic_read(APIC_ID) >> 24;
 }
 
 void apic_eoi(void)
@@ -84,6 +133,9 @@ static int apic_icr_wait(void)
 {
 	unsigned int us;
 
+	/* An x2APIC takes the next one at any time. */
+	if (x2apic_mode)
+		return 0;
 	for (us = 0; us < 1000U; us++)
 	{
 		if (!(apic_read(APIC_ICR) & APIC_ICR_BUSY))
@@ -93,10 +145,25 @@ static int apic_icr_wait(void)
 	return -ETIMEDOUT;
 }
 
-static int apic_send_ipi(uint32_t apicid, uint32_t low)
+/*
+ * The MSR is one write, that does not wait for the stores before it: what the
+ * other CPU is to see goes first (Linux weak_wrmsr_fence()).
+ */
+static void apic_icr_write(uint32_t apicid, uint32_t low)
 {
+	if (x2apic_mode)
+	{
+		__asm__ volatile("mfence; lfence" ::: "memory");
+		wrmsr(MSR_X2APIC(APIC_ICR), (uint64_t)apicid << 32 | low);
+		return;
+	}
 	apic_write(APIC_ICR2, apicid << 24);
 	apic_write(APIC_ICR, low);
+}
+
+static int apic_send_ipi(uint32_t apicid, uint32_t low)
+{
+	apic_icr_write(apicid, low);
 	return apic_icr_wait();
 }
 
@@ -107,7 +174,7 @@ void apic_enable(void)
 
 /*
  * Linux __default_send_IPI_dest_field(): fixed delivery, physical
- * destination. The two ICR writes are one request: an interrupt between
+ * destination. The two ICR writes of MMIO are one request: an interrupt between
  * them that sent its own IPI would redirect this one.
  */
 void apic_send_vector(uint32_t apicid, uint8_t vector)
@@ -115,8 +182,7 @@ void apic_send_vector(uint32_t apicid, uint8_t vector)
 	unsigned long flags = irq_save();
 
 	(void)apic_icr_wait();
-	apic_write(APIC_ICR2, apicid << 24);
-	apic_write(APIC_ICR, vector);
+	apic_icr_write(apicid, vector);
 	irq_restore(flags);
 }
 
