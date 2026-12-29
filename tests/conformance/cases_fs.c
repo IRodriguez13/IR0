@@ -924,7 +924,7 @@ static int conf_mount_scratch_disk(const char *const *disks, const char *type,
 	return CONF_TCONF;
 }
 
-static int conf_mount_scratch(const char *const *disks, const char *type,
+int conf_mount_scratch(const char *const *disks, const char *type,
 			      const char *linux_type)
 {
 	const char *disk;
@@ -2777,6 +2777,181 @@ int fs_ext2_large_file(void)
 	EXPECT(S2(SYS_statfs, "t", &after), 0);
 	EXPECT(after.f_bfree, before.f_bfree);
 	EXPECT(after.f_ffree, before.f_ffree);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return CONF_PASS;
+}
+
+/*
+ * write(2) may reach the disk later, but not be known later: a full disk is
+ * told by the write, a time set after it stays, umount(2) waits for it, and a
+ * file that is unlinked gives its blocks back at once.
+ */
+int fs_ext2_write_reaches_disk_late(void)
+{
+	static char piece[8192];
+	const struct timespec old[2] = { { 1000, 0 }, { 1000, 0 } };
+	struct statfs before;
+	struct statfs after;
+	struct stat st;
+	long size = 0;
+	long back;
+	long fd;
+	long n;
+	int i;
+
+	i = conf_mount_scratch(ext2_scratch, "ext2", "ext2");
+	if (i != 0)
+		return i;
+	EXPECT(S2(SYS_statfs, "t", &before), 0);
+	/* Around what is written, a hole and the old contents. */
+	OK(fd, S4(SYS_openat, AT_FDCWD, "t/f", O_CREAT | O_RDWR, 0600));
+	EXPECT(S4(SYS_pwrite64, fd, hello, HELLO_LEN, 5000), HELLO_LEN);
+	EXPECT(S1(SYS_syncfs, fd), 0);
+	EXPECT(S4(SYS_pwrite64, fd, hello, 2, 5001), 2);
+	EXPECT(S4(SYS_utimensat, AT_FDCWD, "t/f", old, 0), 0);
+	EXPECT(S1(SYS_syncfs, fd), 0);
+	EXPECT(S2(SYS_fstat, fd, &st), 0);
+	EXPECT(st.st_mtime, 1000);
+	EXPECT(st.st_size, 5000 + HELLO_LEN);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	EXPECT(conf_mount_scratch(ext2_scratch, "ext2", "ext2"), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "t/f", O_RDWR, 0));
+	EXPECT(S3(SYS_read, fd, piece, sizeof(piece)), 5000 + HELLO_LEN);
+	CHECK(piece[0] == 0 && piece[4095] == 0 && piece[4096] == 0 && piece[4999] == 0);
+	CHECK(piece[5000] == hello[0] && piece[5001] == hello[0] &&
+	      piece[5002] == hello[1] && piece[5003] == hello[3]);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/f", 0), 0);
+	EXPECT(S2(SYS_statfs, "t", &after), 0);
+	EXPECT(after.f_bfree, before.f_bfree);
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "t/full", O_CREAT | O_RDWR, 0600));
+	for (;;)
+	{
+		for (i = 0; i < (int)sizeof(piece); i++)
+			piece[i] = (char)(size / 512 + i);
+		n = S3(SYS_write, fd, piece, sizeof(piece));
+		if (n <= 0)
+			break;
+		size += n;
+	}
+	EXPECT_ERR(n, ENOSPC);
+	/* All that was taken had its place. */
+	EXPECT(S1(SYS_syncfs, fd), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	EXPECT(conf_mount_scratch(ext2_scratch, "ext2", "ext2"), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "t/full", O_RDONLY, 0));
+	for (back = 0; (n = S3(SYS_read, fd, piece, sizeof(piece))) > 0; back += n)
+	{
+		for (i = 0; i < n; i += 97)
+			CHECK(piece[i] == (char)(back / 512 + i));
+	}
+	EXPECT(n, 0);
+	EXPECT(back, size);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/full", 0), 0);
+
+	/* Nobody waits for a file that is gone. */
+	OK(fd, S4(SYS_openat, AT_FDCWD, "t/gone", O_CREAT | O_RDWR, 0600));
+	for (i = 0; i < 32; i++)
+		EXPECT(S3(SYS_write, fd, piece, sizeof(piece)), (long)sizeof(piece));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/gone", 0), 0);
+	EXPECT(S2(SYS_statfs, "t", &after), 0);
+	EXPECT(after.f_bfree, before.f_bfree);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return CONF_PASS;
+}
+
+#define RANDOM_MAX (96 * 1024)
+#define RANDOM_OPS 1200
+
+static uint32_t random_next(uint32_t *x)
+{
+	*x ^= *x << 13;
+	*x ^= *x >> 17;
+	*x ^= *x << 5;
+	return *x;
+}
+
+/*
+ * Writes, reads, stores to a mapping and truncations in any order: the file
+ * always has what a copy of it in memory has (fsx).
+ */
+int fs_ext2_random_ops(void)
+{
+	static unsigned char good[RANDOM_MAX];
+	static unsigned char buf[RANDOM_MAX];
+	uint32_t x = 0x2545f491U;
+	unsigned char *map;
+	long size = 0;
+	long fd;
+	long i;
+	int op;
+	int r;
+
+	r = conf_mount_scratch(ext2_scratch, "ext2", "ext2");
+	if (r != 0)
+		return r;
+	OK(fd, S4(SYS_openat, AT_FDCWD, "t/x", O_CREAT | O_RDWR, 0600));
+	for (op = 0; op < RANDOM_OPS; op++)
+	{
+		long off = random_next(&x) % RANDOM_MAX;
+		long len = 1 + random_next(&x) % (op % 4 ? 5000 : 40000);
+		long has;
+
+		if (len > RANDOM_MAX - off)
+			len = RANDOM_MAX - off;
+		has = off >= size ? 0 : size - off < len ? size - off : len;
+		switch (random_next(&x) % 8)
+		{
+		case 0:
+		case 1:
+		case 2:
+			for (i = 0; i < len; i++)
+				good[off + i] = (unsigned char)(op + i / 3);
+			EXPECT(S4(SYS_pwrite64, fd, good + off, len, off), len);
+			if (off + len > size)
+				size = off + len;
+			break;
+		case 3:
+		case 4:
+			EXPECT(S4(SYS_pread64, fd, buf, len, off), has);
+			CHECK(rt_memeq(buf, good + off, (unsigned long)has));
+			break;
+		case 5:
+			EXPECT(S2(SYS_ftruncate, fd, off), 0);
+			for (i = off; i < size; i++)
+				good[i] = 0;
+			size = off;
+			break;
+		case 6:
+			if (size == 0)
+				break;
+			OK(i, S6(SYS_mmap, 0, size, PROT_READ | PROT_WRITE,
+				 MAP_SHARED, fd, 0));
+			map = (unsigned char *)i;
+			CHECK(rt_memeq(map, good, (unsigned long)size));
+			for (i = off; i < off + has; i++)
+				map[i] = good[i] = (unsigned char)(op * 5 + i);
+			EXPECT(S2(SYS_munmap, map, size), 0);
+			break;
+		default:
+			if (op % 5 == 0)
+				EXPECT(S1(SYS_fsync, fd), 0);
+			break;
+		}
+	}
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	EXPECT(conf_mount_scratch(ext2_scratch, "ext2", "ext2"), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "t/x", O_RDONLY, 0));
+	EXPECT(S3(SYS_read, fd, buf, sizeof(buf)), size);
+	CHECK(rt_memeq(buf, good, (unsigned long)size));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/x", 0), 0);
 	EXPECT(S2(SYS_umount2, "t", 0), 0);
 	return CONF_PASS;
 }

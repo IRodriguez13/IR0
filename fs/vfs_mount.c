@@ -1379,9 +1379,9 @@ static int remount_super(struct vfs_mount *m, int rdonly)
         return 0;
     if (rdonly)
     {
+        filemap_writeback_all();
         if (inode_sb_busy(sb))
             return -EBUSY;
-        filemap_writeback_all();
     }
     if (sb->s_op->remount)
     {
@@ -1471,6 +1471,8 @@ int vfs_umount(const char *path, int flags)
 {
     int ret;
 
+    /* A file that waits to be written keeps its file system busy. */
+    filemap_writeback_all();
     namespace_lock();
     ret = vfs_umount_locked(path, flags);
     namespace_unlock();

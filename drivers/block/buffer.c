@@ -753,6 +753,62 @@ int bdev_write(dev_t dev, uint64_t pos, const void *buf, size_t len)
 	return ret;
 }
 
+/*
+ * A read of what is near may have brought one of these @n pages here while they
+ * went to the disk, with the old contents: it gets the new ones.
+ */
+static int buffer_catch_up(struct buffer_dev *bd, const struct ir0_block_info *info,
+			   uint64_t index, uint32_t n, const uint8_t *data)
+{
+	uint32_t i;
+	int ret = 0;
+
+	for (i = 0; i < n && ret == 0; i++)
+	{
+		if (buffer_cached(bd, index + i))
+			ret = buffer_write(bd, info, index + i, 0, BUFFER_SIZE,
+					   data + (size_t)i * BUFFER_SIZE);
+	}
+	return ret;
+}
+
+int bdev_write_direct(dev_t dev, uint64_t pos, const void *buf, size_t len)
+{
+	struct ir0_block_info info;
+	struct buffer_dev *bd;
+	const uint8_t *data = buf;
+	int ret = data ? bdev_find(dev, &pos, len, &info, &bd) : -EINVAL;
+
+	if (ret == 0 && (info.flags & IR0_BLOCK_FLAG_READONLY))
+		return -EROFS;
+	while (ret == 0 && len)
+	{
+		const uint32_t from = (uint32_t)(pos % BUFFER_SIZE);
+		const uint64_t index = pos / BUFFER_SIZE;
+		const uint32_t per = sectors_per_buffer(&info);
+		uint32_t run = from ? 0 : buffer_absent(bd, index, len / BUFFER_SIZE);
+		size_t n = (size_t)run * BUFFER_SIZE;
+
+		if (run)
+		{
+			ret = ir0_block_write(bd->dev, index * per, run * per, data);
+			if (ret == 0)
+				ret = buffer_catch_up(bd, &info, index, run, data);
+		}
+		else
+		{
+			n = BUFFER_SIZE - from;
+			if (n > len)
+				n = len;
+			ret = buffer_write(bd, &info, index, from, (uint32_t)n, data);
+		}
+		pos += n;
+		data += n;
+		len -= n;
+	}
+	return ret;
+}
+
 static struct buffer_dev *buffer_dev_of(dev_t dev, dev_t *disk)
 {
 	uint64_t start = 0;

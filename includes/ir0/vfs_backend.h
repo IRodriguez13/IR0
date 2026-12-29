@@ -170,6 +170,19 @@ struct inode_io_operations {
 	int (*write)(struct inode *inode, const void *buf, size_t count,
 		     size_t *bytes_written, off_t offset);
 	/*
+	 * Both or none, with page_cache: write(2) stays in the page cache and
+	 * reaches the file later (Linux write_begin and writepages). reserve
+	 * does all of a write but its data: blocks for the @count bytes, fewer
+	 * in *@done when the disk is full, the size and the times; with @count
+	 * 0, the times alone. writepage puts @count bytes in the file, blocks
+	 * where it has none too, and neither the size nor the times change: a
+	 * program may have set those since.
+	 */
+	int (*reserve)(struct inode *inode, size_t count, size_t *done,
+		       off_t offset);
+	int (*writepage)(struct inode *inode, const void *buf, size_t count,
+			 off_t offset);
+	/*
 	 * In place of write, for files that judge a write by who opened the
 	 * file as well: a program with more rights can be handed a descriptor
 	 * and made to write to it.

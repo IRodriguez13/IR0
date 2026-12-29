@@ -83,6 +83,36 @@ static int reads_back(dev_t dev, uint32_t first, uint32_t count)
 	return 1;
 }
 
+/*
+ * A write that goes past the cache is on the disk at once, and a page that the
+ * cache has, changed or not, says the same as the disk from then on.
+ */
+static void direct_write_is_seen(dev_t dev)
+{
+	static uint8_t page[3 * 8 * SECTOR];
+	uint8_t buf[SECTOR];
+
+	KASSERT_EQ(invalidate_bdev(dev), 0);
+	memset(buf, 0x11, sizeof(buf));
+	KASSERT_EQ(bdev_write(dev, 41 * SECTOR, buf, SECTOR), 0);
+	memset(page, 0x22, sizeof(page));
+	KASSERT_EQ(bdev_write_direct(dev, 32 * SECTOR, page, sizeof(page)), 0);
+	KASSERT_EQ(disk_data[32 * SECTOR], 0x22);
+	KASSERT_EQ(disk_data[55 * SECTOR], 0x22);
+	KASSERT_EQ(bdev_read(dev, 41 * SECTOR, buf, SECTOR), 0);
+	KASSERT_EQ(buf[0], 0x22);
+	KASSERT_EQ(bdev_read(dev, 33 * SECTOR, buf, SECTOR), 0);
+	KASSERT_EQ(buf[0], 0x22);
+	KASSERT_EQ(sync_blockdev(dev), 0);
+	KASSERT_EQ(disk_data[41 * SECTOR], 0x22);
+	KASSERT_EQ(disk_data[56 * SECTOR], disk_byte(56));
+	disk_error = -EIO;
+	KASSERT_EQ(bdev_write_direct(dev, 0, page, 8 * SECTOR) != 0 ||
+			   sync_blockdev(dev) != 0, 1);
+	disk_error = 0;
+	(void)sync_blockdev(dev);
+}
+
 void ktest_buffer_cache_contract(void)
 {
 	uint8_t buf[2 * SECTOR];
@@ -188,5 +218,6 @@ void ktest_buffer_cache_contract(void)
 	KASSERT_EQ(bdev_read(dev, DISK_SECTORS * SECTOR, buf, SECTOR), -EIO);
 	KASSERT_EQ(bdev_write(dev, (DISK_SECTORS - 1) * SECTOR, buf, 2 * SECTOR), -EIO);
 	KASSERT_EQ(invalidate_bdev(dev), 0);
+	direct_write_is_seen(dev);
 	KTEST_END();
 }

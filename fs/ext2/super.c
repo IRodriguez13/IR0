@@ -60,6 +60,16 @@ int ext2_dev_write(struct ext2_vol *v, uint64_t pos, const void *buf,
 	return len == 0 || bdev_write(v->dev, pos, buf, len) == 0 ? 0 : -EIO;
 }
 
+int ext2_data_write(struct ext2_vol *v, uint64_t pos, const void *buf,
+		    size_t len)
+{
+	if (!ext2_in_volume(v, pos, len))
+		return -EIO;
+	if (len < PAGE_SIZE_4KB)
+		return ext2_dev_write(v, pos, buf, len);
+	return bdev_write_direct(v->dev, pos, buf, len) == 0 ? 0 : -EIO;
+}
+
 int ext2_zero_block(struct ext2_vol *v, uint32_t block)
 {
 	static const uint8_t zero[EXT2_MAX_BLOCK_SIZE];

@@ -3674,6 +3674,79 @@ int smp_tree_storm(void)
 	return r;
 }
 
+#define ORPHAN_MS 400
+
+/*
+ * A file without a name that two CPUs close at once: whoever is last, its
+ * inode and its blocks are free when both are done, written or not.
+ */
+int smp_orphan_closed_at_once(void)
+{
+	static const char *const disks[] = { "/dev/hdb", "/dev/vdb", "/dev/sda", 0 };
+	volatile int *step = shared_page();
+	struct statfs before;
+	struct statfs after;
+	long rounds = 0;
+	long end;
+	long pid;
+	long fd;
+	int status = 0;
+	int a;
+	int b;
+	int r;
+
+	if (!step || !two_cpus(&a, &b))
+		return CONF_TCONF;
+	r = conf_mount_scratch(disks, "ext2", "ext2");
+	if (r != 0)
+		return r;
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		pin(b);
+		for (;;)
+		{
+			while (step[0] != 1 && step[0] != 9)
+				;
+			if (step[0] == 9)
+				rt_exit(0);
+			fd = S4(SYS_openat, AT_FDCWD, "t/o", O_RDONLY, 0);
+			step[0] = 2;
+			while (step[0] != 3)
+				;
+			S1(SYS_close, fd);
+			step[0] = 4;
+			if (fd < 0)
+				rt_exit(1);
+		}
+	}
+	EXPECT(pin(a), 0);
+	EXPECT(S2(SYS_statfs, "t", &before), 0);
+	after = before;
+	end = rt_now_ms() + ORPHAN_MS;
+	while (rt_now_ms() < end && after.f_ffree == before.f_ffree)
+	{
+		OK(fd, S4(SYS_openat, AT_FDCWD, "t/o", O_CREAT | O_EXCL | O_WRONLY, 0600));
+		EXPECT(S3(SYS_write, fd, "gone", 4), 4);
+		step[0] = 1;
+		EXPECT(spin_until(step, 2, WAIT_MS), 0);
+		EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/o", 0), 0);
+		step[0] = 3;
+		EXPECT(S1(SYS_close, fd), 0);
+		EXPECT(spin_until(step, 4, WAIT_MS), 0);
+		EXPECT(S2(SYS_statfs, "t", &after), 0);
+		rounds++;
+	}
+	step[0] = 9;
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	rt_diag("rounds=", rounds);
+	EXPECT(after.f_ffree, before.f_ffree);
+	EXPECT(after.f_bfree, before.f_bfree);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return CONF_PASS;
+}
+
 /*
  * What a program writes to the console does not get into the middle of a
  * line of the kernel log: tty_serial_onlcr.py looks for every one of these

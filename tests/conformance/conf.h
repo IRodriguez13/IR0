@@ -89,6 +89,9 @@ long conf_child_status(long pid, int *status, long timeout_ms);
 long conf_change_call(long pid, long nr, long result);
 /* Write @range to /proc/sys/net/ipv4/ping_group_range: write(2)'s result. */
 long conf_ping_range(const char *range);
+/* Mount on t the first of @disks that has a @type: 0, or what the case returns. */
+int conf_mount_scratch(const char *const *disks, const char *type,
+		       const char *linux_type);
 
 /* The probe "x86-segments": 0 when exec(2) left clean segments. */
 int x86_seg_exec_probe(void);

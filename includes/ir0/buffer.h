@@ -31,6 +31,8 @@ int bdev_read(dev_t dev, uint64_t pos, void *buf, size_t len);
  */
 int bdev_read_direct(dev_t dev, uint64_t pos, void *buf, size_t len);
 int bdev_write(dev_t dev, uint64_t pos, const void *buf, size_t len);
+/* The same: whole pages that are not here go from @buf to the disk, now. */
+int bdev_write_direct(dev_t dev, uint64_t pos, const void *buf, size_t len);
 
 /*
  * Everything written to @dev is on the medium when it returns 0. Otherwise

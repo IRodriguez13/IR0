@@ -168,6 +168,9 @@ int ext2_dev_read(struct ext2_vol *v, uint64_t pos, void *buf, size_t len);
 int ext2_data_read(struct ext2_vol *v, uint64_t pos, void *buf, size_t len);
 int ext2_dev_write(struct ext2_vol *v, uint64_t pos, const void *buf,
 		   size_t len);
+/* The contents of a file: see bdev_write_direct(). */
+int ext2_data_write(struct ext2_vol *v, uint64_t pos, const void *buf,
+		    size_t len);
 int ext2_zero_block(struct ext2_vol *v, uint32_t block);
 /* The superblock, and the descriptor of @group, to the medium. alloc_lock held. */
 int ext2_write_super(struct ext2_vol *v, uint32_t group);

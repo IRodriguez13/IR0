@@ -255,12 +255,35 @@ static void inode_evict(struct inode *inode)
 		vfs_reap_later();
 }
 
+/* Put a reference on @inode that is not the last one: false when it is. */
+static bool iput_not_last(struct inode *inode)
+{
+	bool again;
+
+	if (inode->i_state & I_ORPHAN)
+		return filemap_put_orphan(inode);
+	rcu_read_lock();
+	if (!refcount_dec_not_one(&inode->i_count))
+	{
+		rcu_read_unlock();
+		return false;
+	}
+	/*
+	 * Its name went meanwhile, and the reference that is left may be that
+	 * of the page cache, which nobody would put: do it as an orphan's.
+	 */
+	again = (READ_ONCE(inode->i_state) & I_ORPHAN) &&
+		inode_users(inode) == 1 && refcount_inc_not_zero(&inode->i_count);
+	rcu_read_unlock();
+	return !again || filemap_put_orphan(inode);
+}
+
 void iput(struct inode *inode)
 {
 	unsigned long flags;
 	int last;
 
-	if (!inode || refcount_dec_not_one(&inode->i_count))
+	if (!inode || iput_not_last(inode))
 		return;
 	flags = ir0_spin_lock_irqsave(&icache_lock);
 	last = refcount_dec_and_test(&inode->i_count);
@@ -493,23 +516,47 @@ int inode_read(struct inode *inode, void *buf, size_t count, size_t *done,
 	return ret;
 }
 
+/* The locks of a change of @inode held. */
+static int inode_write_through(struct inode *inode, const struct ns_cred *opener,
+			       const void *buf, size_t count, size_t *done,
+			       off_t offset)
+{
+	const struct inode_io_operations *io = inode->i_sb->io_op;
+	int ret = io->write_opened ?
+			  io->write_opened(inode, opener, buf, count, done, offset) :
+			  inode_raw_write(inode, buf, count, done, offset);
+
+	if (ret == 0 && done)
+		filemap_sync_write(inode, buf, *done, offset);
+	return ret;
+}
+
 int inode_write(struct inode *inode, const struct ns_cred *opener,
 		const void *buf, size_t count, size_t *done, off_t offset)
 {
-	const struct inode_io_operations *io;
-	int ret;
+	size_t cached = 0;
+	int ret = -ENOMEM;
+	bool late;
 
 	if (!inode)
 		return -EINVAL;
-	io = inode->i_sb->io_op;
+	late = done && buf && count && offset >= 0 && filemap_write_begin(inode);
 	inode_change_lock(inode);
-	ret = io->write_opened ?
-		      io->write_opened(inode, opener, buf, count, done, offset) :
-		      inode_raw_write(inode, buf, count, done, offset);
-	if (ret == 0 && done)
-		filemap_sync_write(inode, buf, *done, offset);
+	if (late)
+		ret = filemap_write(inode, buf, count, &cached, offset);
+	/* What has no memory to wait in goes to the file at once. */
+	if (ret == -ENOMEM)
+		ret = inode_write_through(inode, opener, (const char *)buf + cached,
+					  count - cached, done,
+					  offset + (off_t)cached);
+	else
+		*done = 0;
 	inode_change_unlock(inode);
-	return ret;
+	if (cached == 0)
+		return ret;
+	/* What is in is an answer: the error comes with the next write. */
+	*done = cached + (ret == 0 ? *done : 0);
+	return 0;
 }
 
 /* What a punched hole reads as, a chunk at a time. */
@@ -565,10 +612,20 @@ int vfs_pagecache_read(struct inode *inode, void *buf, size_t count,
 	return inode_raw_read(inode, buf, count, done, offset);
 }
 
-int vfs_pagecache_write(struct inode *inode, const void *buf, size_t count,
-			off_t offset, size_t *done)
+int vfs_pagecache_writepage(struct inode *inode, const void *buf, size_t count,
+			    off_t offset)
 {
-	return inode_raw_write(inode, buf, count, done, offset);
+	const struct inode_io_operations *io = inode->i_sb->io_op;
+	size_t done = 0;
+
+	return io->writepage ? io->writepage(inode, buf, count, offset) :
+			       inode_raw_write(inode, buf, count, &done, offset);
+}
+
+int vfs_pagecache_reserve(struct inode *inode, size_t count, off_t offset,
+			  size_t *done)
+{
+	return inode->i_sb->io_op->reserve(inode, count, done, offset);
 }
 
 int vfs_pagecache_size(struct inode *inode, size_t *size)

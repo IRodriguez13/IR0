@@ -47,11 +47,29 @@ int generic_file_mmap(struct file *f, struct mmap_region *vma);
 int filemap_read(struct inode *inode, struct iov_iter *to, off_t offset,
 		 size_t *done);
 /*
- * What mappings stored to @inode goes back to the file system: 0 or -errno. The
+ * What mappings and write(2) changed of @inode goes back to the file system: 0 or -errno. The
  * caller holds no mmap_lock and no lock that is taken inside one.
  */
 int filemap_writeback(struct inode *inode);
 void filemap_writeback_all(void);
+
+/*
+ * write(2) to the cache: the file gets its blocks, size and times now, and the
+ * data when it is written back. filemap_write_begin(), with no lock but that of
+ * who writes to @inode, says whether this one goes that way, and waits for the
+ * disk when files lack too much; filemap_write() then, with the locks of a
+ * change of @inode: 0 or -errno, and in *@done the bytes that are in anyway.
+ * After -ENOMEM the rest can go to the file itself.
+ */
+bool filemap_write_begin(struct inode *inode);
+int filemap_write(struct inode *inode, const void *buf, size_t count,
+		  size_t *done, off_t offset);
+/*
+ * Put a reference on @inode, which has no name: false, and not put, when it is
+ * the last one. That of the cache does not count: what it did not write is
+ * for nobody, and goes.
+ */
+bool filemap_put_orphan(struct inode *inode);
 
 /*
  * VFS hooks, called with its i_data_sem after a backend read, write or
@@ -71,7 +89,7 @@ void filemap_unmap_truncated(struct inode *inode, size_t length);
 void filemap_evict(struct inode *inode);
 /* Clean pages of files that nobody maps: memory that can be had at once. */
 uint64_t nr_idle_file_pages(void);
-/* Pages that mappings stored to and the files do not have. */
+/* Changed pages that the files do not have. */
 uint64_t nr_dirty_file_pages(void);
 /* At boot: the pages above are given back when memory is short. */
 void filemap_init(void);

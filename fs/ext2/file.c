@@ -99,35 +99,46 @@ int ext2_file_read(struct ext2_vol *v, uint32_t ino, void *buf, size_t count,
 	return *done > 0 ? 0 : ret;
 }
 
-int ext2_file_write(struct ext2_vol *v, uint32_t ino, const void *buf,
-		    size_t count, size_t *done, off_t offset)
+/* What ext2_write_blocks() does to the inode besides its blocks. */
+#define EXT2_WRITE_INODE 1 /* the size grows to hold them, and the times change */
+
+/*
+ * Blocks for @count bytes at @offset, and @buf in them unless it is NULL. How
+ * many have them goes to *@done: fewer when the disk is full.
+ */
+static int ext2_write_blocks(struct ext2_vol *v, uint32_t ino, const void *buf,
+			     size_t count, size_t *done, off_t offset, int flags)
 {
 	struct ext2_inode inode;
+	struct ext2_inode was;
 	const uint8_t *from = buf;
 	uint64_t pos = (uint64_t)offset;
-	uint32_t sectors;
+	/* Of what is behind @pos: data still to write, where on the medium. */
+	uint64_t run_pos = 0;
+	size_t run = 0;
+	/* What the page cache writes back it keeps: not here too. */
+	int (*const put)(struct ext2_vol *, uint64_t, const void *, size_t) =
+		(flags & EXT2_WRITE_INODE) ? ext2_dev_write : ext2_data_write;
+	int err = 0;
 	int ret;
 
-	if (!done || offset < 0 || (count > 0 && !buf))
-		return -EINVAL;
 	*done = 0;
 	ret = ext2_read_inode(v, ino, &inode);
 	if (ret != 0)
 		return ret;
 	if (S_ISDIR(inode.i_mode))
 		return -EISDIR;
-	if (count == 0)
-		return 0;
-	if (pos >= EXT2_MAX_SIZE)
+	if (count > 0 && pos >= EXT2_MAX_SIZE)
 		return -EFBIG;
 	if (count > EXT2_MAX_SIZE - pos)
 		count = (size_t)(EXT2_MAX_SIZE - pos);
 
-	sectors = inode.i_blocks;
+	was = inode;
 	while (count > 0)
 	{
 		uint32_t off = (uint32_t)(pos % v->block_size);
 		size_t chunk = v->block_size - off;
+		uint64_t at;
 		uint32_t block;
 		int fresh;
 
@@ -138,22 +149,36 @@ int ext2_file_write(struct ext2_vol *v, uint32_t ino, const void *buf,
 		/* What the block held before is never seen in the file. */
 		if (ret == 0 && fresh && chunk < v->block_size)
 			ret = ext2_zero_block(v, block);
-		if (ret == 0)
-			ret = ext2_dev_write(v, ext2_block_pos(v, block) + off,
-					     from, chunk);
 		if (ret != 0)
 			break;
-		from += chunk;
+		at = ext2_block_pos(v, block) + off;
+		if (from && run && at != run_pos + run)
+		{
+			err = put(v, run_pos, from + *done, run);
+			if (err != 0)
+				break;
+			*done += run;
+			run = 0;
+		}
+		if (run == 0)
+			run_pos = at;
+		run += chunk;
 		pos += chunk;
-		*done += chunk;
 		count -= chunk;
 	}
-	if (*done > 0)
+	/* What has its blocks is written, even if the next ones had none. */
+	if (err == 0 && from && run)
+		err = put(v, run_pos, from + *done, run);
+	if (err == 0)
+		*done += run;
+	else
+		ret = err;
+	pos = (uint64_t)offset + *done;
+	if ((flags & EXT2_WRITE_INODE) && (*done > 0 || ret == 0))
 	{
-		if (pos > ext2_inode_size(&inode))
+		if (pos > ext2_inode_size(&inode) && *done > 0)
 		{
-			int err = ext2_set_size(v, &inode, pos);
-
+			err = ext2_set_size(v, &inode, pos);
 			if (err != 0)
 			{
 				*done = 0;
@@ -163,10 +188,10 @@ int ext2_file_write(struct ext2_vol *v, uint32_t ino, const void *buf,
 		inode.i_mtime = ext2_now();
 		inode.i_ctime = inode.i_mtime;
 	}
-	if (*done > 0 || inode.i_blocks != sectors)
+	/* Within a second, one more write of the same blocks changes nothing. */
+	if (memcmp(&inode, &was, sizeof(inode)) != 0)
 	{
-		int err = ext2_write_inode_data(v, ino, &inode);
-
+		err = ext2_write_inode_data(v, ino, &inode);
 		if (err != 0)
 		{
 			*done = 0;
@@ -174,6 +199,18 @@ int ext2_file_write(struct ext2_vol *v, uint32_t ino, const void *buf,
 		}
 	}
 	return *done > 0 ? 0 : ret;
+}
+
+int ext2_file_write(struct ext2_vol *v, uint32_t ino, const void *buf,
+		    size_t count, size_t *done, off_t offset)
+{
+	if (!done || offset < 0 || (count > 0 && !buf))
+		return -EINVAL;
+	*done = 0;
+	if (count == 0)
+		return 0;
+	return ext2_write_blocks(v, ino, buf, count, done, offset,
+				 EXT2_WRITE_INODE);
 }
 
 static void ext2_run_flush(struct ext2_vol *v, struct ext2_run *run)
@@ -380,6 +417,23 @@ int ext2_iwrite(struct inode *inode, const void *buf, size_t count,
 			       count, done, offset);
 }
 
+static int ext2_ireserve(struct inode *inode, size_t count, size_t *done,
+			 off_t offset)
+{
+	return ext2_write_blocks(ext2_vol_of(inode), (uint32_t)inode->i_ino, NULL,
+				 count, done, offset, EXT2_WRITE_INODE);
+}
+
+static int ext2_iwritepage(struct inode *inode, const void *buf, size_t count,
+			   off_t offset)
+{
+	size_t done;
+	int ret = ext2_write_blocks(ext2_vol_of(inode), (uint32_t)inode->i_ino,
+				    buf, count, &done, offset, 0);
+
+	return ret == 0 && done < count ? -ENOSPC : ret;
+}
+
 int ext2_itruncate(struct inode *inode, size_t length)
 {
 	return ext2_file_truncate(ext2_vol_of(inode), (uint32_t)inode->i_ino,
@@ -400,6 +454,8 @@ const struct inode_io_operations ext2_io_ops = {
 	.own_locks = true,
 	.read = ext2_iread,
 	.write = ext2_iwrite,
+	.reserve = ext2_ireserve,
+	.writepage = ext2_iwritepage,
 	.truncate = ext2_itruncate,
 	.map_swap_extents = ext2_imap_swap_extents,
 };

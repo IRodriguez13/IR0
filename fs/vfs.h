@@ -345,8 +345,12 @@ void vfs_pagecache_lock(struct inode *inode);
 void vfs_pagecache_unlock(struct inode *inode);
 int vfs_pagecache_read(struct inode *inode, void *buf, size_t count,
 		       off_t offset, size_t *done);
-int vfs_pagecache_write(struct inode *inode, const void *buf, size_t count,
-			off_t offset, size_t *done);
+/* All of @count, or -errno. */
+int vfs_pagecache_writepage(struct inode *inode, const void *buf, size_t count,
+			    off_t offset);
+/* inode_io_operations.reserve, for a file system that has it. */
+int vfs_pagecache_reserve(struct inode *inode, size_t count, off_t offset,
+			  size_t *done);
 int vfs_pagecache_size(struct inode *inode, size_t *size);
 
 /* Best-effort sync: flush all registered block devices (FS-level sync later). */

@@ -105,6 +105,8 @@ fs_execve_long_arg 59
 fs_execve_non_executable_eacces 45
 fs_ext2_inode_lifetime 39
 fs_ext2_large_file 42
+fs_ext2_write_reaches_disk_late 160
+fs_ext2_random_ops 400
 fs_ext2_names_and_owners 268
 fs_ext2_parallel_writers 450
 fs_fat_mknod_eperm 32
@@ -835,6 +837,7 @@ smp_link_storm 700
 smp_read_storm 700
 smp_write_storm 700
 smp_tree_storm 700
+smp_orphan_closed_at_once 450
 x86_seg_selectors 1
 x86_seg_preempt 1
 x86_seg_signal 1

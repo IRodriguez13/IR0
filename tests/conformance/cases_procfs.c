@@ -733,7 +733,7 @@ static long drop_caches(const char *val)
 }
 
 /*
- * Linux drop_caches: 1 gives back the clean cache of the disks, 2 what
+ * Linux drop_caches: 1 gives back the clean cache of files and disks, 2 what
  * the kernel keeps for reuse, 3 both; only 1 to 4, and only root.
  */
 int procfs_vm_drop_caches(void)
@@ -749,12 +749,12 @@ int procfs_vm_drop_caches(void)
 		EXPECT(S3(SYS_write, fd, chunk, sizeof(chunk)), (long)sizeof(chunk));
 	EXPECT(S1(SYS_fsync, fd), 0);
 	EXPECT(S1(SYS_close, fd), 0);
-	OK(before, meminfo("Buffers:"));
+	OK(before, meminfo("Buffers:") + meminfo("Cached:"));
 	CHECK(before >= 1024);
 	EXPECT(drop_caches("3\n"), 2);
-	rt_diag("buffers_kb_before=", before);
-	rt_diag("buffers_kb_after=", meminfo("Buffers:"));
-	CHECK(meminfo("Buffers:") <= before - 1024);
+	rt_diag("cached_kb_before=", before);
+	rt_diag("cached_kb_after=", meminfo("Buffers:") + meminfo("Cached:"));
+	CHECK(meminfo("Buffers:") + meminfo("Cached:") <= before - 1024);
 	EXPECT(drop_caches("1"), 1);
 	EXPECT_ERR(drop_caches("0"), EINVAL);
 	EXPECT_ERR(drop_caches("5"), EINVAL);

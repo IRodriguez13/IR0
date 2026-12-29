@@ -122,6 +122,11 @@ int bdev_write(dev_t dev, uint64_t pos, const void *buf, size_t len)
 	return pwrite(image, buf, len, (long)pos) == (long)len ? 0 : -EIO;
 }
 
+int bdev_write_direct(dev_t dev, uint64_t pos, const void *buf, size_t len)
+{
+	return bdev_write(dev, pos, buf, len);
+}
+
 dev_t ir0_block_lookup_by_name(const char *name)
 {
 	(void)name;
