@@ -797,6 +797,7 @@ fs_rmdir_what_is_no_name 100
 fs_rename_replaces 100
 smp_mount_storm 700
 smp_remount_storm 700
+smp_link_storm 700
 smp_read_storm 700
 smp_write_storm 700
 smp_tree_storm 700

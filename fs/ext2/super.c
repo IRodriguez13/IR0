@@ -200,6 +200,7 @@ static int ext2_fill_super(struct super_block *sb, const struct fs_context *fc)
 		return -ENOMEM;
 	mutex_init(&v->alloc_lock);
 	mutex_init(&v->inode_lock);
+	mutex_init(&v->dir_lock);
 	v->dev = ir0_block_lookup_by_name(fc->source + 5);
 	ret = ir0_block_is_present(v->dev) ? ext2_read_super(v) : -ENXIO;
 	if (ret != 0)

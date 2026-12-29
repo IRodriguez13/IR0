@@ -66,6 +66,9 @@ int ext2_write_inode_data(struct ext2_vol *v, uint32_t ino,
 		memcpy(disk.i_block, in->i_block, sizeof(disk.i_block));
 		disk.i_mtime = in->i_mtime;
 		disk.i_ctime = in->i_ctime;
+		/* Its entries changed and the hashed index, if any, did not. */
+		if (S_ISDIR(disk.i_mode))
+			disk.i_flags &= ~EXT2_INDEX_FL;
 		ret = ext2_write_inode(v, ino, &disk);
 	}
 	mutex_unlock(&v->inode_lock);
@@ -285,17 +288,20 @@ static void ext2_free_acl(struct ext2_vol *v, struct ext2_inode *inode)
 {
 	uint64_t pos = ext2_block_pos(v, inode->i_file_acl) + sizeof(uint32_t);
 	uint32_t users;
+	int ret;
 
-	if (!ext2_block_valid(v, inode->i_file_acl) ||
-	    ext2_dev_read(v, pos, &users, sizeof(users)) != 0)
+	if (!ext2_block_valid(v, inode->i_file_acl))
 		return;
-	if (users > 1)
+	mutex_lock(&v->inode_lock);
+	ret = ext2_dev_read(v, pos, &users, sizeof(users));
+	if (ret == 0 && users > 0)
 	{
 		users--;
-		(void)ext2_dev_write(v, pos, &users, sizeof(users));
-		return;
+		ret = ext2_dev_write(v, pos, &users, sizeof(users));
 	}
-	ext2_free_blocks(v, inode->i_file_acl, 1);
+	mutex_unlock(&v->inode_lock);
+	if (ret == 0 && users == 0)
+		ext2_free_blocks(v, inode->i_file_acl, 1);
 }
 
 void ext2_delete_inode(struct ext2_vol *v, uint32_t ino,
@@ -304,6 +310,9 @@ void ext2_delete_inode(struct ext2_vol *v, uint32_t ino,
 	int directory = S_ISDIR(inode->i_mode);
 	uint16_t mode = inode->i_mode;
 
+	/* Before the number can be another directory's. */
+	if (directory)
+		ext2_dir_forget(v, ino);
 	if (ext2_has_blocks(v, inode))
 		(void)ext2_free_from(v, inode, 0);
 	if (inode->i_file_acl != 0)

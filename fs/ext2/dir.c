@@ -46,15 +46,12 @@ struct dir_index
 	struct rb_root by_name;
 };
 
-struct vol_dirs
+/* ext2_vol.dir_lock guards it, and every index from its find to its last use. */
+struct ext2_dir_cache
 {
-	struct ext2_vol *vol;
-	struct vol_dirs *next;
 	unsigned clock;
 	struct dir_index slot[DIR_INDEX_SLOTS];
 };
-
-static struct vol_dirs *vol_dirs;
 
 /* A directory and one of its blocks, checked: its entries end at its end. */
 struct ext2_dir
@@ -158,11 +155,9 @@ static int ext2_dir_store(struct ext2_vol *v, struct ext2_dir *d)
 
 	if (ret != 0)
 		return ret;
-	/* The entries changed and the hashed index, if any, did not. */
-	d->inode.i_flags &= ~EXT2_INDEX_FL;
 	d->inode.i_mtime = ext2_now();
 	d->inode.i_ctime = d->inode.i_mtime;
-	return ext2_write_inode(v, d->ino, &d->inode);
+	return ext2_write_inode_data(v, d->ino, &d->inode);
 }
 
 static int ext2_entry_is(const struct ext2_dirent *de, const char *name,
@@ -265,27 +260,8 @@ static int dir_index_room(struct dir_index *idx)
 	return 0;
 }
 
-static struct vol_dirs *vol_dirs_of(struct ext2_vol *v, int create)
-{
-	struct vol_dirs *dirs;
-
-	for (dirs = vol_dirs; dirs; dirs = dirs->next)
-	{
-		if (dirs->vol == v)
-			return dirs;
-	}
-	if (!create)
-		return NULL;
-	dirs = kcalloc(1, sizeof(*dirs));
-	if (!dirs)
-		return NULL;
-	dirs->vol = v;
-	dirs->next = vol_dirs;
-	vol_dirs = dirs;
-	return dirs;
-}
-
-static struct dir_index *dir_index_slot(struct vol_dirs *dirs, uint32_t ino)
+static struct dir_index *dir_index_slot(struct ext2_dir_cache *dirs,
+					uint32_t ino)
 {
 	unsigned i;
 
@@ -297,17 +273,25 @@ static struct dir_index *dir_index_slot(struct vol_dirs *dirs, uint32_t ino)
 	return NULL;
 }
 
-/* The index of @dir, built by one scan. NULL: scan the disk, as before. */
+/*
+ * The index of @dir, built by one scan. NULL: scan the disk. dir_lock held,
+ * and the names of @dir do not change.
+ */
 static struct dir_index *dir_index_get(struct ext2_vol *v, uint32_t dir)
 {
-	struct vol_dirs *dirs = vol_dirs_of(v, 1);
+	struct ext2_dir_cache *dirs = v->dirs;
 	struct dir_index *idx;
 	struct ext2_dir d;
 	uint32_t index;
 	int ret;
 
 	if (!dirs)
-		return NULL;
+	{
+		dirs = kcalloc(1, sizeof(*dirs));
+		if (!dirs)
+			return NULL;
+		v->dirs = dirs;
+	}
 	idx = dir_index_slot(dirs, dir);
 	if (idx)
 		return idx;
@@ -360,59 +344,60 @@ static struct dir_index *dir_index_get(struct ext2_vol *v, uint32_t dir)
 	return idx;
 }
 
-static void dir_index_forget(struct ext2_vol *v, uint32_t dir)
+void ext2_dir_forget(struct ext2_vol *v, uint32_t dir)
 {
-	struct vol_dirs *dirs = vol_dirs_of(v, 0);
 	struct dir_index *idx;
 
-	if (!dirs)
-		return;
-	idx = dir_index_slot(dirs, dir);
+	mutex_lock(&v->dir_lock);
+	idx = v->dirs ? dir_index_slot(v->dirs, dir) : NULL;
 	if (idx)
 		dir_index_drop(idx);
+	mutex_unlock(&v->dir_lock);
 }
 
 void ext2_dir_cache_free(struct ext2_vol *v)
 {
-	struct vol_dirs **link = &vol_dirs;
+	unsigned i;
 
-	while (*link)
-	{
-		struct vol_dirs *dirs = *link;
-		unsigned i;
-
-		if (dirs->vol != v)
-		{
-			link = &dirs->next;
-			continue;
-		}
-		for (i = 0; i < DIR_INDEX_SLOTS; i++)
-			dir_index_drop(&dirs->slot[i]);
-		*link = dirs->next;
-		kfree(dirs);
+	if (!v->dirs)
 		return;
+	for (i = 0; i < DIR_INDEX_SLOTS; i++)
+		dir_index_drop(&v->dirs->slot[i]);
+	kfree(v->dirs);
+	v->dirs = NULL;
+}
+
+/* ext2_dir_find() in the index: 1 when there is none of @dir. */
+static int dir_index_find(struct ext2_vol *v, uint32_t dir, const char *name,
+			  size_t len, uint32_t *ino)
+{
+	const struct dir_index *idx;
+	const struct dir_name *ent;
+	int ret = 1;
+
+	mutex_lock(&v->dir_lock);
+	idx = dir_index_get(v, dir);
+	if (idx)
+	{
+		ent = dir_name_find(idx, name, len);
+		ret = ent ? 0 : -ENOENT;
+		if (ent)
+			*ino = ent->ino;
 	}
+	mutex_unlock(&v->dir_lock);
+	return ret;
 }
 
 int ext2_dir_find(struct ext2_vol *v, uint32_t dir, const char *name,
 		  size_t len, uint32_t *ino)
 {
-	struct dir_index *idx = dir_index_get(v, dir);
 	struct ext2_dir d;
 	uint32_t index;
 	uint32_t off;
-	int ret;
+	int ret = dir_index_find(v, dir, name, len, ino);
 
-	if (idx)
-	{
-		struct dir_name *ent = dir_name_find(idx, name, len);
-
-		if (!ent)
-			return -ENOENT;
-		*ino = ent->ino;
-		return 0;
-	}
-
+	if (ret <= 0)
+		return ret;
 	ret = ext2_dir_open(v, dir, &d);
 	for (index = 0; ret == 0 && index < d.blocks; index++)
 	{
@@ -470,7 +455,7 @@ int ext2_dir_add(struct ext2_vol *v, uint32_t dir, const char *name,
 			ret = ext2_dir_store(v, &d);
 			ext2_dir_close(&d);
 			if (ret == 0)
-				dir_index_forget(v, dir);
+				ext2_dir_forget(v, dir);
 			return ret;
 		}
 	}
@@ -486,7 +471,7 @@ int ext2_dir_add(struct ext2_vol *v, uint32_t dir, const char *name,
 	}
 	ext2_dir_close(&d);
 	if (ret == 0)
-		dir_index_forget(v, dir);
+		ext2_dir_forget(v, dir);
 	return ret;
 }
 
@@ -519,7 +504,7 @@ int ext2_dir_remove(struct ext2_vol *v, uint32_t dir, const char *name)
 			ret = ext2_dir_store(v, &d);
 			ext2_dir_close(&d);
 			if (ret == 0)
-				dir_index_forget(v, dir);
+				ext2_dir_forget(v, dir);
 			return ret;
 		}
 	}
@@ -578,7 +563,7 @@ int ext2_dir_set(struct ext2_vol *v, uint32_t dir, const char *name,
 			ret = ext2_dir_store(v, &d);
 			ext2_dir_close(&d);
 			if (ret == 0)
-				dir_index_forget(v, dir);
+				ext2_dir_forget(v, dir);
 			return ret;
 		}
 	}
@@ -610,32 +595,41 @@ int ext2_dir_empty(struct ext2_vol *v, uint32_t dir)
 	return ret;
 }
 
+/* ext2_dir_list() from the index: -ENOENT when there is none of @dir. */
+static int dir_index_list(struct ext2_vol *v, uint32_t dir,
+			  struct vfs_dirent *entries, int max)
+{
+	const struct dir_index *idx;
+	int ret = -ENOENT;
+	int i;
+
+	mutex_lock(&v->dir_lock);
+	idx = dir_index_get(v, dir);
+	for (i = 0; idx && i < idx->count && i < max; i++)
+	{
+		const struct dir_name *ent = idx->names[i];
+
+		memcpy(entries[i].name, ent->name, strlen(ent->name) + 1);
+		entries[i].type = ent->type;
+		entries[i].ino = ent->ino;
+	}
+	if (idx)
+		ret = i;
+	mutex_unlock(&v->dir_lock);
+	return ret;
+}
+
 int ext2_dir_list(struct ext2_vol *v, uint32_t dir, struct vfs_dirent *entries,
 		  int max)
 {
-	struct dir_index *idx = dir_index_get(v, dir);
 	struct ext2_dir d;
 	uint32_t index;
 	uint32_t off;
 	int count = 0;
-	int ret;
+	int ret = dir_index_list(v, dir, entries, max);
 
-	if (idx)
-	{
-		int i;
-
-		for (i = 0; i < idx->count && count < max; i++)
-		{
-			const struct dir_name *ent = idx->names[i];
-
-			memcpy(entries[count].name, ent->name, strlen(ent->name) + 1);
-			entries[count].type = ent->type;
-			entries[count].ino = ent->ino;
-			count++;
-		}
-		return count;
-	}
-
+	if (ret >= 0)
+		return ret;
 	ret = ext2_dir_open(v, dir, &d);
 
 	for (index = 0; ret == 0 && index < d.blocks && count < max; index++)

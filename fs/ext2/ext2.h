@@ -135,9 +135,9 @@ struct ext2_dirent
 } __attribute__((packed));
 
 /*
- * A mounted volume. Names and attributes change under the fs-op lock, the data
- * of a file under its i_data_sem alone (ext2_io_ops.own_locks). What the two
- * share has a lock here; neither is taken inside the other.
+ * A mounted volume. The VFS locks the names of a directory and the data of a
+ * file with the i_data_sem of each, and the attributes with the i_mutex
+ * (own_locks). What those share has a lock here; none is taken inside another.
  */
 struct ext2_vol
 {
@@ -156,6 +156,9 @@ struct ext2_vol
 	struct mutex alloc_lock;
 	/* An inode on the medium, from its read to its write. */
 	struct mutex inode_lock;
+	/* @dirs: the names of the directories used last. */
+	struct mutex dir_lock;
+	struct ext2_dir_cache *dirs; /* dir.c */
 };
 
 /* super.c */
@@ -235,7 +238,9 @@ int ext2_dir_set(struct ext2_vol *v, uint32_t dir, const char *name,
 int ext2_dir_empty(struct ext2_vol *v, uint32_t dir);
 int ext2_dir_list(struct ext2_vol *v, uint32_t dir, struct vfs_dirent *entries,
 		  int max);
-/* Drop the in-memory directory indexes of @v. The volume is going away. */
+/* Drop the in-memory index of @dir, which changed or goes. */
+void ext2_dir_forget(struct ext2_vol *v, uint32_t dir);
+/* And those of the whole volume, which is going away. */
 void ext2_dir_cache_free(struct ext2_vol *v);
 int ext2_ireaddir(struct inode *dir, struct vfs_dirent *entries, int max);
 
@@ -250,8 +255,9 @@ int ext2_readlink_ino(struct ext2_vol *v, uint32_t ino, char *buf,
 		      size_t buflen);
 int ext2_unlink_in(struct ext2_vol *v, uint32_t parent, const char *name);
 int ext2_rmdir_in(struct ext2_vol *v, uint32_t parent, const char *name);
+/* @nameless: a file without a link may have its first one (O_TMPFILE). */
 int ext2_add_link(struct ext2_vol *v, uint32_t ino, uint32_t dir,
-		  const char *name);
+		  const char *name, int nameless);
 int ext2_rename_in(struct ext2_vol *v, uint32_t old_dir, const char *old_name,
 		   uint32_t new_dir, const char *new_name);
 int ext2_setattr_ino(struct ext2_vol *v, uint32_t ino, struct ext2_inode *inode,

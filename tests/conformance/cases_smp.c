@@ -2864,6 +2864,95 @@ int smp_remount_storm(void)
 	return CONF_PASS;
 }
 
+/* What task @id does to names that others change next to it: 0, or a step. */
+static int link_storm_turn(int id, const char *own, const char *name,
+			   const char *sub)
+{
+	struct stat st;
+	long fd;
+
+	/* The name goes with the file others link, whichever unlinks last. */
+	if (S5(SYS_linkat, AT_FDCWD, "ln/f", AT_FDCWD, name, 0) != 0)
+		return 1;
+	if (S3(SYS_unlinkat, AT_FDCWD, name, 0) != 0)
+		return 2;
+	/* Entries change while another task changes the mode of the directory. */
+	if (S3(SYS_mkdirat, AT_FDCWD, sub, 0700) != 0)
+		return 3;
+	if (S3(SYS_fchmodat, AT_FDCWD, "ln", 0700 + id) != 0)
+		return 4;
+	if (S3(SYS_fchmodat, AT_FDCWD, own, 0711) != 0)
+		return 5;
+	fd = S4(SYS_openat, AT_FDCWD, sub, O_RDONLY | O_DIRECTORY, 0);
+	if (fd < 0 || S3(SYS_unlinkat, AT_FDCWD, sub, AT_REMOVEDIR) != 0)
+		return 6;
+	(void)S1(SYS_close, fd);
+	if (S4(SYS_newfstatat, AT_FDCWD, own, &st, 0) != 0 ||
+	    (st.st_mode & 0777) != 0711 || st.st_nlink != 2)
+		return 7;
+	return 0;
+}
+
+/*
+ * Tasks link and unlink one file, make and remove directories and change
+ * modes at once, each in a directory of its own: every count is right in the
+ * end, and the disk has as much room as before.
+ */
+int smp_link_storm(void)
+{
+	static const char *const own[3] = { "ln/a", "ln/b", "ln/c" };
+	static const char *const name[3] = { "ln/a/f", "ln/b/f", "ln/c/f" };
+	static const char *const sub[3] = { "ln/s0", "ln/s1", "ln/s2" };
+	struct statfs was;
+	struct statfs now;
+	struct stat st;
+	volatile int *stop;
+	long pids[3];
+	long page;
+	int cpu[2];
+	int i;
+
+	if (!two_cpus(&cpu[0], &cpu[1]))
+		return CONF_TCONF;
+	OK(page, S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+	stop = (volatile int *)page;
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "ln", 0700), 0);
+	for (i = 0; i < 3; i++)
+		EXPECT(S3(SYS_mkdirat, AT_FDCWD, own[i], 0711), 0);
+	EXPECT(S1(SYS_close, conf_creat("ln/f", "x")), 0);
+	EXPECT(S2(SYS_statfs, "ln", &was), 0);
+	for (i = 0; i < 3; i++)
+	{
+		OK(pids[i], rt_fork());
+		if (pids[i] == 0)
+		{
+			int step = 0;
+
+			while (!*stop && step == 0)
+				step = link_storm_turn(i, own[i], name[i], sub[i]);
+			rt_exit(step);
+		}
+	}
+	rt_sleep_ms(STORM_MS);
+	*stop = 1;
+	for (i = 0; i < 3; i++)
+	{
+		int status = 0;
+
+		EXPECT(conf_child_status(pids[i], &status, WAIT_MS), pids[i]);
+		EXPECT(status, 0);
+	}
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "ln/f", &st, 0), 0);
+	EXPECT(st.st_nlink, 1);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "ln", &st, 0), 0);
+	EXPECT(st.st_nlink, 5);
+	EXPECT(S2(SYS_statfs, "ln", &now), 0);
+	EXPECT(now.f_ffree, was.f_ffree);
+	/* The file's data can still be on its way to the disk. */
+	CHECK(now.f_bfree <= was.f_bfree && was.f_bfree - now.f_bfree <= 1);
+	return CONF_PASS;
+}
+
 /* A page of the file read_storm_change() changes: only what it ever put there. */
 static int read_storm_look(long fd, char *page, int turn)
 {
