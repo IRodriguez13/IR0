@@ -50,5 +50,14 @@ void register_console(struct console *con);
 /* The first registered console, the serial one (for_each_console()). */
 struct console *console_first(void);
 
+/*
+ * What is written to a console between these stays together; the log holds it
+ * for a whole record. Interrupts are off meanwhile: for a few bytes, of any
+ * context. After a panic took the console it locks nothing and returns 0, for
+ * console_unlock().
+ */
+int console_lock(unsigned long *flags);
+void console_unlock(int locked, unsigned long flags);
+
 /* Write @str to every registered console whose flags include @flag. */
 void console_write(unsigned int flag, const char *str);

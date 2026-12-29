@@ -3406,3 +3406,52 @@ int smp_tree_storm(void)
 	EXPECT(S2(SYS_umount2, "ram", 0), 0);
 	return r;
 }
+
+/*
+ * What a program writes to the console does not get into the middle of a
+ * line of the kernel log: tty_serial_onlcr.py looks for every one of these
+ * on the serial port.
+ */
+#define LOG_LINES 100
+
+int smp_log_lines_whole(void)
+{
+	static const char noise[] = "# ................................\n";
+	char line[] = "IR0_LOG_LINE 000 abcdefghijklmnopqrstuvwxyz end\n";
+	volatile int *stop = shared_page();
+	int status = 0;
+	long pid;
+	long fd;
+	int a;
+	int b;
+	int i;
+
+	if (!conf_guest || !two_cpus(&a, &b))
+		return CONF_TCONF;
+	CHECK(stop != 0);
+	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	OK(fd, S3(SYS_openat, AT_FDCWD, "/dev/kmsg", O_WRONLY));
+	rt_diag("IR0_LOG_LINES", LOG_LINES);
+	*stop = 0;
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (pin(b) != 0)
+			rt_exit(2);
+		while (!*stop)
+			(void)S3(SYS_write, 1, noise, sizeof(noise) - 1);
+		rt_exit(0);
+	}
+	EXPECT(pin(a), 0);
+	for (i = 0; i < LOG_LINES; i++)
+	{
+		line[13] = (char)('0' + i / 100);
+		line[14] = (char)('0' + i / 10 % 10);
+		line[15] = (char)('0' + i % 10);
+		(void)S3(SYS_write, fd, line, sizeof(line) - 1);
+	}
+	*stop = 1;
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}

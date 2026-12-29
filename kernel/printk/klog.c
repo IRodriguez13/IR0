@@ -330,7 +330,7 @@ static ir0_spinlock_t klog_console_lock = IR0_SPINLOCK_INIT(IR0_LOCK_CONSOLE);
 static int g_console_busted;
 
 /* Unlocked once a panic took the console: the holder may never run again. */
-static int klog_lock(unsigned long *flags)
+int console_lock(unsigned long *flags)
 {
 	if (g_console_busted)
 		return 0;
@@ -338,7 +338,7 @@ static int klog_lock(unsigned long *flags)
 	return 1;
 }
 
-static void klog_unlock(int locked, unsigned long flags)
+void console_unlock(int locked, unsigned long flags)
 {
 	if (locked)
 		ir0_spin_unlock_irqrestore(&klog_console_lock, flags);
@@ -421,21 +421,21 @@ int klog_promote_normal_ring(void)
 	normal = kcalloc(KLOG_NORMAL_RECORDS, sizeof(*normal));
 	if (!normal)
 		return -1;
-	locked = klog_lock(&flags);
+	locked = console_lock(&flags);
 	for (seq = g_record_sequence - g_record_count + 1;
 	     seq <= g_record_sequence; seq++)
 		normal[(seq - 1) % KLOG_NORMAL_RECORDS] =
 			early[(seq - 1) % KLOG_EARLY_RECORDS];
 	g_record_ring = normal;
 	g_record_capacity = KLOG_NORMAL_RECORDS;
-	klog_unlock(locked, flags);
+	console_unlock(locked, flags);
 	return 0;
 }
 
 int klog_get_record(uint64_t seq, klog_record_t *rec)
 {
 	unsigned long flags = 0;
-	int locked = klog_lock(&flags);
+	int locked = console_lock(&flags);
 	uint64_t first = g_record_sequence - g_record_count + 1;
 	int found = 0;
 
@@ -446,27 +446,27 @@ int klog_get_record(uint64_t seq, klog_record_t *rec)
 		*rec = *klog_slot(seq);
 		found = 1;
 	}
-	klog_unlock(locked, flags);
+	console_unlock(locked, flags);
 	return found;
 }
 
 uint64_t klog_first_sequence(void)
 {
 	unsigned long flags = 0;
-	int locked = klog_lock(&flags);
+	int locked = console_lock(&flags);
 	uint64_t first = g_record_sequence - g_record_count + 1;
 
-	klog_unlock(locked, flags);
+	console_unlock(locked, flags);
 	return first;
 }
 
 uint64_t klog_next_sequence(void)
 {
 	unsigned long flags = 0;
-	int locked = klog_lock(&flags);
+	int locked = console_lock(&flags);
 	uint64_t next = g_record_sequence + 1;
 
-	klog_unlock(locked, flags);
+	console_unlock(locked, flags);
 	return next;
 }
 
@@ -513,10 +513,10 @@ void klog_bust_console(void)
 void klog_write_line(const char *line)
 {
 	unsigned long flags = 0;
-	int locked = klog_lock(&flags);
+	int locked = console_lock(&flags);
 
 	console_write(CON_RECORDS, line);
-	klog_unlock(locked, flags);
+	console_unlock(locked, flags);
 }
 
 /* Store and print a record; @record gets a copy of it. */
@@ -526,13 +526,13 @@ static void klog_output(klog_level_t level, uint32_t event_id,
 			klog_record_t *record)
 {
 	unsigned long flags = 0;
-	int locked = klog_lock(&flags);
+	int locked = console_lock(&flags);
 
 	*record = *klog_capture_record(level, event_id, subsystem, component,
 				       message);
 	(void)klog_render_record(record, line, size);
 	klog_write_raw(line);
-	klog_unlock(locked, flags);
+	console_unlock(locked, flags);
 }
 
 void klog_user(unsigned int prio, const char *message)
@@ -545,14 +545,14 @@ void klog_user(unsigned int prio, const char *message)
 	unsigned long flags = 0;
 	klog_record_t *record;
 	char line[256];
-	int locked = klog_lock(&flags);
+	int locked = console_lock(&flags);
 
 	record = klog_capture_record((klog_level_t)levels[prio & 7U],
 				     KLOG_EVENT_GENERIC, 0, "USER", message);
 	record->prio = (uint16_t)prio;
 	(void)klog_render_record(record, line, sizeof(line));
 	klog_write_raw(line);
-	klog_unlock(locked, flags);
+	console_unlock(locked, flags);
 }
 
 void klog_event(uint32_t event_id, uint16_t subsystem, uint8_t severity,

@@ -24,6 +24,7 @@
 #include <ir0/open_flags.h>
 #include <ir0/paging.h>
 #include <ir0/poll.h>
+#include <ir0/printk_console.h>
 #include <ir0/process.h>
 #include <ir0/sched.h>
 #include <ir0/signals.h>
@@ -32,6 +33,8 @@
 #include <string.h>
 
 #define TTY_BOUNCE 256
+/* Bytes for the serial port with interrupts off: what its FIFO holds. */
+#define SERIAL_BURST 16U
 /* VTIME counts tenths of a second. */
 #define VTIME_MS 100U
 /* Room for a NL as CR NL: with less, a writer would wake in vain. */
@@ -79,8 +82,19 @@ struct tty_driver *tty_serial_driver(void)
 
 void tty_serial_write(const char *buf, size_t len)
 {
-	if (tty_drivers_list)
-		tty_drivers_list->write(buf, len);
+	unsigned long flags = 0;
+	size_t n;
+	int locked;
+
+	if (!tty_drivers_list)
+		return;
+	for (; len; buf += n, len -= n)
+	{
+		n = len < SERIAL_BURST ? len : SERIAL_BURST;
+		locked = console_lock(&flags);
+		tty_drivers_list->write(buf, n);
+		console_unlock(locked, flags);
+	}
 }
 
 size_t tty_receive_buf(struct tty_struct *tty, const char *buf, size_t len)
