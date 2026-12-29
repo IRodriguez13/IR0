@@ -10,6 +10,7 @@
 #include "fs_syscalls_internal.h"
 #include <ir0/file.h>
 #include <ir0/inode.h>
+#include <ir0/path_user.h>
 #include <ir0/shmem.h>
 #include <ir0/user_namespace.h>
 
@@ -19,10 +20,10 @@
 static int64_t do_readlinkat(int dirfd, const char *pathname, char *buf,
                              size_t bufsiz)
 {
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *resolved __free(putname) = __getname();
   if (!resolved)
     return -ENOMEM;
-  char *kbuf __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *kbuf __free(putname) = __getname();
   if (!kbuf)
     return -ENOMEM;
   stat_t st;
@@ -75,10 +76,10 @@ static int64_t do_readlinkat(int dirfd, const char *pathname, char *buf,
 static int64_t do_symlinkat(const char *target, int linkdirfd,
                             const char *linkpath)
 {
-  char *link_name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *link_name __free(putname) = __getname();
   if (!link_name)
     return -ENOMEM;
-  char *target_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *target_copy __free(putname) = __getname();
   if (!target_copy)
     return -ENOMEM;
   long len;
@@ -189,7 +190,7 @@ int64_t sys_stat(const char *pathname, stat_t *buf)
 static int64_t fs_fstatat_kernel(int dirfd, const char *pathname, int flags,
                                  stat_t *kst, struct stat_mount *mnt)
 {
-  char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *name __free(putname) = __getname();
   if (!name)
     return -ENOMEM;
   int follow = !(flags & IR0_AT_SYMLINK_NOFOLLOW);
@@ -347,7 +348,7 @@ int64_t sys_statx(int dirfd, const char *pathname, int flags,
 
 int64_t sys_unlinkat(int dirfd, const char *pathname, int flags)
 {
-  char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *name __free(putname) = __getname();
   if (!name)
     return -ENOMEM;
   int rc;
@@ -372,10 +373,10 @@ int64_t sys_unlinkat(int dirfd, const char *pathname, int flags)
 int64_t sys_renameat(int olddirfd, const char *oldpath,
                      int newdirfd, const char *newpath)
 {
-  char *old_name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *old_name __free(putname) = __getname();
   if (!old_name)
     return -ENOMEM;
-  char *new_name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *new_name __free(putname) = __getname();
   if (!new_name)
     return -ENOMEM;
   int rc;
@@ -421,7 +422,7 @@ int64_t sys_symlinkat(const char *target, int dirfd, const char *linkpath)
 static int fs_resolve_fchmodat_path(int dirfd, const char *pathname, char *resolved,
                                   size_t resolved_sz, int flags)
 {
-  char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *path_copy __free(putname) = __getname();
   if (!path_copy)
     return -ENOMEM;
   long len;
@@ -455,14 +456,14 @@ static int fs_resolve_fchmodat_path(int dirfd, const char *pathname, char *resol
 static int64_t fd_chmod(int fd, mode_t mode)
 {
   struct file *f __free(fput) = fget(fd);
-  char *resolved __free(kfree) = NULL;
+  char *resolved __free(putname) = NULL;
   int rc;
 
   if (!f)
     return -EBADF;
   if (file_vfs(f))
     return vfs_fchmod(file_vfs(f), mode);
-  resolved = kmalloc(VFS_PATH_MAX);
+  resolved = __getname();
   if (!resolved)
     return -ENOMEM;
   rc = fs_resolve_at_empty(fd, resolved, VFS_PATH_MAX);
@@ -476,14 +477,14 @@ static int64_t fd_chmod(int fd, mode_t mode)
 static int64_t fd_chown(int fd, uid_t owner, gid_t group)
 {
   struct file *f __free(fput) = fget(fd);
-  char *resolved __free(kfree) = NULL;
+  char *resolved __free(putname) = NULL;
   int rc;
 
   if (!f)
     return -EBADF;
   if (file_vfs(f))
     return vfs_fchown(file_vfs(f), owner, group);
-  resolved = kmalloc(VFS_PATH_MAX);
+  resolved = __getname();
   if (!resolved)
     return -ENOMEM;
   rc = fs_resolve_at_empty(fd, resolved, VFS_PATH_MAX);
@@ -504,7 +505,7 @@ int64_t sys_fchown(int fd, uid_t owner, gid_t group)
 
 int64_t sys_fchmodat2(int dirfd, const char *pathname, mode_t mode, int flags)
 {
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *resolved __free(putname) = __getname();
   if (!resolved)
     return -ENOMEM;
   int rc;
@@ -530,7 +531,7 @@ int64_t sys_fchmodat(int dirfd, const char *pathname, mode_t mode)
 int64_t sys_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,
 		     int flags)
 {
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *resolved __free(putname) = __getname();
   if (!resolved)
     return -ENOMEM;
   int rc;

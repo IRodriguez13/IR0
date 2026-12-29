@@ -12,6 +12,7 @@
 #include <ir0/cpu.h>
 #include <ir0/file.h>
 #include <ir0/kmem.h>
+#include <ir0/path_user.h>
 #include <ir0/shmem.h>
 #include "pipe_file.h"
 
@@ -38,10 +39,10 @@ static int fs_dirfd_base_path(int dirfd, char *base, size_t base_sz)
 
 int ir0_user_name_at(int dirfd, const char *user_path, char *name, size_t size)
 {
-  char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *path __free(putname) = __getname();
   if (!path)
     return -ENOMEM;
-  char *dir __free(kfree) = NULL;
+  char *dir __free(putname) = NULL;
   long len;
   int rc;
 
@@ -57,7 +58,7 @@ int ir0_user_name_at(int dirfd, const char *user_path, char *name, size_t size)
   if (path[0] != '/' && dirfd != IR0_AT_FDCWD)
   {
     /* A dirfd may be outside the jail (Linux openat through an outside fd). */
-    dir = kmalloc(VFS_PATH_MAX);
+    dir = __getname();
     if (!dir)
       return -ENOMEM;
     rc = fs_dirfd_base_path(dirfd, dir, VFS_PATH_MAX);
@@ -70,7 +71,7 @@ int ir0_user_name_at(int dirfd, const char *user_path, char *name, size_t size)
 int ir0_resolve_path_at(int dirfd, const char *user_path, char *resolved,
                         size_t resolved_sz)
 {
-  char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *name __free(putname) = __getname();
   if (!name)
     return -ENOMEM;
   int rc;
@@ -260,7 +261,7 @@ static int64_t open_proc_fd_link(const char *path, int ir0_flags)
   if (!node)
     return 1;
   {
-    char *dpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+    char *dpath __free(putname) = __getname();
     if (!dpath)
       return -ENOMEM;
 
@@ -280,10 +281,10 @@ static int64_t open_proc_fd_link(const char *path, int ir0_flags)
  */
 static int64_t open_follow_links(char *path, size_t size, int ir0_flags)
 {
-  char *target __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *target __free(putname) = __getname();
   if (!target)
     return -ENOMEM;
-  char *dir __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *dir __free(putname) = __getname();
   if (!dir)
     return -ENOMEM;
   int hops;
@@ -376,7 +377,7 @@ static int64_t open_plain(const char *path, int ir0_flags, mode_t mode)
 /* Resolve the directories of @path, in place. */
 static int open_name_dirs(char *path)
 {
-  char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *name __free(putname) = __getname();
   int ret;
 
   if (!name)
@@ -515,7 +516,7 @@ static int64_t open_name(char *path_to_use, int ir0_flags, mode_t mode)
 
 int64_t file_open_fd(const char *kpath, int flags)
 {
-  char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *path __free(putname) = __getname();
   int ir0_flags;
 
   if (!path)
@@ -551,7 +552,7 @@ int64_t sys_openat(int dirfd, const char *pathname, int flags, mode_t mode)
 {
   /* Linux force_o_largefile(): every open is large on 64-bit. */
   flags |= (int)LINUX_O_LARGEFILE;
-  char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *name __free(putname) = __getname();
   if (!name)
     return -ENOMEM;
   int ir0_flags;
@@ -652,7 +653,7 @@ int64_t sys_mknod(const char *pathname, unsigned int mode, unsigned int dev)
 int64_t sys_mknodat(int dirfd, const char *pathname, unsigned int mode,
 		    unsigned int dev)
 {
-  char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *name __free(putname) = __getname();
   if (!name)
     return -ENOMEM;
   int rc;

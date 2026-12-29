@@ -24,6 +24,7 @@
 #include <ir0/klog.h>
 #include <ir0/overflow.h>
 #include <ir0/inode.h>
+#include <ir0/path_user.h>
 #include <ir0/process.h>
 #include <ir0/swap.h>
 #include <string.h>
@@ -95,7 +96,7 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
                 struct vfs_file **out)
 {
     const struct ir0_task_cred *cred = ir0_current_cred();
-    char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
+    char *name __free(putname) = __getname();
     if (!name)
         return -ENOMEM;
     const struct super_block *sb = NULL;

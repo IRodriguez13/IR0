@@ -29,6 +29,7 @@
 #include <ir0/fs_struct.h>
 #include <ir0/fsnotify.h>
 #include <ir0/inode.h>
+#include <ir0/path_user.h>
 #include <ir0/process.h>
 #include <ir0/signals.h>
 #include <ir0/utimens.h>
@@ -1180,7 +1181,7 @@ int vfs_unlink(const char *path)
 static int inode_at(const char *path, struct inode **out,
                     struct vfs_mount **writes)
 {
-    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+    char *rpath __free(putname) = __getname();
     int ret;
 
     if (!rpath)
@@ -1575,7 +1576,7 @@ int vfs_rmdir(const char *path)
 
 int vfs_readdir(const char *path, struct vfs_dirent *entries, int max)
 {
-    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+    char *rpath __free(putname) = __getname();
     if (!rpath)
         return -ENOMEM;
 

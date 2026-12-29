@@ -117,7 +117,7 @@ static int mount_type_has_disk(const char *fstype)
 static int64_t mount_bind(const char *source, const char *target,
                           unsigned long flags)
 {
-  char *source_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *source_resolved __free(putname) = __getname();
   struct inode *ns;
   stat_t src_st;
   stat_t dst_st;
@@ -159,10 +159,10 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
                              const char *fstype, unsigned long flags,
                              const char *data)
 {
-  char *mountpoint_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *mountpoint_resolved __free(putname) = __getname();
   if (!mountpoint_resolved)
     return -ENOMEM;
-  char *dev_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *dev_resolved __free(putname) = __getname();
   if (!dev_resolved)
     return -ENOMEM;
   const char *mount_path;
@@ -303,7 +303,7 @@ int64_t sys_mount(const char *dev, const char *mountpoint, const char *fstype,
 
 int64_t sys_umount(const char *target, int flags)
 {
-  char *target_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *target_resolved __free(putname) = __getname();
   if (!target_resolved)
     return -ENOMEM;
   int rc;
@@ -375,7 +375,7 @@ int64_t sys_mkdir(const char *pathname, mode_t mode)
 
 int64_t sys_mkdirat(int dirfd, const char *pathname, mode_t mode)
 {
-  char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *name __free(putname) = __getname();
   if (!name)
     return -ENOMEM;
   int rc;
@@ -448,10 +448,10 @@ static int64_t linkat_open_file(int fd, const char *new_resolved)
 int64_t sys_linkat(int olddirfd, const char *oldpath, int newdirfd,
                    const char *newpath, int flags)
 {
-  char *old_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *old_resolved __free(putname) = __getname();
   if (!old_resolved)
     return -ENOMEM;
-  char *new_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *new_resolved __free(putname) = __getname();
   if (!new_resolved)
     return -ENOMEM;
   pid_t pid;
@@ -550,7 +550,7 @@ static int64_t access_check(const char *path, int mode,
 int64_t sys_access(const char *pathname, int mode)
 {
   struct ir0_task_cred cred;
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *resolved __free(putname) = __getname();
   if (!resolved)
     return -ENOMEM;
   int rc;
@@ -577,7 +577,7 @@ int64_t sys_access(const char *pathname, int mode)
 int64_t sys_faccessat2(int dirfd, const char *pathname, int mode, int flags)
 {
   struct ir0_task_cred cred;
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *resolved __free(putname) = __getname();
   if (!resolved)
     return -ENOMEM;
   int rc;
@@ -630,7 +630,7 @@ int64_t sys_rmdir(const char *pathname)
  */
 static int64_t dir_path_get(const char *pathname, struct path *out)
 {
-  char *dir __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *dir __free(putname) = __getname();
   if (!dir)
     return -ENOMEM;
   int64_t ret;
@@ -682,7 +682,7 @@ int64_t ir0_chdir_resolved(const char *pathname)
 
 int64_t sys_chdir(const char *pathname)
 {
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *resolved __free(putname) = __getname();
   if (!resolved)
     return -ENOMEM;
   int rc;
@@ -700,7 +700,7 @@ int64_t sys_chdir(const char *pathname)
 /* Linux sys_getcwd(): the name of the pwd reference, below the root. */
 int64_t sys_getcwd(char *buf, size_t size)
 {
-  char *page __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *page __free(putname) = __getname();
   if (!page)
     return -ENOMEM;
   struct path pwd;
@@ -730,7 +730,7 @@ int64_t sys_getcwd(char *buf, size_t size)
 
 int64_t sys_chroot(const char *path)
 {
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *resolved __free(putname) = __getname();
   if (!resolved)
     return -ENOMEM;
   struct path root;
@@ -759,10 +759,10 @@ int64_t sys_chroot(const char *path)
 
 int64_t sys_pivot_root(const char *new_root, const char *put_old)
 {
-  char *new_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *new_resolved __free(putname) = __getname();
   if (!new_resolved)
     return -ENOMEM;
-  char *old_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *old_resolved __free(putname) = __getname();
   if (!old_resolved)
     return -ENOMEM;
   int64_t ret;
@@ -782,7 +782,7 @@ int64_t sys_pivot_root(const char *new_root, const char *put_old)
 int64_t sys_utimensat(int dirfd, const char *pathname,
                       const struct timespec *times, int flags)
 {
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *resolved __free(putname) = __getname();
   if (!resolved)
     return -ENOMEM;
   struct timespec ktimes[2];
@@ -837,7 +837,7 @@ int64_t sys_unlink(const char *pathname)
 
 int64_t sys_truncate(const char *pathname, off_t length)
 {
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  char *resolved __free(putname) = __getname();
   if (!resolved)
     return -ENOMEM;
   int rc;
@@ -973,7 +973,7 @@ int64_t sys_readahead(int fd, off_t offset, size_t count)
 
 int64_t user_statfs(const char *pathname, struct ir0_statfs *st)
 {
-	char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+	char *resolved __free(putname) = __getname();
 	int64_t rc;
 
 	if (!resolved)

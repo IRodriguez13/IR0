@@ -10,10 +10,43 @@
 #include <ir0/errno.h>
 #include <ir0/fs_struct.h>
 #include <ir0/kmem.h>
+#include <ir0/percpu.h>
 #include <ir0/cred.h>
 #include <ir0/utimens.h>
 #include <fs/vfs.h>
 #include <string.h>
+
+/* What a system call with two names has at once, and a walk inside. */
+#define NAMES_PER_CPU 8
+
+/*
+ * The CPU's own, with no lock: a task is not preempted, and interrupts have no
+ * names. Aligned so that no two share a cache line.
+ */
+static struct
+{
+    char *names[NAMES_PER_CPU];
+    unsigned int count;
+} __attribute__((aligned(64))) names_cache[NR_CPUS];
+
+char *__getname(void)
+{
+    unsigned int cpu = cpu_id();
+
+    if (names_cache[cpu].count)
+        return names_cache[cpu].names[--names_cache[cpu].count];
+    return kmalloc(VFS_PATH_MAX);
+}
+
+void __putname(char *name)
+{
+    unsigned int cpu = cpu_id();
+
+    if (name && names_cache[cpu].count < NAMES_PER_CPU)
+        names_cache[cpu].names[names_cache[cpu].count++] = name;
+    else
+        kfree(name);
+}
 
 long copy_path_from_user(char *dst, const char *user_path, size_t size)
 {
@@ -69,7 +102,7 @@ static int keep_trailing_slash(const char *path, char *resolved,
 
 int ir0_name_at(const char *dir, const char *path, char *name, size_t size)
 {
-    char *base __free(kfree) = NULL;
+    char *base __free(putname) = NULL;
     int rc;
 
     if (!path || !name || size == 0)
@@ -86,7 +119,7 @@ int ir0_name_at(const char *dir, const char *path, char *name, size_t size)
      */
     if (path[0] == '/' || !dir)
     {
-        base = kmalloc(VFS_PATH_MAX);
+        base = __getname();
         if (!base)
             return -ENOMEM;
         rc = path[0] == '/' ? fs_root_name(base, VFS_PATH_MAX)
@@ -109,7 +142,7 @@ int ir0_resolve_name(const char *name, char *resolved, size_t resolved_sz)
 int ir0_resolve_kpath_at(const char *dir, const char *path, char *resolved,
                          size_t resolved_sz)
 {
-    char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
+    char *name __free(putname) = __getname();
     int rc;
 
     if (!name)
@@ -136,7 +169,7 @@ int ir0_path_walk_search(const char *path)
 int ir0_resolve_user_path(const char *user_path, char *resolved,
                           size_t resolved_sz)
 {
-    char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
+    char *path_copy __free(putname) = __getname();
     if (!path_copy)
         return -ENOMEM;
     long len;

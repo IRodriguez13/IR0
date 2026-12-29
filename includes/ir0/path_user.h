@@ -7,7 +7,18 @@
 #define _IR0_PATH_USER_H
 
 #include <stddef.h>
+#include <ir0/cleanup.h>
 #include <ir0/utimens.h>
+
+/*
+ * A buffer for a name, VFS_PATH_MAX bytes that hold whatever the last one
+ * left, or NULL. Each CPU keeps some (Linux names_cachep): with one or more to
+ * a system call, asking the page allocator shows. For tasks.
+ */
+char *__getname(void);
+void __putname(char *name);
+/* "char *name __free(putname) = __getname();" is released at scope exit. */
+DEFINE_FREE(putname, char *, __putname(_T))
 
 /*
  * copy_path_from_user - Copy a NUL-terminated path from userspace, the IR0

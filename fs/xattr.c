@@ -294,7 +294,7 @@ static int64_t fd_path(int fd, char *resolved)
 int64_t sys_setxattr(const char *path, const char *name, const void *value,
 		     size_t size, int flags)
 {
-	char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+	char *resolved __free(putname) = __getname();
 	int ret;
 
 	if (!resolved)
@@ -308,7 +308,7 @@ int64_t sys_setxattr(const char *path, const char *name, const void *value,
 int64_t sys_lsetxattr(const char *path, const char *name, const void *value,
 		      size_t size, int flags)
 {
-	char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+	char *resolved __free(putname) = __getname();
 	int ret;
 
 	if (!resolved)
@@ -322,7 +322,7 @@ int64_t sys_lsetxattr(const char *path, const char *name, const void *value,
 int64_t sys_fsetxattr(int fd, const char *name, const void *value, size_t size,
 		      int flags)
 {
-	char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+	char *resolved __free(putname) = __getname();
 	int ret;
 
 	if (!resolved)
@@ -336,7 +336,7 @@ int64_t sys_fsetxattr(int fd, const char *name, const void *value, size_t size,
 int64_t sys_getxattr(const char *path, const char *name, void *value,
 		     size_t size)
 {
-	char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+	char *resolved __free(putname) = __getname();
 	int ret;
 
 	if (!resolved)
@@ -350,7 +350,7 @@ int64_t sys_getxattr(const char *path, const char *name, void *value,
 int64_t sys_lgetxattr(const char *path, const char *name, void *value,
 		      size_t size)
 {
-	char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+	char *resolved __free(putname) = __getname();
 	int ret;
 
 	if (!resolved)
@@ -363,7 +363,7 @@ int64_t sys_lgetxattr(const char *path, const char *name, void *value,
 
 int64_t sys_fgetxattr(int fd, const char *name, void *value, size_t size)
 {
-	char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+	char *resolved __free(putname) = __getname();
 	int ret;
 
 	if (!resolved)
@@ -376,7 +376,7 @@ int64_t sys_fgetxattr(int fd, const char *name, void *value, size_t size)
 
 int64_t sys_listxattr(const char *path, char *list, size_t size)
 {
-	char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+	char *resolved __free(putname) = __getname();
 	int ret;
 
 	if (!resolved)
@@ -389,7 +389,7 @@ int64_t sys_listxattr(const char *path, char *list, size_t size)
 
 int64_t sys_llistxattr(const char *path, char *list, size_t size)
 {
-	char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+	char *resolved __free(putname) = __getname();
 	int ret;
 
 	if (!resolved)
@@ -402,7 +402,7 @@ int64_t sys_llistxattr(const char *path, char *list, size_t size)
 
 int64_t sys_flistxattr(int fd, char *list, size_t size)
 {
-	char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+	char *resolved __free(putname) = __getname();
 	int ret;
 
 	if (!resolved)
@@ -415,7 +415,7 @@ int64_t sys_flistxattr(int fd, char *list, size_t size)
 
 int64_t sys_removexattr(const char *path, const char *name)
 {
-	char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+	char *resolved __free(putname) = __getname();
 	int ret;
 
 	if (!resolved)
@@ -428,7 +428,7 @@ int64_t sys_removexattr(const char *path, const char *name)
 
 int64_t sys_lremovexattr(const char *path, const char *name)
 {
-	char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+	char *resolved __free(putname) = __getname();
 	int ret;
 
 	if (!resolved)
@@ -441,7 +441,7 @@ int64_t sys_lremovexattr(const char *path, const char *name)
 
 int64_t sys_fremovexattr(int fd, const char *name)
 {
-	char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+	char *resolved __free(putname) = __getname();
 	int ret;
 
 	if (!resolved)
