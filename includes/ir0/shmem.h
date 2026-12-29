@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 struct file;
@@ -24,7 +25,7 @@ struct vm_operations;
  */
 struct file *shmem_file_setup(const char *name, uint64_t size, int flags);
 uint64_t shmem_size(const struct file *f);
-/* Pages that take memory; a hole takes none. */
+/* Pages that take memory or swap; a hole takes none. */
 uint64_t shmem_resident_pages(struct file *f);
 int shmem_truncate(struct file *f, uint64_t length);
 /*
@@ -42,6 +43,8 @@ uintptr_t shmem_read_mapping_page(struct file *f, uint64_t pgoff);
 int shmem_init_seals(struct file *f, unsigned int seals);
 int shmem_get_seals(struct file *f);
 int shmem_add_seals(struct file *f, unsigned int seals);
+/* The pages of @f, an object of these, stay in memory while @on (Linux shmem_lock()). */
+void shmem_set_locked(struct file *f, bool on);
 /*
  * A new open file of @f's object with the open flags @flags (Linux
  * proc_fd_link() on a memfd), or ERR_PTR(): -ENXIO for another kind.

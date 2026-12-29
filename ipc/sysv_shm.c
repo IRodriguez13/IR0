@@ -131,11 +131,26 @@ static int shm_vma_punch(struct mmap_region *vma, uint64_t pgoff, size_t npages)
 	return shmem_vm_ops.punch(vma, pgoff, npages);
 }
 
+static bool shm_vma_can_unmap(struct mmap_region *vma, uint64_t pgoff,
+			      uintptr_t phys)
+{
+	return shmem_vm_ops.can_unmap(vma, pgoff, phys);
+}
+
+static unsigned int shm_vma_reclaim(struct mmap_region *vma, uint64_t pgoff,
+				    unsigned int npages)
+{
+	return shmem_vm_ops.reclaim(vma, pgoff, npages);
+}
+
 static const struct vm_operations shm_vm_ops = {
 	.open = shm_vma_open,
 	.close = shm_vma_close,
 	.fault = shm_vma_fault,
 	.punch = shm_vma_punch,
+	.can_unmap = shm_vma_can_unmap,
+	.reclaim = shm_vma_reclaim,
+	.to_swap = true,
 };
 
 /*
@@ -422,12 +437,13 @@ static int shm_update(struct shm_segment *seg, int cmd,
 	}
 	else if (cmd == SHM_LOCK)
 	{
-		/* These pages never go to swap: there is nothing else to do. */
 		own->mode |= SHM_LOCKED;
+		shmem_set_locked(seg->memory, true);
 	}
 	else
 	{
 		own->mode &= ~SHM_LOCKED;
+		shmem_set_locked(seg->memory, false);
 	}
 	return ret;
 }

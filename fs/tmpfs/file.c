@@ -40,7 +40,7 @@ int tmpfs_file_read(tmpfs_file_t *file, void *buf, size_t count,
 
         if (chunk > to_read - done)
             chunk = to_read - done;
-        ret = shmem_pages_get(&file->data, idx, false, GFP_NOFS, &phys);
+        ret = shmem_pages_get(&file->data, idx, 0, GFP_NOFS, &phys);
         if (ret != 0)
             return ret;
         if (phys)
@@ -96,14 +96,16 @@ int tmpfs_file_write(tmpfs_file_t *file, const void *buf, size_t count,
         size_t in_page = (pos + done) % TMPFS_PAGE;
         size_t chunk = TMPFS_PAGE - in_page;
         uintptr_t phys;
+        int ret;
 
         if (chunk > count - done)
             chunk = count - done;
         /* i_data_sem is held: reclaim may not come back into a filesystem. */
-        if (shmem_pages_get(&file->data, idx, true, GFP_NOFS, &phys) != 0)
+        ret = shmem_pages_get(&file->data, idx, SHMEM_MAKE, GFP_NOFS, &phys);
+        if (ret != 0)
         {
             if (done == 0)
-                return -ENOSPC;
+                return ret;
             break;
         }
         memcpy((uint8_t *)phys_to_virt(phys) + in_page,
@@ -126,12 +128,16 @@ int tmpfs_file_write(tmpfs_file_t *file, const void *buf, size_t count,
  * past the new end and zeroes the rest of the last page, so growing it again
  * shows zeros.
  */
-void tmpfs_file_truncate(tmpfs_file_t *file, size_t length)
+int tmpfs_file_truncate(tmpfs_file_t *file, size_t length)
 {
+    int ret;
+
     mutex_lock(&file->data.lock);
-    shmem_pages_resize(&file->data, length);
+    ret = shmem_pages_resize(&file->data, length);
     mutex_unlock(&file->data.lock);
-    tmpfs_times_modified(&file->times);
+    if (ret == 0)
+        tmpfs_times_modified(&file->times);
+    return ret;
 }
 
 /* inode_io_operations: a file, named or not. */
@@ -161,8 +167,7 @@ int tmpfs_itruncate(struct inode *inode, size_t length)
 
     if (!file)
         return -ENOENT;
-    tmpfs_file_truncate(file, length);
-    return 0;
+    return tmpfs_file_truncate(file, length);
 }
 
 /*
@@ -186,7 +191,7 @@ int tmpfs_ifallocate(struct inode *inode, int mode, uint64_t offset,
         return -EFBIG;
     mutex_lock(&file->data.lock);
     if (mode & TMPFS_FALLOC_PUNCH_HOLE)
-        shmem_pages_zero(&file->data, offset, end);
+        ret = shmem_pages_zero(&file->data, offset, end);
     else if (shmem_pages_populate(&file->data, offset, end, GFP_NOFS) != 0)
         ret = -ENOSPC;
     mutex_unlock(&file->data.lock);
@@ -226,10 +231,24 @@ static int tmpfs_vma_punch(struct mmap_region *vma, uint64_t pgoff, size_t npage
 {
     struct shmem_pages *data = tmpfs_vma_data(vma);
 
+    int ret;
+
     mutex_lock(&data->lock);
-    shmem_pages_zero(data, pgoff * TMPFS_PAGE, (pgoff + npages) * TMPFS_PAGE);
+    ret = shmem_pages_zero(data, pgoff * TMPFS_PAGE, (pgoff + npages) * TMPFS_PAGE);
     mutex_unlock(&data->lock);
-    return 0;
+    return ret;
+}
+
+static bool tmpfs_vma_can_unmap(struct mmap_region *vma, uint64_t pgoff,
+                                uintptr_t phys)
+{
+    return shmem_pages_can_unmap(tmpfs_vma_data(vma), pgoff, phys);
+}
+
+static unsigned int tmpfs_vma_reclaim(struct mmap_region *vma, uint64_t pgoff,
+                                      unsigned int npages)
+{
+    return shmem_pages_reclaim(tmpfs_vma_data(vma), pgoff, npages);
 }
 
 static const struct vm_operations tmpfs_vm_ops = {
@@ -237,6 +256,9 @@ static const struct vm_operations tmpfs_vm_ops = {
     .close = tmpfs_vma_close,
     .fault = tmpfs_vma_fault,
     .punch = tmpfs_vma_punch,
+    .can_unmap = tmpfs_vma_can_unmap,
+    .reclaim = tmpfs_vma_reclaim,
+    .to_swap = true,
 };
 
 static int tmpfs_immap(struct inode *inode, struct mmap_region *vma)

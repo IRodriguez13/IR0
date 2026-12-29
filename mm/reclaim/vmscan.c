@@ -38,7 +38,8 @@
 /* What a pass takes, besides pages of files. */
 struct scan_control
 {
-	bool swap; /* there is room for private pages */
+	bool swap; /* there is room in swap */
+	bool anon; /* and mmap_lock is held for writing, for private pages */
 	bool old;  /* leave the private pages that were used */
 	bool old_files; /* leave the pages of files that were used */
 	bool sole; /* and those that others have mapped */
@@ -68,7 +69,10 @@ static uintptr_t unmap_object_page(struct mmap_region *vma, uint64_t *pte,
 	if (!pte || !mm_pte_present(*pte) || !pte_user_page(*pte))
 		return 0;
 	/* Written through this entry, or about to be: not clean. */
-	if (pte_write(*pte) || (sc->old_files && ptep_test_and_clear_young(pte)))
+	if (pte_write(*pte) && !vma->vm_ops->to_swap)
+		return 0;
+	if ((vma->vm_ops->to_swap ? sc->old : sc->old_files) &&
+	    ptep_test_and_clear_young(pte))
 		return 0;
 	phys = mm_pte_phys(*pte);
 	/* The cache's reference, and that of the entry. */
@@ -152,9 +156,9 @@ static uint64_t scan_range(mm_struct_t *mm, struct mmap_region *vma,
 	if (vma->vm_flags & VMA_LOCKED)
 		return 0;
 	if (vma_is_anonymous(vma))
-		return sc->swap ? ir0_swap_out_range(mm, start, end, target,
+		return sc->swap && sc->anon ? ir0_swap_out_range(mm, start, end, target,
 						     sc->old, stop) : 0;
-	if (vma->vm_ops->can_unmap)
+	if (vma->vm_ops->can_unmap && (sc->swap || !vma->vm_ops->to_swap))
 		return unmap_object_range(mm, vma, start, end, target, sc, stop);
 	return 0;
 }
@@ -187,7 +191,8 @@ static uint64_t scan_mm(mm_struct_t *mm, uintptr_t from, uint64_t target,
 /*
  * scan_mm() with the lock of @mm, that this task itself may hold, or one that
  * waits for memory: as it can be had. In a program that faults all the time
- * that is for reading, which is enough for the pages of files.
+ * that is for reading, which is enough for the pages of files and of memory
+ * that is shared.
  */
 static uint64_t scan_locked(mm_struct_t *mm, uintptr_t from, uint64_t target,
 			    const struct scan_control *sc, uintptr_t *stop)
@@ -204,7 +209,7 @@ static uint64_t scan_locked(mm_struct_t *mm, uintptr_t from, uint64_t target,
 	}
 	if (!mmap_read_trylock(mm))
 		return 0;
-	files.swap = false;
+	files.anon = false;
 	done = scan_mm(mm, from, target, &files, stop);
 	mmap_read_unlock(mm);
 	return done;
@@ -230,7 +235,7 @@ static bool scan_few_files(void)
  */
 static int vmscan_scan(void *ctx, uint64_t target, uint64_t *reclaimed)
 {
-	struct scan_control sc = { .swap = scan_swap_room(), .old = true,
+	struct scan_control sc = { .swap = scan_swap_room(), .anon = true, .old = true,
 				   .old_files = true };
 	unsigned int turns = 0;
 	uint64_t done = 0;
@@ -308,7 +313,8 @@ void vmscan_init(void)
 void mm_page_out_range(mm_struct_t *mm, struct mmap_region *vma,
 		       uintptr_t start, uintptr_t end)
 {
-	const struct scan_control sc = { .swap = scan_swap_room(), .sole = true };
+	const struct scan_control sc = { .swap = scan_swap_room(), .anon = true,
+					 .sole = true };
 	uintptr_t stop;
 
 	(void)scan_range(mm, vma, start, end, UINT64_MAX, &sc, &stop);

@@ -193,7 +193,7 @@ int tmpfs_file_read(tmpfs_file_t *file, void *buf, size_t count,
                            size_t *read_count, off_t offset);
 int tmpfs_file_write(tmpfs_file_t *file, const void *buf, size_t count,
                             size_t *written_count, off_t offset);
-void tmpfs_file_truncate(tmpfs_file_t *file, size_t length);
+int tmpfs_file_truncate(tmpfs_file_t *file, size_t length);
 int tmpfs_istat(struct inode *inode, stat_t *buf);
 int tmpfs_ilookup(struct inode *dir, const char *name, stat_t *buf);
 int tmpfs_iread(struct inode *inode, void *buf, size_t count, size_t *done,

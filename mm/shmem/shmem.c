@@ -79,13 +79,14 @@ uint64_t shmem_resident_pages(struct file *f)
 {
 	const struct shmem *m = f->private_data;
 
-	return READ_ONCE(m->pages.resident);
+	return shmem_pages_count(&m->pages);
 }
 
 int shmem_truncate(struct file *f, uint64_t length)
 {
 	struct shmem *m = f->private_data;
 	int shrinks;
+	int ret;
 
 	if (length > SHMEM_MAX_SIZE)
 		return -EFBIG;
@@ -100,13 +101,13 @@ int shmem_truncate(struct file *f, uint64_t length)
 		return -EPERM;
 	}
 	shrinks = length < m->pages.size;
-	shmem_pages_resize(&m->pages, length);
+	ret = shmem_pages_resize(&m->pages, length);
 	mutex_unlock(&m->pages.lock);
 	/* m->write keeps the size until the old pages are out of every mapping. */
-	if (shrinks && atomic_read(&m->mapped))
+	if (ret == 0 && shrinks && atomic_read(&m->mapped))
 		unmap_mapping_range(m, shmem_npages(length));
 	mutex_unlock(&m->write);
-	return 0;
+	return ret;
 }
 
 /* The bytes from @pos to the end of its page, the object or @left; 0: none. */
@@ -135,7 +136,7 @@ static int64_t shmem_read_at(struct shmem *m, struct iov_iter *to, uint64_t pos)
 		n = shmem_chunk(m, pos, iov_iter_count(to));
 		phys = 0;
 		if (n)
-			(void)shmem_pages_lookup(&m->pages, pos / PAGE_SZ, false,
+			(void)shmem_pages_lookup(&m->pages, pos / PAGE_SZ, 0,
 						 GFP_KERNEL, &phys);
 		if (phys)
 			pmm_frame_get(phys);
@@ -201,7 +202,7 @@ static int64_t shmem_write_at(struct shmem *m, struct iov_iter *from,
 			mutex_unlock(&m->pages.lock);
 			return total ? (int64_t)total : -EPERM;
 		}
-		(void)shmem_pages_lookup(&m->pages, pos / PAGE_SZ, true,
+		(void)shmem_pages_lookup(&m->pages, pos / PAGE_SZ, SHMEM_MAKE,
 					 GFP_KERNEL, &phys);
 		if (phys)
 			pmm_frame_get(phys);
@@ -300,14 +301,10 @@ static void shmem_vma_close(struct mmap_region *vma)
 uintptr_t shmem_read_mapping_page(struct file *f, uint64_t pgoff)
 {
 	struct shmem *m = f->private_data;
-	uintptr_t phys = 0;
+	uintptr_t phys;
 
-	mutex_lock(&m->pages.lock);
-	if (pgoff < shmem_npages(m->pages.size))
-		(void)shmem_pages_lookup(&m->pages, pgoff, true, GFP_KERNEL, &phys);
-	if (phys)
-		pmm_frame_get(phys);
-	mutex_unlock(&m->pages.lock);
+	(void)shmem_pages_get(&m->pages, pgoff, SHMEM_MAKE | SHMEM_INSIDE, GFP_KERNEL,
+			      &phys);
 	return phys;
 }
 
@@ -323,10 +320,27 @@ static int shmem_punch(struct mmap_region *vma, uint64_t pgoff, size_t npages)
 {
 	struct shmem *m = vma->file->private_data;
 
+	int ret;
+
 	mutex_lock(&m->pages.lock);
-	shmem_pages_zero(&m->pages, pgoff * PAGE_SZ, (pgoff + npages) * PAGE_SZ);
+	ret = shmem_pages_zero(&m->pages, pgoff * PAGE_SZ, (pgoff + npages) * PAGE_SZ);
 	mutex_unlock(&m->pages.lock);
-	return 0;
+	return ret;
+}
+
+static bool shmem_can_unmap(struct mmap_region *vma, uint64_t pgoff, uintptr_t phys)
+{
+	struct shmem *m = vma->file->private_data;
+
+	return shmem_pages_can_unmap(&m->pages, pgoff, phys);
+}
+
+static unsigned int shmem_reclaim(struct mmap_region *vma, uint64_t pgoff,
+				  unsigned int npages)
+{
+	struct shmem *m = vma->file->private_data;
+
+	return shmem_pages_reclaim(&m->pages, pgoff, npages);
 }
 
 const struct vm_operations shmem_vm_ops = {
@@ -334,6 +348,9 @@ const struct vm_operations shmem_vm_ops = {
 	.close = shmem_vma_close,
 	.fault = shmem_fault,
 	.punch = shmem_punch,
+	.can_unmap = shmem_can_unmap,
+	.reclaim = shmem_reclaim,
+	.to_swap = true,
 };
 
 /*
@@ -455,6 +472,15 @@ int shmem_get_seals(struct file *f)
 	return m ? (int)m->seals : -EINVAL;
 }
 
+void shmem_set_locked(struct file *f, bool on)
+{
+	struct shmem *m = f->private_data;
+
+	mutex_lock(&m->pages.lock);
+	m->pages.locked = on;
+	mutex_unlock(&m->pages.lock);
+}
+
 int shmem_add_seals(struct file *f, unsigned int seals)
 {
 	struct shmem *m = shmem_of(f);
@@ -519,7 +545,7 @@ int shmem_fallocate(struct file *f, int mode, uint64_t offset, uint64_t len)
 		if (m->seals & SEAL_ANY_WRITE)
 			ret = -EPERM;
 		else
-			shmem_pages_zero(&m->pages, offset, end);
+			ret = shmem_pages_zero(&m->pages, offset, end);
 	}
 	else if ((m->seals & SEAL_GROW) && end > m->pages.size)
 	{

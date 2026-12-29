@@ -429,6 +429,7 @@ mm_sigaltstack_min_size 40
 mm_swap_default_priority 57
 mm_swap_file 389
 mm_swap_pageout 491
+mm_swap_shared_memory 491
 mm_swap_pressure 4702
 mm_overload_kills_and_answers 20000
 mm_uaccess_lazy_anon 83

@@ -66,6 +66,7 @@
 #include <ir0/boot_port.h>
 #include <ir0/buffer.h>
 #include <ir0/filemap.h>
+#include <ir0/shmem_pages.h>
 #include <ir0/direct_map.h>
 #include <ir0/devfs.h>
 #include <ir0/heartfs.h>
@@ -401,6 +402,7 @@ static void handoff_init_loaded(void *context, long init_pid)
 	klog_smoke("INIT_EXEC_LOADED_OK");
 	buffer_init();
 	filemap_init();
+	shmem_pages_reclaim_init();
 	vmscan_init();
 	kswapd_init();
 #if CONFIG_ENABLE_NETWORKING

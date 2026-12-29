@@ -113,6 +113,15 @@ int ir0_swap_read_pages(unsigned type, uint64_t offset, unsigned count, void *bu
 int ir0_swap_write_pages(unsigned type, uint64_t offset, unsigned count, const void *buf);
 
 /*
+ * Write up to @count @frames to free slots in a row, from *@offset of area
+ * *@type on: how many went, or -errno. Nobody writes to them meanwhile.
+ */
+int ir0_swap_out_frames(const uintptr_t *frames, unsigned count, unsigned *type,
+			uint64_t *offset);
+/* Count one page moved in (1) or out (0) of swap, for /proc/vmstat. */
+void ir0_swap_count_page(int in);
+
+/*
  * Bring the page at @va back from swap, and the pages after it below @end
  * that sit in the slots after its (readahead); the mmap_lock of @mm is
  * held. -ENOENT when it is not there, -ENOMEM, or the error of the disk.

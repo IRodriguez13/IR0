@@ -17,6 +17,7 @@
 #include <ir0/paging.h>
 #include <ir0/pmm.h>
 #include <ir0/process.h>
+#include <ir0/shmem_pages.h>
 #include <ir0/signals.h>
 #include <ir0/swap.h>
 #include <ir0/timekeeping.h>
@@ -80,6 +81,57 @@ int ir0_swap_cluster_init(void)
 	return rc;
 }
 
+/* The disk of an area does not take pages: said once a second at most. */
+static void swap_warn_write(unsigned type, int err)
+{
+	static uint64_t next;
+	const uint64_t now = ktime_get_ns();
+
+	if (now < next)
+		return;
+	next = now + NSEC_PER_SEC;
+	klog_warn_fmt("SWAP", "write to area %u failed (%d): its pages stay in memory",
+		      type, err);
+}
+
+/* Write @frames to the slots from @offset on, or give these back. */
+static int swap_write_frames(const uintptr_t *frames, unsigned n, unsigned type,
+			     uint64_t offset)
+{
+	unsigned i;
+	int rc;
+
+	mutex_lock(&swap_cluster_lock);
+	for (i = 0; i < n; i++)
+		memcpy(swap_cluster_buf + (size_t)i * PAGE_SIZE_4KB,
+		       phys_to_virt(frames[i]), PAGE_SIZE_4KB);
+	rc = ir0_swap_write_pages(type, offset, n, swap_cluster_buf);
+	if (rc < 0)
+		swap_warn_write(type, rc);
+	mutex_unlock(&swap_cluster_lock);
+	for (i = 0; i < n; i++)
+	{
+		if (rc < 0)
+			(void)ir0_swap_slot_put(type, offset + i);
+		else
+			ir0_swap_count_page(0);
+	}
+	return rc < 0 ? rc : 0;
+}
+
+int ir0_swap_out_frames(const uintptr_t *frames, unsigned count, unsigned *type,
+			uint64_t *offset)
+{
+	int n = ir0_swap_slot_alloc(type, offset,
+				    count < SWAP_CLUSTER ? count : SWAP_CLUSTER);
+	int rc;
+
+	if (n <= 0)
+		return n;
+	rc = swap_write_frames(frames, (unsigned)n, *type, *offset);
+	return rc < 0 ? rc : n;
+}
+
 /* The entry of @va when its page may go to swap, only if @old, else NULL. */
 static uint64_t *swap_candidate(mm_struct_t *mm, uintptr_t va, bool old)
 {
@@ -106,6 +158,7 @@ static int swap_out_cluster(mm_struct_t *mm, uintptr_t va, uintptr_t end,
 {
 	uint64_t *ptes[SWAP_CLUSTER];
 	uint64_t saved[SWAP_CLUSTER];
+	uintptr_t frames[SWAP_CLUSTER];
 	unsigned type;
 	uint64_t offset;
 	unsigned looked = 0;
@@ -140,32 +193,23 @@ static int swap_out_cluster(mm_struct_t *mm, uintptr_t va, uintptr_t end,
 	for (i = 0; i < n; i++)
 	{
 		saved[i] = *ptes[i];
+		frames[i] = mm_pte_phys(saved[i]);
 		*ptes[i] = mm_make_swap_pte(type, offset + i);
 	}
 	if (n == 1)
 		mm_tlb_sync_page(mm->page_directory, va);
 	else
 		mm_tlb_sync_all(mm->page_directory);
-	mutex_lock(&swap_cluster_lock);
+	rc = swap_write_frames(frames, n, type, offset);
 	for (i = 0; i < n; i++)
-		memcpy(swap_cluster_buf + (size_t)i * PAGE_SIZE_4KB,
-		       phys_to_virt(mm_pte_phys(saved[i])), PAGE_SIZE_4KB);
-	rc = ir0_swap_write_pages(type, offset, n, swap_cluster_buf);
-	mutex_unlock(&swap_cluster_lock);
-	if (rc < 0)
 	{
-		for (i = 0; i < n; i++)
-		{
+		if (rc < 0)
 			*ptes[i] = saved[i];
-			(void)ir0_swap_slot_put(type, offset + i);
-		}
+		else
+			pmm_frame_put(frames[i]);
+	}
+	if (rc < 0)
 		return rc;
-	}
-	for (i = 0; i < n; i++)
-	{
-		pmm_frame_put(mm_pte_phys(saved[i]));
-		ir0_swap_count_page(0);
-	}
 	return (int)n;
 }
 
@@ -345,7 +389,7 @@ static int swap_drain_pass(unsigned type)
 		mmap_write_unlock(mm);
 		mm_put(mm);
 	}
-	return rc;
+	return rc != 0 ? rc : shmem_pages_unuse(type);
 }
 
 /*

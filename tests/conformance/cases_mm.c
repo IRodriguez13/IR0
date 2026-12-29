@@ -13,7 +13,9 @@
 
 #include "conf.h"
 
+#include <sys/ipc.h>
 #include <sys/mman.h>
+#include <sys/shm.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/sysinfo.h>
@@ -1817,6 +1819,69 @@ static int swap_paging_out(const char *area)
 	return CONF_PASS;
 }
 
+/*
+ * The same for the pages of a file in memory, which are the file's: they come
+ * back for read(2) and write(2) as for a mapping, and go when the file shrinks.
+ */
+static int swap_file_pages_out(const char *area)
+{
+	static char buf[PG];
+	long total = swap_free_kb();
+	long kb = PG / 1024;
+	volatile unsigned char *p;
+	long fd;
+	long id;
+	long a;
+	long i;
+
+	OK(fd, S2(SYS_memfd_create, "swap", 0));
+	EXPECT(S2(SYS_ftruncate, fd, SWAP_PAGES * PG), 0);
+	OK(a, S6(SYS_mmap, 0, SWAP_PAGES * PG, PROT_READ | PROT_WRITE, MAP_SHARED,
+		 fd, 0));
+	p = (volatile unsigned char *)a;
+	for (i = 0; i < SWAP_PAGES; i++)
+		p[i * PG] = p[i * PG + PG - 1] = (unsigned char)(i + 1);
+	EXPECT(S3(SYS_madvise, a, SWAP_PAGES * PG, MADV_RANDOM), 0);
+	EXPECT(S3(SYS_madvise, a, SWAP_PAGES * PG, MADV_PAGEOUT), 0);
+	EXPECT(swap_free_kb(), total - SWAP_PAGES * kb);
+
+	CHECK(swap_pages_ok(p, 0, 1));
+	EXPECT(S4(SYS_pread64, fd, buf, PG, PG), PG);
+	CHECK(buf[0] == 2 && buf[PG - 1] == 2);
+	EXPECT(S4(SYS_pwrite64, fd, "w", 1, 2 * PG + 1), 1);
+	CHECK(swap_pages_ok(p, 2, 1) && p[2 * PG + 1] == 'w');
+	EXPECT(swap_free_kb(), total - (SWAP_PAGES - 3) * kb);
+	/* A child has the same page, not its own. */
+	EXPECT(child_reads((volatile char *)(a + 3 * PG), 4), 0);
+	EXPECT(swap_free_kb(), total - (SWAP_PAGES - 4) * kb);
+	/* Half a page is left of the last one, and zeros after it. */
+	EXPECT(S2(SYS_ftruncate, fd, (SWAP_PAGES - 8) * PG - PG / 2), 0);
+	EXPECT(S2(SYS_ftruncate, fd, SWAP_PAGES * PG), 0);
+	i = SWAP_PAGES - 9;
+	CHECK(p[i * PG] == i + 1 && p[i * PG + PG - 1] == 0 && p[(i + 1) * PG] == 0);
+	EXPECT(swap_free_kb(), total - (SWAP_PAGES - 13) * kb);
+
+	/* A segment that is locked stays. */
+	OK(id, S3(SYS_shmget, IPC_PRIVATE, 4 * PG, IPC_CREAT | 0600));
+	OK(i, S3(SYS_shmat, id, 0, 0));
+	((volatile char *)i)[0] = 's';
+	EXPECT(S3(SYS_shmctl, id, SHM_LOCK, 0), 0);
+	EXPECT(S3(SYS_madvise, i, 4 * PG, MADV_PAGEOUT), 0);
+	EXPECT(swap_free_kb(), total - (SWAP_PAGES - 13) * kb);
+	EXPECT(S3(SYS_shmctl, id, SHM_UNLOCK, 0), 0);
+	EXPECT(S3(SYS_madvise, i, 4 * PG, MADV_PAGEOUT), 0);
+	EXPECT(swap_free_kb(), total - (SWAP_PAGES - 12) * kb);
+	EXPECT(S3(SYS_shmctl, id, IPC_RMID, 0), 0);
+
+	EXPECT(S1(SYS_swapoff, area), 0);
+	CHECK(((volatile char *)i)[0] == 's');
+	EXPECT(S1(SYS_shmdt, i), 0);
+	CHECK(swap_pages_ok(p, 0, SWAP_PAGES - 9));
+	EXPECT(S2(SYS_munmap, a, SWAP_PAGES * PG), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
 /* mkswap(8) on @fd, for @pages pages; @page is a zeroed page. */
 static int swap_make(long fd, char *page, unsigned int pages)
 {
@@ -1831,8 +1896,8 @@ static int swap_make(long fd, char *page, unsigned int pages)
 	return CONF_PASS;
 }
 
-/* Pages go to a swap area and come back as they were, protection included. */
-int mm_swap_pageout(void)
+/* @paging_out with a disk of the guest as its swap area. */
+static int swap_on_disk(int (*paging_out)(const char *area))
 {
 	static const char *const disks[] = { "/dev/hdb", "/dev/vdb" };
 	long size = (SWAP_PAGES + 1) * PG;
@@ -1859,7 +1924,7 @@ int mm_swap_pageout(void)
 	OK(page, map_anon(1, PROT_READ | PROT_WRITE));
 	EXPECT(swap_make(dev, (char *)page, SWAP_PAGES), CONF_PASS);
 	EXPECT(S2(SYS_swapon, area, 0), 0);
-	result = swap_paging_out(area);
+	result = paging_out(area);
 	S1(SYS_swapoff, area);
 	EXPECT(S4(SYS_pwrite64, dev, saved, size, 0), size);
 	EXPECT(S1(SYS_fsync, dev), 0);
@@ -1867,6 +1932,17 @@ int mm_swap_pageout(void)
 	EXPECT(S2(SYS_munmap, saved, size), 0);
 	EXPECT(S2(SYS_munmap, page, PG), 0);
 	return result;
+}
+
+/* Pages go to a swap area and come back as they were, protection included. */
+int mm_swap_pageout(void)
+{
+	return swap_on_disk(swap_paging_out);
+}
+
+int mm_swap_shared_memory(void)
+{
+	return swap_on_disk(swap_file_pages_out);
 }
 
 /*
@@ -2026,9 +2102,10 @@ int mm_swap_pressure(void)
 	}
 	if (conf_check_cond(shared->swapped != 0, "swap in use under pressure", __LINE__))
 		result = CONF_FAIL;
-	/* Every slot is free again once the workers are gone. */
-	OK(i, S1(SYS_sysinfo, &si));
-	EXPECT((long)si.freeswap, (long)si.totalswap);
+	/*
+	 * The slots of the workers are free again: swapoff(2) brings back what
+	 * the memory files of others have there, and waits for ever for the rest.
+	 */
 	EXPECT(pressure_disk_done(fd, area, (unsigned char *)page), CONF_PASS);
 	EXPECT(S2(SYS_munmap, shared_page, PG), 0);
 	EXPECT(S2(SYS_munmap, page, PG), 0);

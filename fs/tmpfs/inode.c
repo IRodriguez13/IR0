@@ -139,7 +139,7 @@ void tmpfs_file_stat(const tmpfs_file_t *file, stat_t *buf)
     buf->st_uid = file->uid;
     buf->st_gid = file->gid;
     tmpfs_times_to_stat(&file->times, buf);
-    buf->st_blocks = (blkcnt_t)file->data.resident * (TMPFS_PAGE / 512);
+    buf->st_blocks = (blkcnt_t)shmem_pages_count(&file->data) * (TMPFS_PAGE / 512);
     buf->st_rdev = file->rdev;
 }
 
