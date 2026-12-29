@@ -1660,4 +1660,4 @@ $(IR0_ARCH_GOALS) $(IR0_BOARD_GOALS) $(IR0_CPU_GOALS):
 # Include dependency files. The wildcard keeps make from searching its
 # implicit rule database for every missing .d on the first build, which costs
 # more than parsing this Makefile.
--include $(wildcard $(patsubst %.o,%.d,$(filter %.o,$(ALL_OBJS))))
+-include $(wildcard $(patsubst %.o,%.d,$(sort $(filter %.o,$(ALL_OBJS) $(ALL_OBJS_TEST)))))
