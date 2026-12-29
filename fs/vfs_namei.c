@@ -1208,8 +1208,8 @@ int vfs_link(const char *oldpath, const char *newpath)
     if (ret != 0)
         return ret;
     ret = inode_stat(inode, &st);
-    if (ret == 0 && generic_permission(ir0_current_cred(), &st,
-                                       ACCESS_READ) != 0)
+    if (ret == 0 && inode_permission(inode, ir0_current_cred(), &st,
+                                     ACCESS_READ) != 0)
         ret = -EACCES;
     if (ret == 0)
         ret = vfs_link_inode(inode, newpath);
@@ -1589,27 +1589,28 @@ int vfs_readdir(const char *path, struct vfs_dirent *entries, int max)
     if (!ir0_current_cred())
         return -ESRCH;
 
+    struct nameidata nd;
+    struct inode *dir;
     stat_t st;
-    if (vfs_stat(path, &st) != 0)
-        return -EACCES;
-    if ((st.st_mode & S_IFMT) != 0 && !S_ISDIR(st.st_mode))
-        return -ENOTDIR;
-    /* Listing a directory reads it; search only lets a path go through. */
-    if (generic_permission(ir0_current_cred(), &st, ACCESS_READ) != 0)
-        return -EACCES;
 
+    ret = vfs_path_walk(path, LOOKUP_FOLLOW, &nd);
+    if (ret == 0)
     {
-        struct nameidata nd;
-
-        ret = vfs_path_walk(path, LOOKUP_FOLLOW, &nd);
+        dir = nd.dentry->d_inode;
+        ret = inode_stat(dir, &st);
+        if (ret == 0 && !S_ISDIR(st.st_mode))
+            ret = -ENOTDIR;
+        /* Listing a directory reads it; search only lets a path go through. */
+        if (ret == 0)
+            ret = inode_permission(dir, ir0_current_cred(), &st, ACCESS_READ);
         if (ret == 0)
         {
-            dir_lock_shared(nd.dentry->d_inode);
-            ret = inode_readdir(nd.dentry->d_inode, entries, max);
-            dir_unlock_shared(nd.dentry->d_inode);
+            dir_lock_shared(dir);
+            ret = inode_readdir(dir, entries, max);
+            dir_unlock_shared(dir);
         }
-        vfs_path_release(&nd);
     }
+    vfs_path_release(&nd);
     return ret;
 }
 
@@ -1886,14 +1887,15 @@ int vfs_truncate(const char *path, size_t length)
  * Who may set the times (Linux may_setattr(), setattr_prepare()): the owner
  * or CAP_FOWNER any, and whoever may write the file both to now (@now).
  */
-static int utimens_permitted(const struct ir0_task_cred *cred,
+static int utimens_permitted(struct inode *inode,
+                             const struct ir0_task_cred *cred,
                              const stat_t *st, bool now)
 {
     if (inode_owner_or_capable(cred, st->st_uid))
         return 0;
     if (!now)
         return -EPERM;
-    return generic_permission(cred, st, ACCESS_WRITE);
+    return inode_permission(inode, cred, st, ACCESS_WRITE);
 }
 
 /* What @times asks of an inode at @st; *@now: both are the current time. */
@@ -1948,7 +1950,7 @@ int vfs_utimens(const char *path, const struct timespec times[2])
         inode_lock(inode);
         ret = inode_stat(inode, &st);
         if (ret == 0)
-            ret = utimens_permitted(cred, &st, now);
+            ret = utimens_permitted(inode, cred, &st, now);
         if (ret == 0)
             ret = inode_setattr(inode, &ia);
         inode_unlock(inode);

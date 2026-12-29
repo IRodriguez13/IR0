@@ -580,7 +580,7 @@ static int unix_name_lookup(struct unix_name *name)
 	err = inode_stat(inode, &st);
 	if (err == 0 && !S_ISSOCK(st.st_mode))
 		err = -ECONNREFUSED;
-	if (err == 0 && generic_permission(ir0_current_cred(), &st, ACCESS_WRITE))
+	if (err == 0 && inode_permission(inode, ir0_current_cred(), &st, ACCESS_WRITE))
 		err = -EACCES;
 	if (err != 0)
 	{

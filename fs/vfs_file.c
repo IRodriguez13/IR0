@@ -127,8 +127,8 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
         ret = mnt_want_write(nd.mnt);
     if (ret == 0)
         mnt = nd.mnt;
-    if (ret == 0 && generic_permission(cred, &st,
-                                       ACCESS_WRITE | ACCESS_EXEC) != 0)
+    if (ret == 0 && inode_permission(dir, cred, &st,
+                                     ACCESS_WRITE | ACCESS_EXEC) != 0)
         ret = -EACCES;
     if (ret == 0 && !sb->i_op->tmpfile)
         ret = -EOPNOTSUPP;
@@ -337,7 +337,8 @@ int vfs_open_exec(const char *path, struct vfs_file **out)
 		ret = inode_stat(nd.dentry->d_inode, &st);
 	if (ret == 0 &&
 	    (!S_ISREG(st.st_mode) ||
-	     generic_permission(ir0_current_cred(), &st, ACCESS_EXEC) != 0))
+	     inode_permission(nd.dentry->d_inode, ir0_current_cred(), &st,
+			      ACCESS_EXEC) != 0))
 		ret = -EACCES;
 	if (ret == 0)
 	{

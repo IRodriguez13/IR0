@@ -14,7 +14,9 @@
 #include "conf.h"
 
 #include <stdint.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 
 #define ACL_USER_OBJ_ 0x01
 #define ACL_USER_     0x02
@@ -203,4 +205,71 @@ int fs_search_revoked(void)
 	}
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "ram", AT_REMOVEDIR), 0);
 	return ret;
+}
+
+/* What user 1000 gets, one bit for each thing the ACL should have refused. */
+static int acl_user_gets(void)
+{
+	struct sockaddr_un to = { .sun_family = AF_UNIX, .sun_path = "acl/sock" };
+	char *argv[] = { "acl/prog", 0 };
+	int got = 0;
+	long fd;
+
+	if (S2(SYS_setgroups, 0, 0) != 0 || S3(SYS_setresgid, 1000, 1000, 1000) != 0 ||
+	    S3(SYS_setresuid, 1000, 1000, 1000) != 0)
+		return 255;
+	if (S3(SYS_execve, "acl/prog", argv, 0) != -EACCES)
+		got |= 1;
+	if (S4(SYS_openat, AT_FDCWD, "acl/dir", O_TMPFILE | O_RDWR, 0600) != -EACCES)
+		got |= 2;
+	if (S4(SYS_utimensat, AT_FDCWD, "acl/prog", 0, 0) != -EACCES)
+		got |= 4;
+	fd = S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0);
+	if (S3(SYS_connect, fd, &to, sizeof(to)) != -EACCES)
+		got |= 8;
+	if (S4(SYS_openat, AT_FDCWD, "acl/dir", O_RDONLY | O_DIRECTORY, 0) != -EACCES)
+		got |= 16;
+	return got;
+}
+
+/* The mode gives everything to all, the ACL nothing to user 1000. */
+int fs_acl_refuses(void)
+{
+	static const char *const names[] = { "acl/prog", "acl/dir", "acl/sock" };
+	struct sockaddr_un at = { .sun_family = AF_UNIX, .sun_path = "acl/sock" };
+	struct acl_blob acl;
+	int status = 0;
+	long pid;
+	long fd;
+	long lst;
+	int i;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "acl", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "acl", "tmpfs", 0, 0), 0);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "acl", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "acl/dir", 0777), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "acl/prog", O_RDWR | O_CREAT, 0777));
+	EXPECT(S1(SYS_close, fd), 0);
+	OK(lst, S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_bind, lst, &at, sizeof(at)), 0);
+	EXPECT(S2(SYS_listen, lst, 4), 0);
+	acl_fill(&acl, 1000);
+	for (i = 0; i < 5; i++)
+		acl.e[i].perm = i == 1 ? 0 : 7;
+	for (i = 0; i < 3; i++)
+	{
+		EXPECT(S3(SYS_fchmodat, AT_FDCWD, names[i], 0777), 0);
+		EXPECT(S5(SYS_setxattr, names[i], "system.posix_acl_access",
+			  &acl, (long)sizeof(acl), 0), 0);
+	}
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(acl_user_gets());
+	EXPECT(conf_child_status(pid, &status, 5000), pid);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 0);
+	EXPECT(S1(SYS_close, lst), 0);
+	EXPECT(S2(SYS_umount2, "acl", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "acl", AT_REMOVEDIR), 0);
+	return CONF_PASS;
 }
