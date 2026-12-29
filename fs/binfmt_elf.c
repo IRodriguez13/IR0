@@ -568,9 +568,7 @@ static void exec_set_comm(process_t *proc, const char *filename)
 {
 	const char *name = strrchr(filename, '/');
 
-	name = name ? name + 1 : filename;
-	strncpy(proc->comm, name, sizeof(proc->comm) - 1);
-	proc->comm[sizeof(proc->comm) - 1] = '\0';
+	set_task_comm(proc, name ? name + 1 : filename);
 }
 
 /* Write @value as a word of the program: @word bytes of it. */

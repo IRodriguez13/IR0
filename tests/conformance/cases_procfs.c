@@ -16,6 +16,7 @@
 
 #include <poll.h>
 #include <dirent.h>
+#include <sys/prctl.h>
 #include <sys/mman.h>
 #include "conf.h"
 
@@ -1521,6 +1522,91 @@ int procfs_pids_ascending(void)
 	EXPECT(pid_names_ascending(path), LISTED_TASKS + 1);
 	/* init, this case and the child at least. */
 	CHECK(pid_names_ascending("/proc") >= 3);
+	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	return CONF_PASS;
+}
+
+/* Write @name to /proc/<pid>/task/<tid>/comm: what write(2) or open(2) say. */
+static long comm_write(long pid, long tid, const char *name)
+{
+	char path[64];
+	long fd;
+	long n;
+
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), "/proc/");
+	rt_catn(path, sizeof(path), pid);
+	rt_cat(path, sizeof(path), "/task/");
+	rt_catn(path, sizeof(path), tid);
+	rt_cat(path, sizeof(path), "/comm");
+	fd = S4(SYS_openat, AT_FDCWD, path, O_RDWR, 0);
+	if (fd < 0)
+		return fd;
+	n = S3(SYS_write, fd, name, (long)rt_strlen(name));
+	(void)S1(SYS_close, fd);
+	return n;
+}
+
+/* As a user, with a second thread: 0 when all holds. */
+static int names_its_threads(void)
+{
+	static char stack[4096] __attribute__((aligned(16)));
+	char name[16];
+	char path[64];
+	long self;
+	long tid;
+
+	if (S3(SYS_setresgid, 65534, 65534, 65534) != 0 ||
+	    S3(SYS_setresuid, 65534, 65534, 65534) != 0)
+		return 2;
+	self = S0(SYS_getpid);
+	tid = rt_clone_fn(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND |
+			  CLONE_THREAD | CLONE_SYSVSEM,
+			  stack + sizeof(stack), listed_thread, 0);
+	if (tid < 0)
+		return 3;
+	if (comm_write(self, tid, "worker") != 6)
+		return 4;
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), "/proc/self/task/");
+	rt_catn(path, sizeof(path), tid);
+	rt_cat(path, sizeof(path), "/comm");
+	if (slurp(path) < 0 || !rt_streq(g_buf, "worker\n"))
+		return 5;
+	/* The writer keeps its own name, and all of a long one is taken. */
+	if (S2(SYS_prctl, PR_GET_NAME, name) != 0 || rt_streq(name, "worker"))
+		return 6;
+	if (comm_write(self, self, "a-name-of-twenty-one!") != 21)
+		return 7;
+	if (S2(SYS_prctl, PR_GET_NAME, name) != 0 || !rt_streq(name, "a-name-of-twent"))
+		return 8;
+	return comm_write(1, 1, "init") == -EACCES ? 0 : 9;
+}
+
+/*
+ * proc(5) comm: a thread names those of its own process, which is how
+ * pthread_setname_np() names another; of any other process it is EINVAL.
+ */
+int procfs_comm_write(void)
+{
+	int status = 0;
+	long pid;
+
+	ensure_proc();
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(names_its_threads());
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT(status, 0);
+	/* Not even root names a thread of another process. */
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		rt_sleep_ms(10000);
+		rt_exit(0);
+	}
+	EXPECT_ERR(comm_write(pid, pid, "other"), EINVAL);
 	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
 	EXPECT(rt_wait(pid, &status, 0), pid);
 	return CONF_PASS;

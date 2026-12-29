@@ -751,6 +751,7 @@ sysfs_dmi_tables 89
 sysfs_input_devices 228
 sysfs_input_mousedev 226
 sysfs_uevent_seqnum 1
+procfs_comm_write 2
 sysfs_links_walk 95
 sysfs_pci_devices 82
 time_clock_errors 23

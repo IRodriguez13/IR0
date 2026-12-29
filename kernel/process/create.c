@@ -187,8 +187,7 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 	}
 
 	/* Set command name */
-	strncpy(proc->comm, name, sizeof(proc->comm) - 1);
-	proc->comm[sizeof(proc->comm) - 1] = '\0';
+	set_task_comm(proc, name);
 
 	/* A program gives a user task its stack (exec_flush_mm()). */
 	if (proc->mode == USER_MODE)

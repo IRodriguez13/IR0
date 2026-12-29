@@ -332,8 +332,8 @@ static const struct proc_pid_entry proc_pid_entries[] = {
 	  .type = DT_REG, .mode = 0444,
 	  .read = proc_status_read },
 	{ .name = "comm", .kind = "comm", .in = PROC_IN_BOTH,
-	  .type = DT_REG, .mode = 0444,
-	  .read = proc_comm_read },
+	  .type = DT_REG, .mode = 0644,
+	  .read = proc_comm_read, .write = proc_comm_write },
 	{ .name = "cmdline", .kind = "cmdline", .in = PROC_IN_BOTH,
 	  .type = DT_REG, .mode = 0444,
 	  .read = proc_cmdline_read },
@@ -966,6 +966,21 @@ int proc_comm_read(char *buf, size_t count, pid_t pid)
 
 	proc_fs_snap_release(&snap);
 	return (int)out;
+}
+
+/* Linux comm_write(): what does not fit is dropped, not an error. */
+int proc_comm_write(pid_t pid, const char *buf, size_t count)
+{
+	process_t *target __free(put_task) = proc_get_task(pid);
+	char name[sizeof(target->comm)] = { 0 };
+
+	if (!target)
+		return -ESRCH;
+	if (target->tgid != process_get_current()->tgid)
+		return -EINVAL;
+	memcpy(name, buf, count < sizeof(name) ? count : sizeof(name) - 1);
+	set_task_comm(target, name);
+	return (int)count;
 }
 
 /* Linux PF_KTHREAD: ps brackets the names of kernel threads. */

@@ -792,6 +792,9 @@ static inline void get_task_struct(process_t *p)
 
 void put_task_struct(process_t *p);
 
+/* Name @p: at most 15 bytes of @name (Linux set_task_comm()). */
+void set_task_comm(process_t *p, const char *name);
+
 /* A zeroed process_t with one reference (Linux alloc_task_struct_node()). */
 process_t *alloc_task_struct(void);
 

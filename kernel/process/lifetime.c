@@ -26,6 +26,15 @@
  */
 static process_t *dead_tasks;
 
+/*
+ * Readers take no lock and may see a mix of two names, as in Linux; the last
+ * byte is never anything but the end.
+ */
+void set_task_comm(process_t *p, const char *name)
+{
+	strncpy(p->comm, name, sizeof(p->comm) - 1);
+}
+
 process_t *alloc_task_struct(void)
 {
 	process_t *p = kmalloc(sizeof(*p));

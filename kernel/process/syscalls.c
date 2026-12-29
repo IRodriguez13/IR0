@@ -1216,13 +1216,12 @@ int64_t sys_prctl(int option, unsigned long arg2, unsigned long arg3,
       char comm[sizeof(process_get_current()->comm)];
       long n;
 
-      memset(comm, 0, sizeof(comm));
       n = strncpy_from_user(comm, (const char *)(uintptr_t)arg2,
                             (long)sizeof(comm));
       if (n < 0)
         return n;
       comm[sizeof(comm) - 1] = '\0';
-      memcpy(process_get_current()->comm, comm, sizeof(comm));
+      set_task_comm(process_get_current(), comm);
     }
     return 0;
   case PR_GET_NAME:
