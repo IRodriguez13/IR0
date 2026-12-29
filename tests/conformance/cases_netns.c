@@ -12,6 +12,7 @@
 
 #include "conf.h"
 #include <netinet/in.h>
+#include <poll.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -65,6 +66,10 @@
 #define OPER_UP 6
 #define ECHO_PORT 7077
 #define MCAST_PORT 7078
+#define LOSSY_BYTES (1U << 20)
+#define LOSSY_STEP 4096
+#define LOSSY_ONE_IN 64
+#define LOSSY_MS 20000L
 #define MCAST_IGMP_LEN 40		/* header, router alert, one record */
 #define MCAST_JOINED 4			/* CHANGE_TO_EXCLUDE_MODE */
 #define MCAST_LEFT 3			/* CHANGE_TO_INCLUDE_MODE */
@@ -862,6 +867,221 @@ int netns_veth(void)
 	far = net_exit_code(far);
 	EXPECT(far, CHILD_OK);
 	EXPECT(near, CHILD_OK);
+	return CONF_PASS;
+}
+
+struct lossy_ll
+{
+	uint16_t family;
+	uint16_t protocol;
+	int32_t ifindex;
+	uint16_t hatype;
+	uint8_t pkttype;
+	uint8_t halen;
+	uint8_t addr[8];
+};
+
+/* The byte at @o of the stream: a piece out of its place does not match. */
+static uint8_t lossy_byte(uint32_t o)
+{
+	return (uint8_t)(o * 7 + (o >> 8) * 13 + (o >> 16) * 29);
+}
+
+static uint32_t lossy_rand(uint32_t *x)
+{
+	*x ^= *x << 13;
+	*x ^= *x >> 17;
+	*x ^= *x << 5;
+	return *x;
+}
+
+/* An end of the link, @host of 10.9.0.0/24, in a namespace of its own. */
+static int lossy_up(int up, int down, const char *name, int host)
+{
+	if (S1(SYS_unshare, CONF_CLONE_NEWNET) != 0)
+		return 30;
+	net_post(up);
+	return net_wait(down) && link_setup(name, host) == 0 ? 0 : 31;
+}
+
+static int lossy_sender(int up, int down)
+{
+	struct sockaddr_in a = veth_addr(2, ECHO_PORT);
+	static uint8_t buf[LOSSY_STEP];
+	uint32_t o = 0;
+	int ret = lossy_up(up, down, "la", 1);
+	long s = S3(SYS_socket, AF_INET, SOCK_STREAM, 0);
+
+	if (ret)
+		return ret;
+	if (!net_wait(down) || S3(SYS_connect, s, &a, sizeof(a)) != 0)
+		return 32;
+	while (o < LOSSY_BYTES)
+	{
+		long n;
+
+		for (uint32_t i = 0; i < sizeof(buf); i++)
+			buf[i] = lossy_byte(o + i);
+		n = S3(SYS_write, s, buf, sizeof(buf));
+		if (n <= 0)
+			return 33;
+		o += (uint32_t)n;
+	}
+	S1(SYS_close, s);
+	return tcp_closes_end() ? CHILD_OK : 34;
+}
+
+/* Reads faster than it comes, in pieces of every size: an empty queue often. */
+static int lossy_reader(int up, int down)
+{
+	struct sockaddr_in a = veth_addr(2, ECHO_PORT);
+	static uint8_t buf[LOSSY_STEP];
+	uint32_t o = 0, bad = 0;
+	int ret = lossy_up(up, down, "lb", 2);
+	long s = S3(SYS_socket, AF_INET, SOCK_STREAM, 0);
+	long c, n;
+
+	if (ret)
+		return ret;
+	if (S3(SYS_bind, s, &a, sizeof(a)) != 0 || S2(SYS_listen, s, BACKLOG) != 0)
+		return 35;
+	net_post(up);
+	c = S3(SYS_accept, s, 0, 0);
+	while ((n = S3(SYS_read, c, buf, 1 + o * 31 % sizeof(buf))) > 0)
+	{
+		for (long i = 0; i < n; i++)
+			bad += buf[i] != lossy_byte(o + (uint32_t)i);
+		o += (uint32_t)n;
+	}
+	S1(SYS_close, c);
+	if (bad)
+		rt_diag("wrong bytes=", (long)bad);
+	return n != 0 || o < LOSSY_BYTES ? 36 : bad ? 37 : CHILD_OK;
+}
+
+/* The frame that was kept, if any, goes now. */
+static void lossy_late(long s, struct lossy_ll *to, const uint8_t *held, long *len, int32_t index)
+{
+	if (*len == 0)
+		return;
+	to->ifindex = index;
+	S6(SYS_sendto, s, held, *len, 0, to, sizeof(*to));
+	*len = 0;
+}
+
+/*
+ * The wire between them: every frame of one end to the other, but one in
+ * LOSSY_ONE_IN is lost, and another one goes after the next.
+ */
+static int lossy_wire(int up, int down_a, int down_b, long a, long b)
+{
+	struct timespec step;
+	static uint8_t frame[2048], held[2048];
+	struct lossy_ll from, to = { 17 /* PF_PACKET */, 0, 0, 0, 0, 6, { 0 } };
+	struct pollfd p = { 0, POLLIN, 0 };
+	unsigned int len;
+	int32_t ia, ib;
+	long hlen = 0, ended = 0;
+	int32_t hto = 0;
+	uint32_t seed = 0x9e3779b9U ^ (uint32_t)rt_now_ms();
+	int ok = 1;
+	long s, n;
+
+	if (veth_add("ma", "la", a) != 0 || veth_add("mb", "lb", b) != 0 ||
+	    link_do(RTM_SETLINK_, "ma", 1, 0, 0) != 0 || link_do(RTM_SETLINK_, "mb", 1, 0, 0) != 0)
+		return 20;
+	ia = (int32_t)link_index("ma");
+	ib = (int32_t)link_index("mb");
+	s = S3(SYS_socket, 17 /* PF_PACKET */, SOCK_RAW, 0x0300 /* ETH_P_ALL */);
+	if (s < 0)
+		return 21;
+	net_post(down_a);
+	net_post(down_b);
+	if (!net_wait(up))		/* the reader listens */
+		return 22;
+	net_post(down_a);
+	p.fd = (int)s;
+	while (ended < 2)
+	{
+		int status;
+		long pid = S4(SYS_wait4, -1, &status, WNOHANG, 0);
+		uint32_t r;
+
+		if (pid > 0)
+		{
+			ended++;
+			ok &= RT_EXITED(status) && RT_EXITCODE(status) == CHILD_OK;
+			if (!RT_EXITED(status) || RT_EXITCODE(status) != CHILD_OK)
+				rt_diag("end left with ", RT_EXITED(status) ? RT_EXITCODE(status) : -1);
+			continue;
+		}
+		/* ppoll(2) leaves in it what was left. */
+		step.tv_sec = 0;
+		step.tv_nsec = POLL_STEP_MS * 1000000L;
+		if (S5(SYS_ppoll, &p, 1, &step, 0, 8) <= 0)
+		{
+			/* Late, not lost, when no other one follows. */
+			lossy_late(s, &to, held, &hlen, hto);
+			continue;
+		}
+		len = sizeof(from);
+		n = S6(SYS_recvfrom, s, frame, sizeof(frame), 0, &from, &len);
+		if (n <= 0 || from.pkttype == 4 /* PACKET_OUTGOING */ ||
+		    (from.ifindex != ia && from.ifindex != ib))
+			continue;
+		to.ifindex = from.ifindex == ia ? ib : ia;
+		r = lossy_rand(&seed) % LOSSY_ONE_IN;
+		if (r == 0)
+			continue;
+		if (r == 1 && hlen == 0)
+		{
+			memcpy(held, frame, (unsigned long)n);
+			hlen = n;
+			hto = to.ifindex;
+			continue;
+		}
+		S6(SYS_sendto, s, frame, n, 0, &to, sizeof(to));
+		lossy_late(s, &to, held, &hlen, hto);
+	}
+	return ok ? CHILD_OK : 23;
+}
+
+/*
+ * TCP over a link that loses frames and delivers some out of order: every
+ * byte comes, once and in its place, to a reader that empties the queue.
+ */
+int netns_tcp_lossy_link(void)
+{
+	int up[2], down_a[2], down_b[2];
+	int status = 0;
+	long t0 = rt_now_ms();
+	long mid, ret;
+
+	OK(mid, rt_fork());
+	if (mid == 0)
+	{
+		long a, b;
+
+		S2(SYS_setpgid, 0, 0);
+		if (S1(SYS_unshare, CONF_CLONE_NEWNET) != 0 || S2(SYS_pipe2, up, 0) != 0 ||
+		    S2(SYS_pipe2, down_a, 0) != 0 || S2(SYS_pipe2, down_b, 0) != 0)
+			rt_exit(10);
+		a = rt_fork();
+		if (a == 0)
+			rt_exit(lossy_sender(up[1], down_a[0]));
+		b = rt_fork();
+		if (b == 0)
+			rt_exit(lossy_reader(up[1], down_b[0]));
+		if (!net_wait(up[0]) || !net_wait(up[0]))
+			rt_exit(11);
+		rt_exit(lossy_wire(up[0], down_a[1], down_b[1], a, b));
+	}
+	ret = conf_child_status(mid, &status, LOSSY_MS);
+	rt_diag("lossy_ms=", rt_now_ms() - t0);
+	if (ret != mid)
+		S2(SYS_kill, -mid, SIGKILL);
+	EXPECT(ret, mid);
+	EXPECT(RT_EXITED(status) ? RT_EXITCODE(status) : -1, CHILD_OK);
 	return CONF_PASS;
 }
 
