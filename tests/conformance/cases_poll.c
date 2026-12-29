@@ -17,6 +17,7 @@
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/epoll.h>
 #include <sys/select.h>
@@ -276,6 +277,24 @@ int select_set_bytes(void)
 	S1(SYS_close, fd[0]);
 	S1(SYS_close, fd[1]);
 	EXPECT(S2(SYS_munmap, map, 4096), 0);
+	return CONF_PASS;
+}
+
+/* The size of epoll_create(2) is no flags; only some ISAs have the call. */
+int epoll_create_size(void)
+{
+#ifdef SYS_epoll_create
+	long fd;
+
+	OK(fd, S1(SYS_epoll_create, 1));
+	EXPECT(S3(SYS_fcntl, fd, F_GETFD, 0), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	OK(fd, S1(SYS_epoll_create, EPOLL_CLOEXEC));
+	EXPECT(S3(SYS_fcntl, fd, F_GETFD, 0), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT_ERR(S1(SYS_epoll_create, 0), EINVAL);
+	EXPECT_ERR(S1(SYS_epoll_create, -1), EINVAL);
+#endif
 	return CONF_PASS;
 }
 

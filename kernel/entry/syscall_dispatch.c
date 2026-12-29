@@ -311,6 +311,7 @@ WRAP3(sys_poll, struct pollfd *, unsigned int, int)
 WRAP5(sys_ppoll, struct pollfd *, unsigned int, const struct timespec *,
       const sigset_t *, size_t)
 WRAP5(sys_select, int, fd_set *, fd_set *, fd_set *, struct timeval *)
+WRAP1(sys_epoll_create, int)
 WRAP1(sys_epoll_create1, int)
 WRAP4(sys_epoll_ctl, int, int, int, struct epoll_event *)
 WRAP4(sys_epoll_wait, int, struct epoll_event *, int, int)
@@ -440,7 +441,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_DUP2] = wrap_sys_dup2;
   syscall_semantic_table[IR0_SYSCALL_DUP3] = wrap_sys_dup3;
   syscall_semantic_table[IR0_SYSCALL_CLOSE_RANGE] = wrap_sys_close_range;
-  syscall_semantic_table[IR0_SYSCALL_EPOLL_CREATE] = wrap_sys_epoll_create1;
+  syscall_semantic_table[IR0_SYSCALL_EPOLL_CREATE] = wrap_sys_epoll_create;
   syscall_semantic_table[IR0_SYSCALL_EPOLL_CREATE1] = wrap_sys_epoll_create1;
   syscall_semantic_table[IR0_SYSCALL_EPOLL_CTL] = wrap_sys_epoll_ctl;
   syscall_semantic_table[IR0_SYSCALL_EPOLL_PWAIT] = wrap_sys_epoll_pwait;

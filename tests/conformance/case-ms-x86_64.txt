@@ -849,3 +849,4 @@ x86_ia32_futex 60
 x86_ia32_robust_list 20
 select_long_waits 65
 select_set_bytes 5
+epoll_create_size 5

@@ -778,6 +778,12 @@ int64_t sys_epoll_create1(int flags)
 	return fd;
 }
 
+/* epoll_create(2): @size is a hint that only has to be positive. */
+int64_t sys_epoll_create(int size)
+{
+	return size > 0 ? sys_epoll_create1(0) : -EINVAL;
+}
+
 /* Tell one event; false when the buffer faults. */
 static bool ep_put_event(struct epoll_event *uevents, int out, uint32_t revents,
 			 uint64_t data)
