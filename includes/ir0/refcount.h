@@ -41,6 +41,12 @@ static inline int refcount_read(const refcount_t *r)
 	return atomic_read(&r->refs);
 }
 
+/* What the others did before they dropped theirs is seen. */
+static inline int refcount_read_acquire(const refcount_t *r)
+{
+	return atomic_read_acquire(&r->refs);
+}
+
 static inline void refcount_inc(refcount_t *r)
 {
 	atomic_add(1, &r->refs);

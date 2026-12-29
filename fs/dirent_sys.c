@@ -322,7 +322,8 @@ static int64_t getdents_scratch(struct file *f, void *dirent, size_t count,
 
 static int64_t sys_getdents_common(int fd, void *dirent, size_t count, int legacy_layout)
 {
-  struct file *f __free(fput) = fget(fd);
+  struct fd f_fd __free(fdput) = fdget(fd);
+  struct file *f = fd_file(f_fd);
   struct getdents_scratch *scr;
   int64_t rc;
 

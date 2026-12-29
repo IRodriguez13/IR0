@@ -150,7 +150,8 @@ int file_getattr(struct file *f, stat_t *kst_out)
 /* @mnt may be NULL, here and in fs_fstatat_kernel(). */
 static int64_t fs_fstat_kernel(int fd, stat_t *kst_out, struct stat_mount *mnt)
 {
-  struct file *f __free(fput) = fget(fd);
+  struct fd f_fd __free(fdput) = fdget(fd);
+  struct file *f = fd_file(f_fd);
 
   if (!f)
     return -EBADF;

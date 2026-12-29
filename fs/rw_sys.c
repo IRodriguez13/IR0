@@ -27,26 +27,26 @@
  * Linux ksys_read() and ksys_write(): a descriptor of that access mode, or
  * EBADF. An O_PATH file does no I/O.
  */
-static struct file *fget_read(int fd)
+static struct fd fdget_read(int fd)
 {
-  struct file *f = fget(fd);
+  struct fd f = fdget(fd);
 
-  if (f && ((f->flags & IR0_O_PATH) || !file_readable(f)))
+  if (f.word && ((fd_file(f)->flags & IR0_O_PATH) || !file_readable(fd_file(f))))
   {
-    fput(f);
-    return NULL;
+    fdput(f);
+    return (struct fd){ 0 };
   }
   return f;
 }
 
-static struct file *fget_write(int fd)
+static struct fd fdget_write(int fd)
 {
-  struct file *f = fget(fd);
+  struct fd f = fdget(fd);
 
-  if (f && ((f->flags & IR0_O_PATH) || !file_writable(f)))
+  if (f.word && ((fd_file(f)->flags & IR0_O_PATH) || !file_writable(fd_file(f))))
   {
-    fput(f);
-    return NULL;
+    fdput(f);
+    return (struct fd){ 0 };
   }
   return f;
 }
@@ -87,7 +87,8 @@ static int64_t file_write(struct file *f, const void *buf, size_t count)
 
 int64_t sys_read(int fd, void *buf, size_t count)
 {
-  struct file *f __free(fput) = fget_read(fd);
+  struct fd f_fd __free(fdput) = fdget_read(fd);
+  struct file *f = fd_file(f_fd);
   int64_t ret;
 
   if (!f)
@@ -99,7 +100,8 @@ int64_t sys_read(int fd, void *buf, size_t count)
 
 int64_t sys_write(int fd, const void *buf, size_t count)
 {
-  struct file *f __free(fput) = fget_write(fd);
+  struct fd f_fd __free(fdput) = fdget_write(fd);
+  struct file *f = fd_file(f_fd);
 
   return f ? task_io_account(file_write(f, buf, count), 1) : -EBADF;
 }
@@ -140,7 +142,8 @@ static int64_t file_rw_loop(struct file *f, struct iov_iter *i, int write)
 
 int64_t sys_writev(int fd, const struct iovec *uvec, int iovcnt)
 {
-  struct file *f __free(fput) = fget_write(fd);
+  struct fd f_fd __free(fdput) = fdget_write(fd);
+  struct file *f = fd_file(f_fd);
   struct iovec fast[UIO_FASTIOV];
   struct iovec *iov = fast;
   struct iov_iter from;
@@ -163,7 +166,8 @@ int64_t sys_writev(int fd, const struct iovec *uvec, int iovcnt)
 
 int64_t sys_readv(int fd, const struct iovec *uvec, int iovcnt)
 {
-  struct file *f __free(fput) = fget_read(fd);
+  struct fd f_fd __free(fdput) = fdget_read(fd);
+  struct file *f = fd_file(f_fd);
   struct iovec fast[UIO_FASTIOV];
   struct iovec *iov = fast;
   struct iov_iter to;
@@ -187,7 +191,8 @@ int64_t sys_readv(int fd, const struct iovec *uvec, int iovcnt)
 /* pread64(2): read at @offset without moving the file position. */
 static int64_t file_pread64(int fd, void *buf, size_t count, off_t offset)
 {
-  struct file *file __free(fput) = fget(fd);
+  struct fd file_fd __free(fdput) = fdget(fd);
+  struct file *file = fd_file(file_fd);
   char *kbuf;
   struct vfs_file *f;
   size_t total = 0;
@@ -252,7 +257,8 @@ int64_t sys_pread64(int fd, void *buf, size_t count, off_t offset)
 static int64_t file_pwrite64(int fd, const void *buf, size_t count,
                              off_t offset)
 {
-  struct file *file __free(fput) = fget(fd);
+  struct fd file_fd __free(fdput) = fdget(fd);
+  struct file *file = fd_file(file_fd);
   char *kbuf;
   struct vfs_file *f;
   size_t total = 0;
@@ -463,8 +469,10 @@ static int64_t copy_account(int64_t ret)
  */
 int64_t do_sendfile(int out_fd, int in_fd, off_t *offset, size_t count)
 {
-  struct file *in __free(fput) = fget_read(in_fd);
-  struct file *out __free(fput) = fget_write(out_fd);
+  struct fd fin __free(fdput) = fdget_read(in_fd);
+  struct file *in = fd_file(fin);
+  struct fd fout __free(fdput) = fdget_write(out_fd);
+  struct file *out = fd_file(fout);
   struct vfs_file *vf;
   int64_t ret;
   off_t pos;
@@ -564,8 +572,10 @@ static int copy_range_check(struct vfs_file *in, off_t pin,
 int64_t sys_copy_file_range(int fd_in, off_t *off_in, int fd_out,
                             off_t *off_out, size_t len, unsigned int flags)
 {
-  struct file *in __free(fput) = fget_read(fd_in);
-  struct file *out __free(fput) = fget_write(fd_out);
+  struct fd fin __free(fdput) = fdget_read(fd_in);
+  struct file *in = fd_file(fin);
+  struct fd fout __free(fdput) = fdget_write(fd_out);
+  struct file *out = fd_file(fout);
   struct vfs_file *vin;
   struct vfs_file *vout;
   off_t pin;

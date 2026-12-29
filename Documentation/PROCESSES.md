@@ -27,7 +27,10 @@ Unix credential semantics.
   at most for who may not raise it) and `/proc/sys/fs/nr_open` (1048576).
   `get_unused_fd_flags()` reserves the lowest free descriptor and
   `fd_install()` gives it its file. `fget()` takes no lock: the table and the
-  open files are freed after an RCU grace period.
+  open files are freed after an RCU grace period. A system call uses
+  `fdget()`, which takes no reference when no other task shares the table.
+  Past `/proc/sys/fs/file-max` a new file is `ENFILE`, but for
+  `CAP_SYS_ADMIN`.
 - Credentials: `uid/gid/euid/egid` and `umask`.
 - Pending signal state and termination metadata. The handler table is a
   `sighand_struct`. `clone(CLONE_SIGHAND)` shares it; without the flag the

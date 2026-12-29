@@ -934,7 +934,8 @@ static int ep_wait_ready(void *arg, poll_table *pt)
 int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 		       int timeout)
 {
-	struct file *epf __free(fput) = fget(epfd);
+	struct fd ep_fd __free(fdput) = fdget(epfd);
+	struct file *epf = fd_file(ep_fd);
 	struct eventpoll *ep;
 	uint64_t expire;
 	int out;

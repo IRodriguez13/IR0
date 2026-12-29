@@ -33,7 +33,7 @@ static files_struct_t *current_files(void)
 	return p && files_struct_live(p->files) ? p->files : NULL;
 }
 
-/* With the table lock held: the file at @fd of @files, or NULL. */
+/* With the table lock held, or no other user: the file at @fd, or NULL. */
 static struct file *files_lookup(files_struct_t *files, unsigned int fd)
 {
 	return fd < files->fdt->max_fds ? files->fdt->fd[fd] : NULL;
@@ -102,6 +102,20 @@ struct file *fget(int fd)
 	files_struct_t *files = current_files();
 
 	return files ? files_fget(files, fd) : NULL;
+}
+
+struct fd fdget(int fd)
+{
+	files_struct_t *files = current_files();
+	struct file *f;
+
+	if (!files)
+		return (struct fd){ 0 };
+	/* Whoever left the table had closed what it closed. */
+	if (refcount_read_acquire(&files->refcount) == 1)
+		return (struct fd){ (uintptr_t)files_lookup(files, (unsigned int)fd) };
+	f = files_fget(files, fd);
+	return (struct fd){ f ? (uintptr_t)f | 1 : 0 };
 }
 
 struct file *fget_task(process_t *p, int fd)

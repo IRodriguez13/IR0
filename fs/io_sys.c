@@ -179,7 +179,8 @@ int64_t syscall_sleep_ms_locked(uint64_t ms)
 
 unsigned int fd_poll_mask(int fd, poll_table *pt)
 {
-  struct file *f __free(fput) = fget(fd);
+  struct fd f_fd __free(fdput) = fdget(fd);
+  struct file *f = fd_file(f_fd);
 
   return f ? file_poll(f, pt) : POLLNVAL;
 }
@@ -809,7 +810,8 @@ int64_t noop_llseek(struct file *f, off_t offset, int whence)
 
 int64_t sys_lseek(int fd, off_t offset, int whence)
 {
-  struct file *f __free(fput) = fget(fd);
+  struct fd f_fd __free(fdput) = fdget(fd);
+  struct file *f = fd_file(f_fd);
 
   if (!f || (f->flags & IR0_O_PATH))
     return -EBADF;
@@ -877,7 +879,8 @@ static int64_t ioctl_setfl(struct file *f, int linux_flag, const void *arg)
 
 int64_t sys_ioctl(int fd, uint64_t request, void *arg)
 {
-  struct file *f __free(fput) = fget(fd);
+  struct fd f_fd __free(fdput) = fdget(fd);
+  struct file *f = fd_file(f_fd);
   /* Linux ioctl cmd is 32-bit; the register may arrive sign-extended. */
   uint32_t cmd = (uint32_t)request;
 
@@ -919,7 +922,8 @@ static int64_t fcntl_lock_user(struct file *f, int cmd, int native, void *uarg)
 
 int64_t sys_fcntl(int fd, int cmd, unsigned long arg)
 {
-  struct file *f __free(fput) = fget(fd);
+  struct fd f_fd __free(fdput) = fdget(fd);
+  struct file *f = fd_file(f_fd);
 
   if (!f)
     return -EBADF;

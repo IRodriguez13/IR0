@@ -63,14 +63,14 @@ static struct socket *sock_of(const struct file *f)
 
 /*
  * Linux sockfd_lookup(): a descriptor that is not open is EBADF, one that is
- * not of a socket ENOTSOCK. The caller drops the file.
+ * not of a socket ENOTSOCK. The caller drops the file, also then.
  */
-static int sock_fget(int fd, struct file **file)
+static int sock_fdget(int fd, struct fd *f)
 {
-	*file = fget(fd);
-	if (!*file)
+	*f = fdget(fd);
+	if (!f->word)
 		return -EBADF;
-	return file_is(*file, FILE_SOCKET) ? 0 : -ENOTSOCK;
+	return file_is(fd_file(*f), FILE_SOCKET) ? 0 : -ENOTSOCK;
 }
 
 uint64_t sock_deadline(uint64_t timeo_ms)
@@ -303,10 +303,10 @@ out_fds:
 
 int64_t sys_bind(int fd, const struct sockaddr *addr, socklen_t addrlen)
 {
-	struct file *f __free(fput) = NULL;
+	struct fd f __free(fdput) = { 0 };
 	union sock_kaddr k;
 	struct socket *sock;
-	int err = sock_fget(fd, &f);
+	int err = sock_fdget(fd, &f);
 
 	if (err == 0)
 		err = move_addr_to_kernel(addr, addrlen, &k);
@@ -314,16 +314,16 @@ int64_t sys_bind(int fd, const struct sockaddr *addr, socklen_t addrlen)
 		return err;
 	if (addrlen < sizeof(k.sa.sa_family))
 		return -EINVAL;
-	sock = sock_of(f);
+	sock = sock_of(fd_file(f));
 	return sock->ops->bind(sock, &k, addrlen);
 }
 
 int64_t sys_connect(int fd, const struct sockaddr *addr, socklen_t addrlen)
 {
-	struct file *f __free(fput) = NULL;
+	struct fd f __free(fdput) = { 0 };
 	union sock_kaddr k;
 	struct socket *sock;
-	int err = sock_fget(fd, &f);
+	int err = sock_fdget(fd, &f);
 
 	if (err == 0)
 		err = move_addr_to_kernel(addr, addrlen, &k);
@@ -331,19 +331,19 @@ int64_t sys_connect(int fd, const struct sockaddr *addr, socklen_t addrlen)
 		return err;
 	if (addrlen < sizeof(k.sa.sa_family))
 		return -EINVAL;
-	sock = sock_of(f);
-	return sock->ops->connect(sock, &k, addrlen, file_nonblock(f));
+	sock = sock_of(fd_file(f));
+	return sock->ops->connect(sock, &k, addrlen, file_nonblock(fd_file(f)));
 }
 
 int64_t sys_listen(int fd, int backlog)
 {
-	struct file *f __free(fput) = NULL;
+	struct fd f __free(fdput) = { 0 };
 	struct socket *sock;
-	int err = sock_fget(fd, &f);
+	int err = sock_fdget(fd, &f);
 
 	if (err != 0)
 		return err;
-	sock = sock_of(f);
+	sock = sock_of(fd_file(f));
 	if (!sock->ops->listen)
 		return -EOPNOTSUPP;
 	err = sock->ops->listen(sock, backlog);
@@ -360,7 +360,7 @@ int64_t sys_accept(int fd, struct sockaddr *addr, socklen_t *addrlen)
 /* Linux __sys_accept4(): the name is the peer's, and NULL asks for none. */
 int64_t sys_accept4(int fd, struct sockaddr *addr, socklen_t *addrlen, int flags)
 {
-	struct file *f __free(fput) = NULL;
+	struct fd f __free(fdput) = { 0 };
 	struct file *newfile;
 	struct socket *newsock;
 	struct socket *sock;
@@ -371,10 +371,10 @@ int64_t sys_accept4(int fd, struct sockaddr *addr, socklen_t *addrlen, int flags
 
 	if (flags & ~(SOCK_CLOEXEC | SOCK_NONBLOCK))
 		return -EINVAL;
-	err = sock_fget(fd, &f);
+	err = sock_fdget(fd, &f);
 	if (err != 0)
 		return err;
-	sock = sock_of(f);
+	sock = sock_of(fd_file(f));
 	if (!sock->ops->accept)
 		return -EOPNOTSUPP;
 	newfd = get_unused_fd_flags(0, (flags & SOCK_CLOEXEC) ? O_CLOEXEC : 0);
@@ -384,9 +384,9 @@ int64_t sys_accept4(int fd, struct sockaddr *addr, socklen_t *addrlen, int flags
 	for (;;)
 	{
 		err = sock->ops->accept(sock, &newsock);
-		if (err != -EAGAIN || file_nonblock(f))
+		if (err != -EAGAIN || file_nonblock(fd_file(f)))
 			break;
-		err = sock_wait_event(f, POLLIN, deadline);
+		err = sock_wait_event(fd_file(f), POLLIN, deadline);
 		if (err != 0)
 			break;
 	}
@@ -422,14 +422,14 @@ int64_t sys_accept4(int fd, struct sockaddr *addr, socklen_t *addrlen, int flags
 static int64_t sock_getname(int fd, struct sockaddr *addr, socklen_t *addrlen,
 			    int peer)
 {
-	struct file *f __free(fput) = NULL;
+	struct fd f __free(fdput) = { 0 };
 	union sock_kaddr k;
 	struct socket *sock;
-	int err = sock_fget(fd, &f);
+	int err = sock_fdget(fd, &f);
 
 	if (err != 0)
 		return err;
-	sock = sock_of(f);
+	sock = sock_of(fd_file(f));
 	err = sock->ops->getname(sock, &k, peer);
 	return err < 0 ? err : move_addr_to_user(&k, err, addr, addrlen);
 }
@@ -446,15 +446,15 @@ int64_t sys_getpeername(int fd, struct sockaddr *addr, socklen_t *addrlen)
 
 int64_t sys_shutdown(int fd, int how)
 {
-	struct file *f __free(fput) = NULL;
+	struct fd f __free(fdput) = { 0 };
 	struct socket *sock;
-	int err = sock_fget(fd, &f);
+	int err = sock_fdget(fd, &f);
 
 	if (err != 0)
 		return err;
 	if (how < SHUT_RD || how > SHUT_RDWR)
 		return -EINVAL;
-	sock = sock_of(f);
+	sock = sock_of(fd_file(f));
 	return sock->ops->shutdown ? sock->ops->shutdown(sock, how) :
 				     -EOPNOTSUPP;
 }
@@ -545,7 +545,7 @@ static ssize_t sock_recvmsg(struct file *f, struct sock_msg *msg)
 ssize_t sys_sendto(int fd, const void *buf, size_t len, int flags,
 		   const struct sockaddr *dest_addr, socklen_t addrlen)
 {
-	struct file *f __free(fput) = NULL;
+	struct fd f __free(fdput) = { 0 };
 	struct sock_msg msg = { .flags = flags };
 	struct iovec iov;
 	int err;
@@ -553,7 +553,7 @@ ssize_t sys_sendto(int fd, const void *buf, size_t len, int flags,
 	/* Linux import_ubuf(): a zero length needs no buffer, NULL included. */
 	if (len && !access_ok(buf, len))
 		return -EFAULT;
-	err = sock_fget(fd, &f);
+	err = sock_fdget(fd, &f);
 	if (err == 0 && dest_addr)
 	{
 		err = move_addr_to_kernel(dest_addr, addrlen, &msg.name);
@@ -562,13 +562,13 @@ ssize_t sys_sendto(int fd, const void *buf, size_t len, int flags,
 	if (err != 0)
 		return err;
 	iov_iter_init_one(&msg.iter, &iov, (void *)buf, len);
-	return sock_sendmsg(f, &msg);
+	return sock_sendmsg(fd_file(f), &msg);
 }
 
 ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 		     struct sockaddr *src_addr, socklen_t *addrlen)
 {
-	struct file *f __free(fput) = NULL;
+	struct fd f __free(fdput) = { 0 };
 	struct sock_msg msg = { .flags = flags };
 	struct iovec iov;
 	ssize_t n;
@@ -576,11 +576,11 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 
 	if (len && !access_ok(buf, len))
 		return -EFAULT;
-	err = sock_fget(fd, &f);
+	err = sock_fdget(fd, &f);
 	if (err != 0)
 		return err;
 	iov_iter_init_one(&msg.iter, &iov, buf, len);
-	n = sock_recvmsg(f, &msg);
+	n = sock_recvmsg(fd_file(f), &msg);
 	/* Descriptors that nobody asked for are closed. */
 	scm_rights_put(msg.rights);
 	if (n >= 0 && src_addr)
@@ -625,13 +625,13 @@ static int sock_msg_control(const struct msghdr *umsg, struct sock_msg *msg)
 
 ssize_t sys_sendmsg(int fd, const struct msghdr *umsg, int flags)
 {
-	struct file *f __free(fput) = NULL;
+	struct fd f __free(fdput) = { 0 };
 	struct sock_msg msg = { .flags = flags };
 	struct iovec fast[UIO_FASTIOV];
 	struct iovec *iov = fast;
 	struct msghdr m;
 	ssize_t n;
-	int err = sock_fget(fd, &f);
+	int err = sock_fdget(fd, &f);
 
 	if (err != 0)
 		return err;
@@ -649,7 +649,7 @@ ssize_t sys_sendmsg(int fd, const struct msghdr *umsg, int flags)
 	if (err != 0)
 		return err;
 	err = sock_msg_control(&m, &msg);
-	n = err ? err : sock_sendmsg(f, &msg);
+	n = err ? err : sock_sendmsg(fd_file(f), &msg);
 	scm_rights_put(msg.rights);
 	kfree((void *)msg.control);
 	kfree(iov);
@@ -684,14 +684,14 @@ static int sock_recv_timestamp(const struct socket *sock, struct sock_msg *msg)
 
 ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 {
-	struct file *f __free(fput) = NULL;
+	struct fd f __free(fdput) = { 0 };
 	struct sock_msg msg = { .flags = flags };
 	struct iovec fast[UIO_FASTIOV];
 	struct iovec *iov = fast;
 	struct msghdr m;
 	size_t ctl_len;
 	ssize_t n;
-	int err = sock_fget(fd, &f);
+	int err = sock_fdget(fd, &f);
 
 	if (err != 0)
 		return err;
@@ -704,7 +704,7 @@ ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 		return err;
 	ctl_len = m.msg_controllen;
 	msg.ctl = &m;
-	n = sock_recvmsg(f, &msg);
+	n = sock_recvmsg(fd_file(f), &msg);
 	kfree(iov);
 	if (n < 0)
 		return n;
@@ -712,13 +712,13 @@ ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 	 * Linux scm_recv_unix(): the timestamp first, then credentials,
 	 * then the descriptors. Only a datagram stamps.
 	 */
-	err = sock_recv_timestamp(sock_of(f), &msg);
+	err = sock_recv_timestamp(sock_of(fd_file(f)), &msg);
 	if (err != 0)
 	{
 		scm_rights_put(msg.rights);
 		return err;
 	}
-	if (sock_of(f)->passcred && msg.has_cred)
+	if (sock_of(fd_file(f))->passcred && msg.has_cred)
 		msg.out_flags |= scm_creds_put(&msg.cred, &m);
 	if (msg.rights)
 	{
@@ -872,10 +872,10 @@ static int sock_set_linger(struct socket *sock, const void *val, socklen_t len)
 int64_t sys_setsockopt(int fd, int level, int optname, const void *optval,
 		       socklen_t optlen)
 {
-	struct file *f __free(fput) = NULL;
+	struct fd f __free(fdput) = { 0 };
 	uint8_t val[SOCK_OPTVAL_MAX] = { 0 };
 	struct socket *sock;
-	int err = sock_fget(fd, &f);
+	int err = sock_fdget(fd, &f);
 
 	if (err != 0)
 		return err;
@@ -888,7 +888,7 @@ int64_t sys_setsockopt(int fd, int level, int optname, const void *optval,
 	err = sockopt_from_compat(level, optname, val, sizeof(val), &optlen);
 	if (err != 0)
 		return err;
-	sock = sock_of(f);
+	sock = sock_of(fd_file(f));
 	if (level == SOL_SOCKET)
 	{
 		switch (optname)
@@ -1037,12 +1037,12 @@ static int sock_common_getsockopt(struct socket *sock, int name, void *val,
 int64_t sys_getsockopt(int fd, int level, int optname, void *optval,
 		       socklen_t *optlen)
 {
-	struct file *f __free(fput) = NULL;
+	struct fd f __free(fdput) = { 0 };
 	uint8_t val[SOCK_OPTVAL_MAX] = { 0 };
 	struct socket *sock;
 	socklen_t want;
 	socklen_t len;
-	int err = sock_fget(fd, &f);
+	int err = sock_fdget(fd, &f);
 
 	if (err != 0)
 		return err;
@@ -1054,7 +1054,7 @@ int64_t sys_getsockopt(int fd, int level, int optname, void *optval,
 		len = sizeof(val);
 	want = len;
 	len = sockopt_native_len(level, optname, len);
-	sock = sock_of(f);
+	sock = sock_of(fd_file(f));
 	err = level == SOL_SOCKET ?
 		sock_common_getsockopt(sock, optname, val, &len) : -ENOPROTOOPT;
 	if (err == -ENOPROTOOPT && sock->ops->getsockopt)

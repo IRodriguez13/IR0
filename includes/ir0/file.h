@@ -159,6 +159,32 @@ struct file *fget(int fd);
 struct file *fget_task(struct process *p, int fd);
 
 /*
+ * Linux struct fd: a file for the time of one system call. A task that shares
+ * its table with nobody is the only one that can close @word's file, and it is
+ * here: no reference is taken then, which every user of the file would write.
+ * Bit 0 tells that one was.
+ */
+struct fd
+{
+	uintptr_t word;
+};
+
+/* The file behind @fd of the caller. To keep it longer: get_file(). */
+struct fd fdget(int fd);
+
+static inline struct file *fd_file(struct fd f)
+{
+	return (struct file *)(f.word & ~(uintptr_t)1);
+}
+
+static inline void fdput(struct fd f)
+{
+	if (f.word & 1)
+		fput(fd_file(f));
+}
+DEFINE_FREE(fdput, struct fd, fdput(_T))
+
+/*
  * Linux get_unused_fd_flags(): reserve the lowest descriptor >= @from, with
  * the O_CLOEXEC of @flags. fd_install() makes it name @f, whose reference it
  * takes; put_unused_fd() gives it back.
