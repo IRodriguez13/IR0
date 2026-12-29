@@ -69,6 +69,27 @@ bool in_group_or_capable(const struct ir0_task_cred *cred, const stat_t *st)
            capable_wrt_inode(cred, st, CAP_FSETID);
 }
 
+/* What the mode or the ACL refused: 0 when a capability gives it. */
+static int dac_capable(const struct ir0_task_cred *cred, const stat_t *st,
+                       int mask)
+{
+    /* CAP_DAC_READ_SEARCH: lists and searches a directory, reads a file. */
+    if (!(mask & ACCESS_WRITE) &&
+        (S_ISDIR(st->st_mode) || !(mask & ACCESS_EXEC)) &&
+        capable_wrt_inode(cred, st, CAP_DAC_READ_SEARCH))
+        return 0;
+    /*
+     * CAP_DAC_OVERRIDE: reads, writes and searches anything, but executes
+     * a non-directory only when one of its exec bits is set.
+     */
+    if (capable_wrt_inode(cred, st, CAP_DAC_OVERRIDE) &&
+        (!(mask & ACCESS_EXEC) || S_ISDIR(st->st_mode) ||
+         (st->st_mode & (S_IXUSR | S_IXGRP | S_IXOTH))))
+        return 0;
+
+    return -EACCES;
+}
+
 int generic_permission(const struct ir0_task_cred *cred, const stat_t *st,
                        int mask)
 {
@@ -100,21 +121,7 @@ int generic_permission(const struct ir0_task_cred *cred, const stat_t *st,
     if (!(want & ~rwx))
         return 0;
 
-    /* CAP_DAC_READ_SEARCH: lists and searches a directory, reads a file. */
-    if (!(mask & ACCESS_WRITE) &&
-        (S_ISDIR(st->st_mode) || !(mask & ACCESS_EXEC)) &&
-        capable_wrt_inode(cred, st, CAP_DAC_READ_SEARCH))
-        return 0;
-    /*
-     * CAP_DAC_OVERRIDE: reads, writes and searches anything, but executes
-     * a non-directory only when one of its exec bits is set.
-     */
-    if (capable_wrt_inode(cred, st, CAP_DAC_OVERRIDE) &&
-        (!(mask & ACCESS_EXEC) || S_ISDIR(st->st_mode) ||
-         (st->st_mode & (S_IXUSR | S_IXGRP | S_IXOTH))))
-        return 0;
-
-    return -EACCES;
+    return dac_capable(cred, st, mask);
 }
 
 int inode_permission(struct inode *inode, const struct ir0_task_cred *cred,
@@ -136,10 +143,13 @@ int inode_permission(struct inode *inode, const struct ir0_task_cred *cred,
 	n = inode_getxattr(inode, XATTR_NAME_POSIX_ACL_ACCESS, acl, XATTR_SIZE_MAX);
 	ret = n < 0 ? (int)n : posix_acl_permission(cred, st, acl, (size_t)n, mask);
 	kfree(acl);
-	if (n < 0 && n != -ENODATA)
+	/* Taken away meanwhile. */
+	if (n == -ENODATA)
+		return generic_permission(cred, st, mask);
+	if (n < 0)
 		return ret;
 	if (ret == 0)
 		return 0;
-	/* Linux inode_permission(): CAP_DAC_OVERRIDE still applies. */
-	return generic_permission(cred, st, mask);
+	/* The ACL decides, not the mode after it; a capability still can. */
+	return dac_capable(cred, st, mask);
 }

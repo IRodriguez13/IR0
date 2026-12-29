@@ -124,3 +124,83 @@ int fs_posix_acl_named_user(void)
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "acl", AT_REMOVEDIR), 0);
 	return CONF_PASS;
 }
+
+/* The errno user 1000 gets for a stat of @path, 0 for none. */
+static int stat_as_user(const char *path)
+{
+	struct stat st;
+	int status = 0;
+	long pid = rt_fork();
+	int i;
+
+	if (pid == 0)
+	{
+		long ret = 0;
+
+		if (S2(SYS_setgroups, 0, 0) != 0 ||
+		    S3(SYS_setresgid, 1000, 1000, 1000) != 0 ||
+		    S3(SYS_setresuid, 1000, 1000, 1000) != 0)
+			rt_exit(255);
+		/* The second time the kernel may know the answer. */
+		for (i = 0; i < 2; i++)
+			ret = S4(SYS_newfstatat, AT_FDCWD, path, &st, 0);
+		rt_exit((int)-ret);
+	}
+	if (pid < 0 || conf_child_status(pid, &status, 5000) != pid || !RT_EXITED(status))
+		return 255;
+	return RT_EXITCODE(status);
+}
+
+/*
+ * A directory that anyone could search, and did, stops being one the moment
+ * its mode or its ACL says so, and is one again after.
+ */
+static int search_revoked(const char *dir, const char *file)
+{
+	struct acl_blob acl;
+	long fd;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, dir, 0755), 0);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, dir, 0755), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, file, O_RDWR | O_CREAT, 0644));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(stat_as_user(file), 0);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, dir, 0700), 0);
+	EXPECT(stat_as_user(file), EACCES);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, dir, 0755), 0);
+	EXPECT(stat_as_user(file), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, dir, O_RDONLY, 0));
+	EXPECT(S2(SYS_fchmod, fd, 0700), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(stat_as_user(file), EACCES);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, dir, 0755), 0);
+	EXPECT(stat_as_user(file), 0);
+
+	/* The mode says that all may; the ACL, not user 1000. */
+	acl_fill(&acl, 1000);
+	acl.e[0].perm = 7;
+	acl.e[1].perm = 0;
+	acl.e[2].perm = 5;
+	acl.e[3].perm = 7;
+	acl.e[4].perm = 5;
+	if (S5(SYS_setxattr, dir, "system.posix_acl_access", &acl, (long)sizeof(acl), 0) == 0)
+		EXPECT(stat_as_user(file), EACCES);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, file, 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, dir, AT_REMOVEDIR), 0);
+	return CONF_PASS;
+}
+
+int fs_search_revoked(void)
+{
+	int ret = search_revoked("srch", "srch/f");
+
+	if (ret != CONF_PASS || S3(SYS_mkdirat, AT_FDCWD, "ram", 0755) != 0)
+		return ret;
+	if (S5(SYS_mount, "none", "ram", "tmpfs", 0, 0) == 0)
+	{
+		ret = search_revoked("ram/srch", "ram/srch/f");
+		EXPECT(S2(SYS_umount2, "ram", 0), 0);
+	}
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "ram", AT_REMOVEDIR), 0);
+	return ret;
+}
