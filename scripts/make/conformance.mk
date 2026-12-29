@@ -42,7 +42,7 @@ LTP_CC_X86 ?= x86_64-linux-musl-gcc
 	ir0-fuzz-x86 ir0-fuzz-arm64 ir0-conformance-host-check \
 	ir0-workload-x86 ir0-workload-hosted \
 	smoke-x86-ata-slow-device smoke-x86-nvme-root \
-	smoke-x86-usb-hid smoke-x86-usb-hid-boot smoke-x86-power
+	smoke-x86-usb-hid smoke-x86-usb-hid-boot smoke-x86-power smoke-x86-sound
 
 ir0-conformance-host-check:
 	@python3 $(KERNEL_ROOT)/tests/host/test_conformance_judge.py
@@ -188,6 +188,15 @@ smoke-x86-power: kernel-x64-userspace.iso
 		--log $(HOST_TMP)/smoke-x86-power.log --smp $(QEMU_SMP) \
 		$(if $(QEMU_ACCEL),--accel $(QEMU_ACCEL))
 	@echo "✓ smoke-x86-power (power off, ACPI reset, last-resort reset; clean disk)"
+
+# A tone that a program plays comes out of the Intel HDA card as it went in.
+smoke-x86-sound: kernel-x64-userspace.iso
+	@$(MAKE) -s -C tests/conformance ARCH=x86_64 sound-tone
+	@python3 $(KERNEL_ROOT)/tests/smoke/smoke_sound.py --iso $< \
+		--init $(KERNEL_ROOT)/build/conformance/x86_64/sound_tone \
+		--log $(HOST_TMP)/smoke-x86-sound.log --smp $(QEMU_SMP) \
+		$(if $(QEMU_ACCEL),--accel $(QEMU_ACCEL))
+	@echo "✓ smoke-x86-sound (both channels, whole, on Intel HDA)"
 
 # A USB keyboard, mouse and tablet behind an xHCI controller, by MSI-X, MSI
 # and a shared line, with no PS/2 controller. The USB host is off by default

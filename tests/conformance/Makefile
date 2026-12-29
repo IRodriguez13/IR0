@@ -91,8 +91,10 @@ USB_BIN := $(BUILD_DIR)/usb_input
 USB_HOTPLUG_BIN := $(BUILD_DIR)/usb_hotplug
 # /sbin/init of the power smoke (tests/smoke/smoke_power.py).
 POWER_BIN := $(BUILD_DIR)/power
+# /sbin/init of the sound smoke (tests/smoke/smoke_sound.py).
+SOUND_TONE_BIN := $(BUILD_DIR)/sound_tone
 
-.PHONY: all conformance fuzz workload usb-input usb-hotplug power red print-fuzz-bin clean
+.PHONY: all conformance fuzz workload usb-input usb-hotplug power sound-tone red print-fuzz-bin clean
 
 all: conformance fuzz
 
@@ -190,6 +192,14 @@ $(POWER_BIN): power.c $(RT_SRCS) $(RT_HDRS) Makefile | $(BUILD_DIR)
 	$(need_cc)
 	@echo "  CC      $(ARCH) power"
 	@$(CC) $(CFLAGS) -o $@ power.c $(RT_SRCS) $(LDLIBS)
+	@file $@ | grep -qi 'statically linked'
+
+sound-tone: $(SOUND_TONE_BIN)
+
+$(SOUND_TONE_BIN): sound_tone.c $(RT_SRCS) $(RT_HDRS) Makefile | $(BUILD_DIR)
+	$(need_cc)
+	@echo "  CC      $(ARCH) sound_tone"
+	@$(CC) $(CFLAGS) -o $@ sound_tone.c $(RT_SRCS) $(LDLIBS)
 	@file $@ | grep -qi 'statically linked'
 
 usb-hotplug: $(USB_HOTPLUG_BIN)

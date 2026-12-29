@@ -77,7 +77,7 @@ impl Clocked {
 }
 
 impl PcmOps for &'static Dummy {
-    fn hardware(&self) -> &'static Hardware {
+    fn hardware(&self) -> &Hardware {
         &HARDWARE
     }
 

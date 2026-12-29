@@ -254,8 +254,11 @@ fn init() -> Result {
 }
 
 c_fn! {
-    /// The core, then the drivers of cards that are on no bus.
+    /// The core, then the cards: the first one is the default of programs.
     fn snd_init() -> i32 {
-        to_c(init().and_then(|()| crate::snd_dummy::init()))
+        to_c(init().and_then(|()| {
+            crate::snd_hda::init();
+            crate::snd_dummy::init()
+        }))
     }
 }

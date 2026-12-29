@@ -58,6 +58,9 @@ IR0 uses a centralized registry and bootstrap path for core and optional drivers
   `prepare`, `trigger`, `pointer`), an `ElemOps` for its volumes, and calls
   `Stream::period_elapsed()` from its interrupt. It never sees a user address
   or an ioctl.
+- `drivers/sound/hda/` is Intel HDA (`-device intel-hda -device hda-duplex` in
+  QEMU): `mod.rs` the controller, `codec.rs` the way through the codec from a
+  converter to a pin. `make smoke-x86-sound` records what it plays.
 - `control.rs` has the elements of the card, `made.rs` those that programs add
   (alsa-lib keeps there a volume that it scales itself).
 - `drivers/sound/dummy.rs` is a card without hardware (Linux snd-dummy), only

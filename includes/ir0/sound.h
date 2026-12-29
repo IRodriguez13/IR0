@@ -6,7 +6,7 @@
 #ifndef _IR0_SOUND_H
 #define _IR0_SOUND_H
 
-/* The core, then the cards that are on no bus. 0 or -errno. */
+/* The core, then the cards. 0 or -errno. */
 int snd_init(void);
 
 #endif /* _IR0_SOUND_H */

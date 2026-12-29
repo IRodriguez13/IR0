@@ -310,6 +310,11 @@ mod snd;
 
 #[cfg(ir0_sound)]
 #[deny(unsafe_code)]
+#[path = "../../drivers/sound/hda/mod.rs"]
+mod snd_hda;
+
+#[cfg(ir0_sound)]
+#[deny(unsafe_code)]
 #[path = "../../drivers/sound/dummy.rs"]
 mod snd_dummy;
 

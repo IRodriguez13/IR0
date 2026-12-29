@@ -137,7 +137,7 @@ pub enum Trigger {
 /// A driver's stream (Linux struct snd_pcm_ops). The driver calls
 /// Stream::period_elapsed() each time the card finishes a period.
 pub trait PcmOps: Sync {
-    fn hardware(&self) -> &'static Hardware;
+    fn hardware(&self) -> &Hardware;
     /// Get ready to play or record `ring` from its start. May sleep; the
     /// stream is stopped.
     fn prepare(&self, config: &Config, ring: &Pages) -> Result;
@@ -564,7 +564,7 @@ impl Stream {
         self.rt.lock().state == State::Open
     }
 
-    pub fn hardware(&self) -> &'static Hardware {
+    pub fn hardware(&self) -> &Hardware {
         self.ops.hardware()
     }
 
