@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-COMMON_TREES = ("kernel", "mm", "fs", "net", "ipc", "security", "lib", "include")
+COMMON_TREES = ("kernel", "mm", "fs", "net", "ipc", "security", "crypto", "lib", "include")
 SOURCE_SUFFIXES = {".c", ".h", ".S", ".s", ".rs"}
 
 ARCH_INCLUDE = re.compile(r"^\s*#\s*include\s*[<\"](?:\.\./)*arch/", re.MULTILINE)

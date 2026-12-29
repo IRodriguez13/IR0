@@ -134,7 +134,7 @@ static void seam_memset(void *dst, int c, size_t n)
 
 #define memcpy(dst, src, n) seam_memcpy(dst, src, n)
 #define memset(dst, c, n) seam_memset(dst, c, n)
-#include <lib/crypto/blake2s.c>
+#include <crypto/blake2s.c>
 #undef memcpy
 #undef memset
 

@@ -186,14 +186,14 @@ host_boot_memory.o: $(KERNEL_ROOT)/mm/boot/boot_memory.c
 host_vbe.o: host_vbe_seam.c
 	$(KERNEL_CC)
 
-host_blake2s.o: $(KERNEL_ROOT)/lib/crypto/blake2s.c
+host_blake2s.o: $(KERNEL_ROOT)/crypto/blake2s.c
 	$(KERNEL_CC)
 
-host_chacha20.o: $(KERNEL_ROOT)/lib/crypto/chacha20.c
+host_chacha20.o: $(KERNEL_ROOT)/crypto/chacha20.c
 	$(KERNEL_CC)
 
 host_random_seam.o: host_random_seam.c $(KERNEL_ROOT)/drivers/char/random.c \
-		$(KERNEL_ROOT)/lib/crypto/blake2s.c
+		$(KERNEL_ROOT)/crypto/blake2s.c
 	$(KERNEL_CC)
 
 host_rbtree.o: $(KERNEL_ROOT)/lib/rbtree.c $(KERNEL_ROOT)/includes/ir0/rbtree.h

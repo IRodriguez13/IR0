@@ -270,7 +270,7 @@ DIRS_BLUETOOTH_INCLUDE_SCAN = [
     ROOT / "includes",
     ROOT / "interrupt",
     ROOT / "kernel",
-    ROOT / "lib",
+    ROOT / "crypto", ROOT / "lib",
     ROOT / "smp",
     ROOT / "mm",
     ROOT / "net",
@@ -293,7 +293,7 @@ PORTABLE_DIRS_MM_NET_NO_ARCH = [
 PORTABLE_DIRS_NO_INTERRUPT_ARCH = [
     ROOT / "fs",
     ROOT / "kernel",
-    ROOT / "lib",
+    ROOT / "crypto", ROOT / "lib",
     ROOT / "smp",
     ROOT / "mm",
     ROOT / "net",
@@ -588,7 +588,7 @@ def check_drivers_ir0_block_dev_only():
 
 SINGLE_DECL_TREES = (
     "arch", "block", "drivers", "fs", "includes", "ipc", "kernel", "ktm",
-    "lib", "mm", "net", "sched", "smp", "sound", "tests/ktm", "tests/ktest",
+    "crypto", "lib", "mm", "net", "sched", "smp", "sound", "tests/ktm", "tests/ktest",
 )
 _DECL_COMMENT_RE = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 _DECL_PP_RE = re.compile(r"^[ \t]*#(?:[^\n]*\\\n)*[^\n]*", re.M)
@@ -926,7 +926,7 @@ def check_ktm_no_fase_serial():
     fase_re = re.compile(r"\[FASE")
     scan_roots = [
         ROOT / "kernel",
-        ROOT / "lib",
+        ROOT / "crypto", ROOT / "lib",
         ROOT / "smp",
         ROOT / "mm",
         ROOT / "fs",
@@ -997,7 +997,7 @@ def check_klog_serial_print_allowlist():
     }
     scan_roots = [
         ROOT / "kernel",
-        ROOT / "lib",
+        ROOT / "crypto", ROOT / "lib",
         ROOT / "smp",
         ROOT / "mm",
         ROOT / "fs",
@@ -1112,7 +1112,7 @@ PORTABLE_ISA_ASM_RE = re.compile(
 PORTABLE_ISA_TREES = (
     ROOT / "arch" / "common",
     ROOT / "kernel",
-    ROOT / "lib",
+    ROOT / "crypto", ROOT / "lib",
     ROOT / "smp",
     ROOT / "net",
     ROOT / "includes" / "ir0",
@@ -1127,7 +1127,7 @@ PORTABLE_ISA_ALLOWLIST: set[Path] = set()
 # ISA firmware headers must not leak into portable policy trees.
 PORTABLE_NO_ISA_FIRMWARE_TREES = (
     ROOT / "kernel",
-    ROOT / "lib",
+    ROOT / "crypto", ROOT / "lib",
     ROOT / "smp",
     ROOT / "fs",
     ROOT / "mm",
@@ -1419,7 +1419,7 @@ def check_process_pgd_accessor():
     errors = []
     trees = [
         ROOT / "kernel",
-        ROOT / "lib",
+        ROOT / "crypto", ROOT / "lib",
         ROOT / "smp",
         ROOT / "mm",
         ROOT / "fs",
@@ -1489,7 +1489,7 @@ def check_signal_resume_retired():
         ROOT / "includes",
         ROOT / "ipc",
         ROOT / "kernel",
-        ROOT / "lib",
+        ROOT / "crypto", ROOT / "lib",
         ROOT / "smp",
         ROOT / "ktm",
         ROOT / "mm",
@@ -1524,7 +1524,7 @@ def check_process_wait_state_accessor():
     errors = []
     trees = [
         ROOT / "kernel",
-        ROOT / "lib",
+        ROOT / "crypto", ROOT / "lib",
         ROOT / "smp",
         ROOT / "mm",
         ROOT / "fs",
@@ -1584,7 +1584,7 @@ def check_syscall_frame_accessor():
     errors = []
     trees = [
         ROOT / "kernel",
-        ROOT / "lib",
+        ROOT / "crypto", ROOT / "lib",
         ROOT / "smp",
         ROOT / "mm",
         ROOT / "fs",
@@ -1713,7 +1713,7 @@ CONTEXT_BACKEND_INCLUDE_ALLOW = {
 PORTABLE_NO_ARCH_CALL_TREES = [
     ROOT / "mm",
     ROOT / "kernel",
-    ROOT / "lib",
+    ROOT / "crypto", ROOT / "lib",
     ROOT / "smp",
     ROOT / "fs",
     ROOT / "net",
@@ -1968,7 +1968,7 @@ def check_scheduler_runqueue_lock_boundary():
 # enqueue and the on_cpu rule. Comparisons and case labels are reads.
 SCHED_READY_TREES = (
     "arch", "block", "drivers", "fs", "includes", "ipc", "kernel", "ktm",
-    "lib", "mm", "net", "smp", "sound", "tests")
+    "crypto", "lib", "mm", "net", "smp", "sound", "tests")
 SCHED_READY_STORE_RE = re.compile(
     r"\b(?:process_set_sched_state|__set_current_state|set_current_state)"
     r"\s*\([^;]*?\bPROCESS_READY\b"
@@ -2222,7 +2222,7 @@ def check_common_c_has_no_isa_conditionals():
         rf"^\s*#\s*(?:if|ifdef|ifndef|elif)\b.*\b{isa_token}\b"
     )
     roots = (ROOT / "drivers", ROOT / "fs", ROOT / "interrupt",
-             ROOT / "kernel", ROOT / "ktm", ROOT / "lib", ROOT / "mm",
+             ROOT / "kernel", ROOT / "ktm", ROOT / "crypto", ROOT / "lib", ROOT / "mm",
              ROOT / "net", ROOT / "sched", ROOT / "smp", ROOT / "ipc")
 
     for root in roots:
@@ -2323,7 +2323,7 @@ def check_portable_task_api_has_no_x86_register_aliases():
     """Keep public task accessors semantic instead of naming x86 registers."""
     errors = []
     forbidden = re.compile(r"\btask_(?:get|set)_(?:rdi|rsi|rdx)\s*\(")
-    roots = (ROOT / "includes" / "ir0", ROOT / "kernel", ROOT / "lib",
+    roots = (ROOT / "includes" / "ir0", ROOT / "kernel", ROOT / "crypto", ROOT / "lib",
              ROOT / "mm", ROOT / "net", ROOT / "sched", ROOT / "smp",
              ROOT / "ipc")
 
@@ -2407,7 +2407,7 @@ def check_portable_code_has_no_private_asm_headers():
         "includes/ir0/compat.h": "#include <asm/compat.h>",
         "lib/string.c": "#include <asm/string.h>",
     }
-    roots = (ROOT / "includes" / "ir0", ROOT / "kernel", ROOT / "lib",
+    roots = (ROOT / "includes" / "ir0", ROOT / "kernel", ROOT / "crypto", ROOT / "lib",
              ROOT / "mm", ROOT / "net", ROOT / "sched", ROOT / "smp",
              ROOT / "fs",
              ROOT / "drivers", ROOT / "ipc")
@@ -2491,7 +2491,7 @@ def check_common_elf_uses_isa_policy():
         r"\b(?:ARCH_ELF_MACHINE|IR0_R_X86_64_[A-Z0-9_]+|R_X86_64_[A-Z0-9_]+|"
         r"R_AARCH64_[A-Z0-9_]+)\b"
     )
-    paths = [ROOT / "kernel", ROOT / "lib", ROOT / "mm", ROOT / "fs",
+    paths = [ROOT / "kernel", ROOT / "crypto", ROOT / "lib", ROOT / "mm", ROOT / "fs",
              ROOT / "net", ROOT / "sched", ROOT / "smp", ROOT / "ipc"]
 
     for base in paths:
@@ -2705,7 +2705,7 @@ def check_ktm_mock_boundaries():
         ROOT / "drivers",
         ROOT / "fs",
         ROOT / "kernel",
-        ROOT / "lib",
+        ROOT / "crypto", ROOT / "lib",
         ROOT / "smp",
         ROOT / "mm",
         ROOT / "net",
@@ -2857,7 +2857,7 @@ def check_errno_has_single_catalog():
         ROOT / "interrupt",
         ROOT / "ipc",
         ROOT / "kernel",
-        ROOT / "lib",
+        ROOT / "crypto", ROOT / "lib",
         ROOT / "smp",
         ROOT / "mm",
         ROOT / "net",
@@ -2923,7 +2923,7 @@ def check_uaccess_single_api():
         ROOT / "includes",
         ROOT / "ipc",
         ROOT / "kernel",
-        ROOT / "lib",
+        ROOT / "crypto", ROOT / "lib",
         ROOT / "smp",
         ROOT / "ktm",
         ROOT / "mm",
@@ -2986,7 +2986,7 @@ def check_kmem_single_api():
         ROOT / "includes",
         ROOT / "ipc",
         ROOT / "kernel",
-        ROOT / "lib",
+        ROOT / "crypto", ROOT / "lib",
         ROOT / "smp",
         ROOT / "ktm",
         ROOT / "mm",
@@ -3022,7 +3022,7 @@ def check_kmem_single_api():
 # branch that fixes an offender deletes its line in the same commit.
 REGISTER_NAME_BASELINE = ROOT / "scripts" / "isa_register_name_baseline.txt"
 REGISTER_NAME_TREES = ("block", "fs", "includes/ir0", "ipc", "kernel", "ktm",
-                       "lib", "mm", "net", "sched", "smp")
+                       "crypto", "lib", "mm", "net", "sched", "smp")
 REGISTER_NAME_PARTS = frozenset(
     {
         "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "rip",
@@ -3167,7 +3167,7 @@ RETIRED_WAIT_RE = re.compile(
 )
 CPU_SLEEP_RE = re.compile(r"\bcpu_sleep\s*\(")
 BUSY_WAIT_TREES = ("arch", "drivers", "fs", "includes", "ipc", "kernel",
-                   "ktm", "lib", "mm", "net", "sched", "smp", "sound", "cpp",
+                   "ktm", "crypto", "lib", "mm", "net", "sched", "smp", "sound", "cpp",
                    "tests")
 
 
@@ -3244,7 +3244,7 @@ RAW_ATOMIC_RE = re.compile(
     r"\b(__asm__|__asm|asm)\b(?:\s+(?:volatile|__volatile__|goto|inline))*"
     r"\s*\(")
 RAW_ATOMIC_TREES = ("block", "cpp", "drivers", "fs", "includes", "ipc",
-                    "kernel", "ktm", "lib", "mm", "net", "sched", "smp",
+                    "kernel", "ktm", "crypto", "lib", "mm", "net", "sched", "smp",
                     "sound")
 RAW_ATOMIC_BACKEND = "includes/asm-generic/atomic.h"
 RAW_ATOMIC_LEDGER: frozenset[str] = frozenset()
@@ -3942,7 +3942,7 @@ def _kernel_loose_self_test() -> list[str]:
 # Kernel trees whose headers must include unconditionally (Linux style: a
 # header is a declaration and compiles whatever the configuration).
 CONFIG_INCLUDE_TREES = ("arch", "block", "drivers", "fs", "includes", "ipc",
-                        "kernel", "ktm", "lib", "mm", "net", "sched", "smp",
+                        "kernel", "ktm", "crypto", "lib", "mm", "net", "sched", "smp",
                         "sound")
 CONFIG_GUARDED_INCLUDE_RE = re.compile(
     r"^#if\s+(?:CONFIG_\w+|defined\s*\(\s*CONFIG_\w+\s*\)|IS_ENABLED\(CONFIG_\w+\))"
@@ -4122,7 +4122,7 @@ def check_retired_mm_headers():
 # line fails the guard instead of being ignored.
 RETIRED_API_LEDGER = ROOT / "scripts" / "retired_api_names.txt"
 RETIRED_API_TREES = ("arch", "block", "drivers", "fs", "includes", "ipc",
-                     "kernel", "ktm", "lib", "mm", "net", "sched", "smp",
+                     "kernel", "ktm", "crypto", "lib", "mm", "net", "sched", "smp",
                      "sound")
 _RETIRED_API_LINE_RE = re.compile(r"^([A-Za-z_]\w*)\s+(\S.*)$")
 
@@ -4584,7 +4584,7 @@ USERSPACE_DATA = ROOT / "tests" / "tools" / "smp_entry_gate"
 USERSPACE_NAMES_FILE = USERSPACE_DATA / "userspace_programs.txt"
 USERSPACE_LEDGER_FILE = USERSPACE_DATA / "userspace_programs_ledger.txt"
 USERSPACE_TREES = ("arch", "block", "cpp", "drivers", "fs", "includes", "ipc",
-                   "kernel", "ktm", "lib", "mm", "net", "rust", "sched", "smp",
+                   "kernel", "ktm", "crypto", "lib", "mm", "net", "rust", "sched", "smp",
                    "sound")
 USERSPACE_SKIP_PREFIXES = ("ktm/mocks/", "includes/uapi/")
 USERSPACE_SUFFIXES = (".c", ".h", ".S", ".asm", ".cpp", ".hpp", ".rs")
