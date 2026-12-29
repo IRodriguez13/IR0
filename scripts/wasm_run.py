@@ -144,14 +144,17 @@ def run(args, log):
         ("127.0.0.1", 0), handler(machine, files, config))
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    profile = tempfile.mkdtemp(prefix="ir0-wasm.")
+    # Chrome binds a socket below its TMPDIR and hangs when that name does not
+    # fit in a sockaddr_un (108 bytes): a short one, whatever the caller's is.
+    profile = tempfile.mkdtemp(prefix="ir0-wasm.", dir="/tmp")
     start = time.monotonic()
     proc = subprocess.Popen(
         [browser, "--headless=new", "--disable-gpu", "--no-first-run",
          "--no-default-browser-check", f"--user-data-dir={profile}",
          f"http://127.0.0.1:{server.server_port}/"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, start_new_session=True)
+        stderr=subprocess.DEVNULL, start_new_session=True,
+        env={**os.environ, "TMPDIR": profile})
     try:
         if not machine.done.wait(args.timeout):
             machine.end(False, f"nothing more in {args.timeout:g} s")
