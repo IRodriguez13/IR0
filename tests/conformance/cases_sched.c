@@ -14,8 +14,10 @@
 #include <signal.h>
 #include <stdint.h>
 #include <string.h>
+#include <netinet/in.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <time.h>
 
 #define WAIT_MS 20000L
@@ -36,6 +38,10 @@
 /* Of each second Linux leaves others 50 ms: ask for part of it. */
 #define HOG_MS 2300L
 #define OTHERS_MIN_MS 20L
+/* A flood of lo by a normal task, under a real-time one that sends too. */
+#define LO_FLOOD	32768
+#define LO_ROUNDS	200
+#define LO_WAIT_MS	100
 #define ALONE_MS 200L
 #define RT_PERIOD "/proc/sys/kernel/sched_rt_period_us"
 #define RT_RUNTIME "/proc/sys/kernel/sched_rt_runtime_us"
@@ -404,6 +410,55 @@ int sched_fifo_before_others(void)
 	rt_diag("ms the other task ran", used);
 	EXPECT(used >= OTHERS_MIN_MS, 1);
 	EXPECT(used < HOG_MS / 4, 1);
+	EXPECT(end_child(pid), 1);
+	return CONF_PASS;
+}
+
+/*
+ * A real-time task takes the CPU from one that floods lo, again and again,
+ * and what it sends by lo to itself is there while it keeps the CPU: it
+ * never waits for the task it interrupted to deliver it.
+ */
+int sched_fifo_sends_by_lo(void)
+{
+	static char big[LO_FLOOD];
+	struct sockaddr_in to[2] = { { .sin_family = AF_INET }, { .sin_family = AF_INET } };
+	unsigned int len = sizeof(to[0]);
+	char got;
+	long fd[2];
+	long pid;
+	int i;
+
+	for (i = 0; i < 2; i++)
+	{
+		to[i].sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		OK(fd[i], S3(SYS_socket, AF_INET, SOCK_DGRAM, 0));
+		EXPECT(S3(SYS_bind, fd[i], &to[i], len), 0);
+		EXPECT(S3(SYS_getsockname, fd[i], &to[i], &len), 0);
+	}
+	EXPECT(pin_here(), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		S5(SYS_prctl, 1 /* PR_SET_PDEATHSIG */, SIGKILL, 0, 0, 0);
+		for (;;)
+			S6(SYS_sendto, fd[1], big, sizeof(big), 0, &to[1], len);
+	}
+	EXPECT(set_policy(0, POL_FIFO, 10), 0);
+	for (i = 0; i < LO_ROUNDS; i++)
+	{
+		long end;
+		long n;
+
+		rt_sleep_ms(1);
+		EXPECT(S6(SYS_sendto, fd[0], "x", 1, 0, &to[0], len), 1);
+		end = rt_now_ms() + LO_WAIT_MS;
+		do
+			n = S6(SYS_recvfrom, fd[0], &got, 1, MSG_DONTWAIT, 0, 0);
+		while (n == -EAGAIN && rt_now_ms() < end);
+		EXPECT(n, 1);
+	}
+	EXPECT(set_policy(0, POL_NORMAL, 0), 0);
 	EXPECT(end_child(pid), 1);
 	return CONF_PASS;
 }
