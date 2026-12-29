@@ -69,6 +69,7 @@ int tmpfs_new_in(struct inode *dir, const char *name, mode_t mode,
     tmpfs_times_new(&file->times);
     file->nlink = 1;
     file->sb = tmpfs;
+    shmem_pages_init(&file->data, &tmpfs->pages);
     node->file = file;
     node->is_dir = false;
     strncpy(node->name, name, TMPFS_MAX_NAME_LEN);
@@ -201,7 +202,7 @@ int tmpfs_ireadlink(struct inode *inode, char *buf, size_t buflen)
     if (ret != 0)
         return ret;
     buf[done] = '\0';
-    return (int)file->size;
+    return (int)file->data.size;
 }
 
 /* inode_operations.lookup: the name @name in directory @dir. */
@@ -236,7 +237,7 @@ int tmpfs_itmpfile(struct inode *dir, mode_t mode, stat_t *st)
 
     if (!node)
         return -ENOTDIR;
-    file = kmalloc(sizeof(*file));
+    file = kcalloc(1, sizeof(*file));
     if (!file)
         return -ENOMEM;
     file->ino = tmpfs_new_ino();
@@ -246,6 +247,7 @@ int tmpfs_itmpfile(struct inode *dir, mode_t mode, stat_t *st)
     tmpfs_times_new(&file->times);
     file->nlink = 0;
     file->sb = tmpfs;
+    shmem_pages_init(&file->data, &tmpfs->pages);
     tmpfs_file_stat(file, st);
     tmpfs_file_add_nameless(file);
     return 0;

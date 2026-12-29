@@ -69,8 +69,7 @@ void tmpfs_drop_inode(tmpfs_data_t *tmpfs, tmpfs_inode_t *inode)
 /* Free the file and its frames, and uncharge them. */
 void tmpfs_file_free(tmpfs_file_t *file)
 {
-    tmpfs_free_pages_from(file, 0);
-    kfree(file->pages);
+    shmem_pages_destroy(&file->data);
     tmpfs_xattrs_free(&file->xattrs);
     kfree(file);
 }
@@ -135,12 +134,12 @@ void tmpfs_file_stat(const tmpfs_file_t *file, stat_t *buf)
     memset(buf, 0, sizeof(stat_t));
     buf->st_ino = file->ino;
     buf->st_mode = file->mode;
-    buf->st_size = file->size;
+    buf->st_size = (off_t)file->data.size;
     buf->st_nlink = file->nlink;
     buf->st_uid = file->uid;
     buf->st_gid = file->gid;
     tmpfs_times_to_stat(&file->times, buf);
-    buf->st_blocks = file->nr_frames * (TMPFS_PAGE / 512);
+    buf->st_blocks = (blkcnt_t)file->data.resident * (TMPFS_PAGE / 512);
     buf->st_rdev = file->rdev;
 }
 

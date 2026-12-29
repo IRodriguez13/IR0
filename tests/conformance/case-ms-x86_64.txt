@@ -381,6 +381,7 @@ mm_madvise_advice 60
 mm_madvise_dontneed 12
 mm_main_stack_8m 49
 mm_mapped_file_over_memory 1712
+mm_tmpfs_mapped_in_place 60
 mm_mmap_access_mode 13
 mm_mmap_anon_zeroed 9
 mm_mmap_closed_fd_ebadf 13

@@ -1049,6 +1049,51 @@ int mm_pageout_file(void)
 	return CONF_PASS;
 }
 
+#define TMPFS_MAP (16L << 20)
+
+/*
+ * A mapping of a file of tmpfs has the pages of the file, not copies: both see
+ * each other's bytes at once, and it takes its size in memory once.
+ */
+int mm_tmpfs_mapped_in_place(void)
+{
+	volatile char *p;
+	char c = 0;
+	long before;
+	long after;
+	long fd;
+	long a;
+	long i;
+
+	OK(a, S3(SYS_mkdirat, AT_FDCWD, "t", 0755));
+	EXPECT(S5(SYS_mount, "none", "t", "tmpfs", 0, 0), 0);
+	OK(fd, conf_creat("t/f", ""));
+	EXPECT(S2(SYS_ftruncate, fd, TMPFS_MAP), 0);
+	OK(a, S6(SYS_mmap, 0, TMPFS_MAP, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+	p = (volatile char *)a;
+	before = mem_free_kb();
+	for (i = 0; i < TMPFS_MAP; i += (long)PG)
+		p[i] = 'm';
+	EXPECT(S3(SYS_msync, a, TMPFS_MAP, MS_SYNC), 0);
+	after = mem_free_kb();
+	rt_diag("kib", before - after);
+	p[PG + 1] = 'x';
+	EXPECT(S4(SYS_pread64, fd, &c, 1, PG + 1), 1);
+	EXPECT(c, 'x');
+	EXPECT(S4(SYS_pwrite64, fd, "y", 1, PG + 1), 1);
+	EXPECT(p[PG + 1], 'y');
+	/* Cut and grown again, the old bytes are gone from the mapping too. */
+	EXPECT(S2(SYS_ftruncate, fd, PG), 0);
+	EXPECT(S2(SYS_ftruncate, fd, TMPFS_MAP), 0);
+	EXPECT(p[PG + 1], 0);
+	EXPECT(p[0], 'm');
+	EXPECT(S2(SYS_munmap, a, TMPFS_MAP), 0);
+	S1(SYS_close, fd);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	CHECK(before - after < TMPFS_MAP / 1024 * 3 / 2);
+	return CONF_PASS;
+}
+
 /*
  * A program maps a file larger than memory and uses all of it, for reading and
  * then for writing: what it does not use now makes room. The file has no blocks

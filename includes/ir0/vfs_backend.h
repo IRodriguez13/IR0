@@ -26,6 +26,7 @@
 
 struct file;
 struct inode;
+struct mmap_region;
 struct path;
 struct ns_cred;
 struct ir0_statfs;
@@ -198,6 +199,12 @@ struct inode_io_operations {
 			    const void *buf, size_t count,
 			    size_t *bytes_written, off_t offset);
 	int (*truncate)(struct inode *inode, size_t length);
+	/*
+	 * The files are in memory already: set @vma->vm_ops, and mapping to
+	 * @inode, to map those very pages, and count it in i_mmapped. Without it
+	 * mappings have the page cache's.
+	 */
+	int (*mmap)(struct inode *inode, struct mmap_region *vma);
 	/*
 	 * fallocate(2), checked already: FALLOC_FL_* @mode, @len > 0.
 	 * Without it: EOPNOTSUPP.

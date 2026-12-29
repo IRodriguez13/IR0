@@ -8,23 +8,8 @@
  */
 
 #include "tmpfs_internal.h"
-
-void tmpfs_free_pages_from(tmpfs_file_t *file, size_t first)
-{
-    tmpfs_data_t *tmpfs = file->sb;
-
-    for (size_t i = first; i < file->npages; i++)
-    {
-        if (!file->pages[i])
-            continue;
-        pmm_free_frame(file->pages[i]);
-        file->pages[i] = 0;
-        file->nr_frames--;
-        shmem_account_page(-1);
-        if (tmpfs)
-            atomic64_add(-1, &tmpfs->nr_pages);
-    }
-}
+#include <ir0/file.h>
+#include <ir0/vfs_file.h>
 
 int tmpfs_file_read(tmpfs_file_t *file, void *buf, size_t count,
                            size_t *read_count, off_t offset)
@@ -39,9 +24,9 @@ int tmpfs_file_read(tmpfs_file_t *file, void *buf, size_t count,
         return -EINVAL;
 
     pos = (size_t)offset;
-    if (pos >= file->size)
+    if (pos >= file->data.size)
         return 0;  /* EOF */
-    to_read = file->size - pos;
+    to_read = file->data.size - pos;
     if (count < to_read)
         to_read = count;
 
@@ -50,13 +35,20 @@ int tmpfs_file_read(tmpfs_file_t *file, void *buf, size_t count,
         size_t idx = (pos + done) / TMPFS_PAGE;
         size_t in_page = (pos + done) % TMPFS_PAGE;
         size_t chunk = TMPFS_PAGE - in_page;
+        uintptr_t phys;
+        int ret;
 
         if (chunk > to_read - done)
             chunk = to_read - done;
-        if (idx < file->npages && file->pages[idx])
+        ret = shmem_pages_get(&file->data, idx, false, GFP_NOFS, &phys);
+        if (ret != 0)
+            return ret;
+        if (phys)
+        {
             memcpy((uint8_t *)buf + done,
-                   (const uint8_t *)phys_to_virt(file->pages[idx]) + in_page,
-                   chunk);
+                   (const uint8_t *)phys_to_virt(phys) + in_page, chunk);
+            pmm_frame_put(phys);
+        }
         else
             memset((uint8_t *)buf + done, 0, chunk);
         done += chunk;
@@ -71,59 +63,12 @@ int tmpfs_file_read(tmpfs_file_t *file, void *buf, size_t count,
     return 0;
 }
 
-/* Make pages[] hold at least @need slots (geometric growth). */
-int tmpfs_reserve_slots(tmpfs_file_t *file, size_t need)
+static void tmpfs_grow(tmpfs_file_t *file, uint64_t end)
 {
-    size_t cap;
-    uintptr_t *slots;
-
-    if (need <= file->npages)
-        return 0;
-    if (need > TMPFS_MAX_WRITE_PAGES)
-        return -EFBIG;
-    cap = file->npages ? file->npages : 4;
-    while (cap < need)
-        cap *= 2;
-    if (cap > TMPFS_MAX_WRITE_PAGES)
-        cap = TMPFS_MAX_WRITE_PAGES;
-    slots = (uintptr_t *)kcalloc(cap, sizeof(*slots));
-    if (!slots)
-        return -ENOMEM;
-    if (file->pages)
-    {
-        memcpy(slots, file->pages, file->npages * sizeof(*slots));
-        kfree(file->pages);
-    }
-    file->pages = slots;
-    file->npages = cap;
-    return 0;
-}
-
-/* The frame for page @idx, allocated (zeroed and charged) on first use. */
-uint8_t *tmpfs_page_for_write(tmpfs_file_t *file, size_t idx, int *err)
-{
-    tmpfs_data_t *tmpfs = file->sb;
-    uintptr_t phys;
-
-    if (file->pages[idx])
-        return (uint8_t *)phys_to_virt(file->pages[idx]);
-    if (tmpfs && (uint64_t)atomic64_fetch_add(1, &tmpfs->nr_pages) >=
-                     tmpfs->max_pages)
-        goto full;
-    /* i_data_sem is held: reclaim may not come back into a filesystem. */
-    phys = mm_alloc_frame(GFP_NOFS);
-    if (!phys)
-        goto full;
-    paging_zero_phys_page(phys);
-    file->pages[idx] = phys;
-    file->nr_frames++;
-    shmem_account_page(1);
-    return (uint8_t *)phys_to_virt(phys);
-full:
-    if (tmpfs)
-        atomic64_add(-1, &tmpfs->nr_pages);
-    *err = -ENOSPC;
-    return NULL;
+    mutex_lock(&file->data.lock);
+    if (end > file->data.size)
+        file->data.size = end;
+    mutex_unlock(&file->data.lock);
 }
 
 int tmpfs_file_write(tmpfs_file_t *file, const void *buf, size_t count,
@@ -131,7 +76,6 @@ int tmpfs_file_write(tmpfs_file_t *file, const void *buf, size_t count,
 {
     size_t pos;
     size_t done = 0;
-    int ret;
 
     if (written_count)
         *written_count = 0;
@@ -142,12 +86,8 @@ int tmpfs_file_write(tmpfs_file_t *file, const void *buf, size_t count,
         return 0;
 
     pos = (size_t)offset;
-    if (pos > TMPFS_MAX_WRITE_PAGES * TMPFS_PAGE ||
-        count > TMPFS_MAX_WRITE_PAGES * TMPFS_PAGE - pos)
+    if (pos > SHMEM_MAX_SIZE || count > SHMEM_MAX_SIZE - pos)
         return -EFBIG;
-    ret = tmpfs_reserve_slots(file, (pos + count + TMPFS_PAGE - 1) / TMPFS_PAGE);
-    if (ret != 0)
-        return ret;
 
     /* Linux generic_perform_write: a short write stops at the first error. */
     while (done < count)
@@ -155,24 +95,24 @@ int tmpfs_file_write(tmpfs_file_t *file, const void *buf, size_t count,
         size_t idx = (pos + done) / TMPFS_PAGE;
         size_t in_page = (pos + done) % TMPFS_PAGE;
         size_t chunk = TMPFS_PAGE - in_page;
-        uint8_t *page;
-        int err = 0;
+        uintptr_t phys;
 
         if (chunk > count - done)
             chunk = count - done;
-        page = tmpfs_page_for_write(file, idx, &err);
-        if (!page)
+        /* i_data_sem is held: reclaim may not come back into a filesystem. */
+        if (shmem_pages_get(&file->data, idx, true, GFP_NOFS, &phys) != 0)
         {
             if (done == 0)
-                return err;
+                return -ENOSPC;
             break;
         }
-        memcpy(page + in_page, (const uint8_t *)buf + done, chunk);
+        memcpy((uint8_t *)phys_to_virt(phys) + in_page,
+               (const uint8_t *)buf + done, chunk);
+        pmm_frame_put(phys);
         done += chunk;
     }
 
-    if (pos + done > file->size)
-        file->size = pos + done;
+    tmpfs_grow(file, pos + done);
     tmpfs_times_modified(&file->times);
     if (written_count)
         *written_count = done;
@@ -188,17 +128,9 @@ int tmpfs_file_write(tmpfs_file_t *file, const void *buf, size_t count,
  */
 void tmpfs_file_truncate(tmpfs_file_t *file, size_t length)
 {
-    if (length < file->size)
-    {
-        size_t keep = (length + TMPFS_PAGE - 1) / TMPFS_PAGE;
-        size_t tail = length % TMPFS_PAGE;
-
-        tmpfs_free_pages_from(file, keep);
-        if (tail != 0 && keep - 1 < file->npages && file->pages[keep - 1])
-            memset((uint8_t *)phys_to_virt(file->pages[keep - 1]) + tail, 0,
-                   TMPFS_PAGE - tail);
-    }
-    file->size = length;
+    mutex_lock(&file->data.lock);
+    shmem_pages_resize(&file->data, length);
+    mutex_unlock(&file->data.lock);
     tmpfs_times_modified(&file->times);
 }
 
@@ -244,42 +176,76 @@ int tmpfs_ifallocate(struct inode *inode, int mode, uint64_t offset,
 {
     tmpfs_file_t *file = tmpfs_file_of(inode);
     uint64_t end = offset + len;
-    size_t idx;
-    int ret;
+    int ret = 0;
 
     if (!file)
         return -ENOENT;
     if (mode & ~(TMPFS_FALLOC_KEEP_SIZE | TMPFS_FALLOC_PUNCH_HOLE))
         return -EOPNOTSUPP;
-    if (end > (uint64_t)TMPFS_MAX_WRITE_PAGES * TMPFS_PAGE)
+    if (end > SHMEM_MAX_SIZE)
         return -EFBIG;
+    mutex_lock(&file->data.lock);
     if (mode & TMPFS_FALLOC_PUNCH_HOLE)
-    {
-        for (idx = offset / TMPFS_PAGE; idx < file->npages && idx * TMPFS_PAGE < end; idx++)
-        {
-            uint64_t from = idx * TMPFS_PAGE > offset ? idx * TMPFS_PAGE : offset;
-            uint64_t to = (idx + 1) * TMPFS_PAGE < end ? (idx + 1) * TMPFS_PAGE : end;
+        shmem_pages_zero(&file->data, offset, end);
+    else if (shmem_pages_populate(&file->data, offset, end, GFP_NOFS) != 0)
+        ret = -ENOSPC;
+    mutex_unlock(&file->data.lock);
+    if (ret == 0 && !(mode & (TMPFS_FALLOC_KEEP_SIZE | TMPFS_FALLOC_PUNCH_HOLE)))
+        tmpfs_grow(file, end);
+    if (ret == 0)
+        tmpfs_times_modified(&file->times);
+    return ret;
+}
 
-            if (file->pages[idx])
-                memset((uint8_t *)phys_to_virt(file->pages[idx]) + from % TMPFS_PAGE,
-                       0, to - from);
-        }
-        tmpfs_times_modified(&file->times);
-        return 0;
-    }
-    ret = tmpfs_reserve_slots(file, (size_t)((end + TMPFS_PAGE - 1) / TMPFS_PAGE));
-    if (ret != 0)
-        return ret;
-    for (idx = offset / TMPFS_PAGE; idx * TMPFS_PAGE < end; idx++)
-    {
-        if (!tmpfs_page_for_write(file, idx, &ret))
-            return ret;
-    }
-    if (!(mode & TMPFS_FALLOC_KEEP_SIZE) && end > file->size)
-    {
-        file->size = (size_t)end;
-        tmpfs_times_modified(&file->times);
-    }
+/*
+ * Mappings have the pages of the file itself, as in Linux shmem_mmap(): the
+ * page cache would be a second copy of each.
+ */
+static struct shmem_pages *tmpfs_vma_data(const struct mmap_region *vma)
+{
+    return &tmpfs_file_of(file_vfs(vma->file)->inode)->data;
+}
+
+static void tmpfs_vma_open(struct mmap_region *vma)
+{
+    atomic_add(1, &file_vfs(vma->file)->inode->i_mmapped);
+}
+
+static void tmpfs_vma_close(struct mmap_region *vma)
+{
+    atomic_sub(1, &file_vfs(vma->file)->inode->i_mmapped);
+}
+
+static int tmpfs_vma_fault(struct mmap_region *vma, uint64_t pgoff,
+                           unsigned int flags, uintptr_t *phys)
+{
+    return shmem_pages_fault(tmpfs_vma_data(vma), pgoff, flags, phys);
+}
+
+static int tmpfs_vma_punch(struct mmap_region *vma, uint64_t pgoff, size_t npages)
+{
+    struct shmem_pages *data = tmpfs_vma_data(vma);
+
+    mutex_lock(&data->lock);
+    shmem_pages_zero(data, pgoff * TMPFS_PAGE, (pgoff + npages) * TMPFS_PAGE);
+    mutex_unlock(&data->lock);
+    return 0;
+}
+
+static const struct vm_operations tmpfs_vm_ops = {
+    .open = tmpfs_vma_open,
+    .close = tmpfs_vma_close,
+    .fault = tmpfs_vma_fault,
+    .punch = tmpfs_vma_punch,
+};
+
+static int tmpfs_immap(struct inode *inode, struct mmap_region *vma)
+{
+    if (!tmpfs_file_of(inode))
+        return -ENOENT;
+    vma->vm_ops = &tmpfs_vm_ops;
+    vma->mapping = inode;
+    tmpfs_vma_open(vma);
     return 0;
 }
 
@@ -289,4 +255,5 @@ const struct inode_io_operations tmpfs_io_ops = {
     .write = tmpfs_iwrite,
     .truncate = tmpfs_itruncate,
     .fallocate = tmpfs_ifallocate,
+    .mmap = tmpfs_immap,
 };

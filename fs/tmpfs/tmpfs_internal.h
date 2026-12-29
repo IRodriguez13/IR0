@@ -24,9 +24,11 @@
 #include <ir0/paging.h>
 #include <ir0/pmm.h>
 #include <ir0/posix_acl.h>
+#include <ir0/shmem.h>
+#include <ir0/shmem_pages.h>
 #include <ir0/stat.h>
 #include <ir0/statfs.h>
-#include <ir0/vmstat.h>
+#include <ir0/vma.h>
 
 #define TMPFS_MAX_NAME_LEN 255
 #define TMPFS_ROOT_INO 1 /* of every mount */
@@ -34,8 +36,6 @@
 /* Linux FALLOC_FL_KEEP_SIZE and FALLOC_FL_PUNCH_HOLE. */
 #define TMPFS_FALLOC_KEEP_SIZE 0x1
 #define TMPFS_FALLOC_PUNCH_HOLE 0x2
-/* Largest file size a write may reach (the page table is one array). */
-#define TMPFS_MAX_WRITE_PAGES ((size_t)1 << 20)
 
 /* The times of inode(7). */
 struct tmpfs_times
@@ -73,10 +73,7 @@ typedef struct tmpfs_file
     uint16_t mode;
     uint32_t uid;
     uint32_t gid;
-    size_t size;
-    size_t npages;     /* slots in pages[] */
-    uintptr_t *pages;
-    size_t nr_frames;  /* allocated frames, for st_blocks */
+    struct shmem_pages data; /* and its size */
     dev_t rdev;        /* device nodes */
     struct tmpfs_times times;
     uint32_t nlink;
@@ -114,8 +111,7 @@ typedef struct tmpfs_data
     size_t max_inodes;
     struct mutex lock;
     tmpfs_file_t *nameless; /* made by O_TMPFILE, with no inode yet */
-    atomic64_t nr_pages; /* files are written at once */
-    size_t max_pages;
+    struct shmem_limit pages; /* of all its files */
 } tmpfs_data_t;
 
 void tmpfs_del_child(tmpfs_inode_t *inode);
@@ -163,14 +159,12 @@ static inline void tmpfs_acl_chmod_list(struct tmpfs_xattr **list, mode_t mode)
 
 extern const struct inode_operations tmpfs_inode_ops;
 extern const struct inode_io_operations tmpfs_io_ops;
-uint8_t *tmpfs_page_for_write(tmpfs_file_t *file, size_t idx, int *err);
 
 void tmpfs_times_new(struct tmpfs_times *t);
 void tmpfs_times_modified(struct tmpfs_times *t);
 void tmpfs_times_to_stat(const struct tmpfs_times *t, stat_t *buf);
 tmpfs_inode_t *tmpfs_alloc_inode(tmpfs_data_t *tmpfs);
 void tmpfs_drop_inode(tmpfs_data_t *tmpfs, tmpfs_inode_t *inode);
-void tmpfs_free_pages_from(tmpfs_file_t *file, size_t first);
 uint32_t tmpfs_new_ino(void);
 void tmpfs_file_add_nameless(tmpfs_file_t *file);
 
@@ -197,7 +191,6 @@ void tmpfs_file_stat(const tmpfs_file_t *file, stat_t *buf);
 void tmpfs_node_stat(const tmpfs_inode_t *inode, stat_t *buf);
 int tmpfs_file_read(tmpfs_file_t *file, void *buf, size_t count,
                            size_t *read_count, off_t offset);
-int tmpfs_reserve_slots(tmpfs_file_t *file, size_t need);
 int tmpfs_file_write(tmpfs_file_t *file, const void *buf, size_t count,
                             size_t *written_count, off_t offset);
 void tmpfs_file_truncate(tmpfs_file_t *file, size_t length);

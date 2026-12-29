@@ -18,7 +18,7 @@ void tmpfs_default_limits(tmpfs_data_t *tmpfs)
     size_t free_frames = 0;
 
     ir0_mm_pmm_stats(&total, &used, &free_frames);
-    tmpfs->max_pages = total / 2;
+    tmpfs->pages.max = total / 2;
     tmpfs->max_inodes = total / 2;
     if (tmpfs->max_inodes < 1)
         tmpfs->max_inodes = 1;
@@ -95,16 +95,16 @@ int tmpfs_parse_one(tmpfs_data_t *tmpfs, const char *key, const char *val)
         if (*end != '%' || end == val)
             return -EINVAL;
         ir0_mm_pmm_stats(&total, &used, &free_frames);
-        tmpfs->max_pages = (size_t)(total * n / 100);
+        tmpfs->pages.max = (size_t)(total * n / 100);
         return 0;
     }
     if (tmpfs_memparse(val, &n) != 0)
         return -EINVAL;
     /* 0 is no limit (Linux sbinfo->max_blocks, max_inodes). */
     if (strcmp(key, "size") == 0)
-        tmpfs->max_pages = n ? (size_t)((n + TMPFS_PAGE - 1) / TMPFS_PAGE) : SIZE_MAX;
+        tmpfs->pages.max = n ? (size_t)((n + TMPFS_PAGE - 1) / TMPFS_PAGE) : SIZE_MAX;
     else if (strcmp(key, "nr_blocks") == 0)
-        tmpfs->max_pages = n ? (size_t)n : SIZE_MAX;
+        tmpfs->pages.max = n ? (size_t)n : SIZE_MAX;
     else if (strcmp(key, "nr_inodes") == 0)
         tmpfs->max_inodes = n ? (size_t)n : SIZE_MAX;
     else
@@ -191,13 +191,13 @@ static int tmpfs_statfs(struct super_block *sb, struct ir0_statfs *buf)
 {
     const tmpfs_data_t *tmpfs = sb->s_fs_info;
     /* A write that finds no room has counted its page for a moment. */
-    size_t used = (size_t)atomic64_read(&tmpfs->nr_pages);
+    size_t used = (size_t)atomic64_read(&tmpfs->pages.used);
 
     buf->f_type = IR0_TMPFS_MAGIC;
     buf->f_bsize = TMPFS_PAGE;
     buf->f_frsize = TMPFS_PAGE;
-    buf->f_blocks = tmpfs->max_pages;
-    buf->f_bfree = used < tmpfs->max_pages ? tmpfs->max_pages - used : 0;
+    buf->f_blocks = tmpfs->pages.max;
+    buf->f_bfree = used < tmpfs->pages.max ? tmpfs->pages.max - used : 0;
     buf->f_bavail = buf->f_bfree;
     buf->f_files = tmpfs->max_inodes;
     used = (size_t)atomic64_read(&tmpfs->nr_inodes);

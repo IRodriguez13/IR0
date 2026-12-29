@@ -104,6 +104,7 @@ struct inode
 	atomic_t i_writecount; /* > 0: open for writing; < 0: running */
 	unsigned int i_state;
 	struct filemap *i_mapping; /* made and dropped under i_map_mutex */
+	atomic_t i_mmapped; /* regions that map it past the page cache */
 	errseq_t i_wb_err; /* write backs of its pages that failed */
 	void *i_private; /* backend per-file state (s_op->open_inode) */
 	struct pipe *i_pipe; /* FIFO: the pipe while it is open (pipe_lock) */

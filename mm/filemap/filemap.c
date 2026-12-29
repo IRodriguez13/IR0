@@ -986,6 +986,8 @@ int generic_file_mmap(struct file *f, struct mmap_region *vma)
 
 	if (!inode || S_ISDIR(inode->i_mode) || inode_is_generated(inode))
 		return -ENODEV;
+	if (inode->i_sb->io_op->mmap)
+		return inode->i_sb->io_op->mmap(inode, vma);
 	mutex_lock(&inode->i_map_mutex);
 	ret = fm_make(inode, &fm);
 	if (ret != 0)
@@ -1178,7 +1180,7 @@ void filemap_sync_truncate(struct inode *inode, size_t length)
 
 void filemap_unmap_truncated(struct inode *inode, size_t length)
 {
-	if (inode && READ_ONCE(inode->i_mapping))
+	if (inode && (READ_ONCE(inode->i_mapping) || atomic_read(&inode->i_mmapped)))
 		unmap_mapping_range(inode, fm_pages(length));
 }
 
