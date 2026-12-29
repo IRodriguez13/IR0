@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/atomic.h>
 #include <ir0/process.h>
 #include <ir0/cpu.h>
 #include <ir0/errno.h>
@@ -11,6 +12,11 @@
 #include <ir0/tlb_sync.h>
 #include <ir0/spinlock.h>
 #include <config.h>
+#include <string.h>
+
+/* The stack, and a page above it. */
+#define KSTACK_MAPPED ((size_t)IR0_PROC_KSTACK_SIZE + PAGE_SIZE_4KB)
+#define KSTACK_CACHED 2U
 
 /*
  * One bit per kernel stack slot. A freed slot goes back to the map, so a
@@ -30,6 +36,41 @@ static ir0_spinlock_t kstack_slot_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
  * adds it. Unmapping only clears the slot's own entries and needs no lock.
  */
 static ir0_spinlock_t kstack_map_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
+/*
+ * Mapped stacks that nobody runs on, for the next task each CPU makes (Linux
+ * cached_stacks): mapping one afresh interrupts every CPU. 0: none.
+ */
+static atomic64_t kstack_cache[NR_CPUS][KSTACK_CACHED];
+
+static uintptr_t kstack_cache_take(void)
+{
+	atomic64_t *cache = kstack_cache[cpu_id()];
+	unsigned int i;
+
+	for (i = 0; i < KSTACK_CACHED; i++)
+	{
+		const int64_t va = atomic64_read(&cache[i]);
+
+		if (va != 0 && atomic64_cmpxchg(&cache[i], va, 0) == va)
+			return (uintptr_t)va;
+	}
+	return 0;
+}
+
+/* Under the rq lock: it takes no other. */
+static int kstack_cache_put(uintptr_t va)
+{
+	atomic64_t *cache = kstack_cache[cpu_id()];
+	unsigned int i;
+
+	for (i = 0; i < KSTACK_CACHED; i++)
+	{
+		if (atomic64_read(&cache[i]) == 0 &&
+		    atomic64_cmpxchg(&cache[i], 0, (int64_t)va) == 0)
+			return 1;
+	}
+	return 0;
+}
 
 static int kstack_slot_take(uint32_t *out)
 {
@@ -102,6 +143,14 @@ int process_kernel_stack_alloc(process_t *p)
 		return -EINVAL;
 	if (p->kstack_base)
 		return 0;
+	va = kstack_cache_take();
+	if (va)
+	{
+		memset((void *)va, IR0_KSTACK_POISON, KSTACK_MAPPED);
+		p->kstack_base = (void *)va;
+		p->kstack_top = va + (uint64_t)IR0_PROC_KSTACK_SIZE;
+		return 0;
+	}
 	pml4 = kernel_page_root();
 	if (!pml4)
 		return -ENOMEM;
@@ -111,8 +160,7 @@ int process_kernel_stack_alloc(process_t *p)
 	va = (uintptr_t)IR0_KSTACK_VA_BASE +
 	     (uintptr_t)slot * (uintptr_t)IR0_KSTACK_SLOT_SIZE + PAGE_SIZE_4KB;
 
-	for (off = 0; off < (size_t)IR0_PROC_KSTACK_SIZE + PAGE_SIZE_4KB;
-	     off += PAGE_SIZE_4KB)
+	for (off = 0; off < KSTACK_MAPPED; off += PAGE_SIZE_4KB)
 	{
 		/* Process context, no lock held: it may reclaim (fork, clone). */
 		uintptr_t phys = mm_alloc_frame(GFP_KERNEL);
@@ -150,16 +198,16 @@ void process_kernel_stack_free(process_t *p)
 
 	if (!p || !p->kstack_base)
 		return;
-	pml4 = kernel_page_root();
 	va = (uintptr_t)p->kstack_base;
+	p->kstack_base = NULL;
+	p->kstack_top = 0;
+	if (kstack_cache_put(va))
+		return;
+	pml4 = kernel_page_root();
 	if (pml4)
 	{
-		size_t span = (size_t)IR0_PROC_KSTACK_SIZE + PAGE_SIZE_4KB;
-
-		for (off = 0; off < span; off += PAGE_SIZE_4KB)
+		for (off = 0; off < KSTACK_MAPPED; off += PAGE_SIZE_4KB)
 			(void)unmap_page_in_directory(pml4, va + off);
 	}
 	kstack_slot_release(kstack_slot_of(va));
-	p->kstack_base = NULL;
-	p->kstack_top = 0;
 }

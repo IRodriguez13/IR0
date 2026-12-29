@@ -76,8 +76,8 @@ drivers/gpu/drm/virtio/virtgpu_drv.c	virtgpu_ncapsets	40
 drivers/gpu/drm/virtio/virtgpu_drv.c	virtgpu_capset_mask	41
 drivers/gpu/drm/virtio/virtgpu_drv.c	virtgpu_capsets	43
 drivers/gpu/drm/virtio/virtgpu_drv.c	virtgpu_last_ctx	133
-drivers/init_drv.c	g_registry_ready	43
-drivers/init_drv.c	g_bootstrap_done	44
+drivers/init_drv.c	g_registry_ready	44
+drivers/init_drv.c	g_bootstrap_done	45
 drivers/input/evdev.c	evdev_lock	99
 drivers/input/evdev.c	evdev_table	100
 drivers/input/evdev.c	evdev_mux	101
@@ -272,8 +272,8 @@ fs/9p/super.c	v9fs_fs_type	75
 fs/cgroup/cgroup.c	cgroup_sb	42
 fs/cgroup/cgroup.c	cgroup_events_wait	45
 fs/cgroup/cgroup.c	cgroup2_fs_type	441
-fs/coredump.c	core_pattern	86
-fs/coredump.c	core_pattern_lock	87
+fs/coredump.c	core_pattern	83
+fs/coredump.c	core_pattern_lock	84
 fs/dcache.c	dcache	38
 fs/dcache.c	dcache_lru_head	39
 fs/dcache.c	dcache_lru_tail	40
@@ -434,7 +434,7 @@ kernel/printk/syslog.c	syslog_seq	54
 kernel/printk/syslog.c	syslog_partial	55
 kernel/printk/syslog.c	syslog_clear_seq	56
 kernel/process/fork.c	fork_link_lock	37
-kernel/process/fork.c	vfork_links	518
+kernel/process/fork.c	vfork_links	521
 kernel/process/lifetime.c	dead_tasks	27
 kernel/process/limits.c	max_processes	9
 kernel/process/pid_namespace.c	init_pid_ns	23
