@@ -117,9 +117,7 @@ checks and runs them is Rust: `lib/cbpf.rs`, which socket filters use too, and
   tasks that can still make a call, `refs` also its listener.
 
 Not there: `PTRACE_SECCOMP_GET_FILTER` and `_METADATA`,
-`PTRACE_O_SUSPEND_SECCOMP`, `restart_syscall(2)` (a call that a stop interrupts
-goes through the filters again with its own number), and
-`/proc/sys/kernel/seccomp`.
+`PTRACE_O_SUSPEND_SECCOMP`, and `/proc/sys/kernel/seccomp`.
 
 ## 6. Relations to other subsystems
 

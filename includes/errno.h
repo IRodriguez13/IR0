@@ -160,5 +160,6 @@
 #define ERESTARTSYS	512	/* restart unless a handler without SA_RESTART runs */
 #define ERESTARTNOINTR	513	/* always restart */
 #define ERESTARTNOHAND	514	/* restart only if no handler runs */
+#define ERESTART_RESTARTBLOCK 516 /* the same, by restart_syscall(2) */
 
 #endif /* _ERRNO_H */

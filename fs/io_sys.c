@@ -320,71 +320,66 @@ int64_t file_wait_event(struct file *f, unsigned int events, uint64_t expire)
   return poll_wait_until(poll_file_ready, &arg, expire) < 0 ? -ERESTARTSYS : 0;
 }
 
-int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
+/*
+ * Linux do_sys_poll(): wait until @expire, 0 to only look and UINT64_MAX for
+ * ever. -EINTR for a signal.
+ */
+static int64_t do_poll(struct pollfd *user_fds, unsigned int nfds, uint64_t expire)
 {
+  const size_t size = (size_t)nfds * sizeof(struct pollfd);
+  struct pollfd *kfds = NULL;
+  int ready;
+
   if (!process_get_current())
     return -ESRCH;
   /* Linux do_sys_poll(): more entries than RLIMIT_NOFILE is EINVAL. */
   if (nfds > (unsigned int)process_nofile_limit(process_get_current()))
     return -EINVAL;
-
-  /*
-   * Linux: poll(NULL, 0, timeout) is a millisecond sleep (poll(2)).
-   */
-  if (nfds == 0)
+  if (nfds)
   {
-    if (timeout_ms == 0)
-      return 0;
-    if (timeout_ms < 0)
+    kfds = kvzalloc(size);
+    if (!kfds)
+      return -ENOMEM;
+    if (copy_from_user(kfds, user_fds, size) != 0)
     {
-      for (;;)
-      {
-        int64_t ret = syscall_sleep_ms_locked(1000);
-
-        if (ret < 0)
-          return ret == -ERESTARTSYS ? -EINTR : ret;
-        if (signal_pending(process_get_current()))
-          return -EINTR;
-      }
-    }
-    {
-      int64_t slept = syscall_sleep_ms_locked((uint64_t)timeout_ms);
-
-      return slept == -ERESTARTSYS ? -EINTR : slept;
-    }
-  }
-
-  if (!user_fds)
-    return -EFAULT;
-
-  struct pollfd *kfds = kvzalloc((size_t)nfds * sizeof(struct pollfd));
-  if (!kfds)
-    return -ENOMEM;
-  if (copy_from_user(kfds, user_fds, nfds * sizeof(struct pollfd)) != 0) {
-    kvfree(kfds);
-    return -EFAULT;
-  }
-
-  int ready = poll_check_ready(kfds, nfds, 0, NULL);
-  if (ready > 0 || timeout_ms == 0) {
-    if (copy_to_user(user_fds, kfds, nfds * sizeof(struct pollfd)) != 0) {
       kvfree(kfds);
       return -EFAULT;
     }
-    kvfree(kfds);
-    return ready;
   }
-
-  uint64_t now = ktime_get_ns();
-  uint64_t expire = (timeout_ms < 0) ? (uint64_t)-1
-                                     : now + (uint64_t)timeout_ms * NSEC_PER_MSEC;
-
-  ready = poll_wait_fds(kfds, nfds, expire, 0);
-  if (ready >= 0 &&
-      copy_to_user(user_fds, kfds, nfds * sizeof(struct pollfd)) != 0)
+  ready = poll_check_ready(kfds, nfds, 0, NULL);
+  if (ready == 0 && expire != 0)
+    ready = poll_wait_fds(kfds, nfds, expire, 0);
+  if (ready >= 0 && nfds && copy_to_user(user_fds, kfds, size) != 0)
     ready = -EFAULT;
   kvfree(kfds);
-  return (int64_t)ready;
+  return ready;
+}
+
+/* The end of a wait of @timeout_ms that begins now, for do_poll(). */
+static uint64_t poll_expire(int timeout_ms)
+{
+  if (timeout_ms <= 0)
+    return timeout_ms < 0 ? (uint64_t)-1 : 0;
+  return ktime_get_ns() + (uint64_t)timeout_ms * NSEC_PER_MSEC;
+}
+
+/* do_poll() that goes on from here after a signal without a handler. */
+static int64_t poll_until(const struct restart_block *wait)
+{
+  int64_t ret = do_poll(wait->poll.fds, wait->poll.nfds, wait->deadline);
+
+  return ret == -EINTR ? set_restart_block(wait) : ret;
+}
+
+int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
+{
+  const struct restart_block wait = {
+      .fn = poll_until,
+      .deadline = poll_expire(timeout_ms),
+      .poll = { .fds = user_fds, .nfds = nfds },
+  };
+
+  return poll_until(&wait);
 }
 
 int io_temp_sigmask_begin(const void *user_sigmask, size_t sigsetsize,
@@ -478,7 +473,7 @@ int64_t sys_ppoll(struct pollfd *user_fds, unsigned int nfds,
   if (rc < 0)
     return rc;
 
-  ret = sys_poll(user_fds, nfds, timeout_ms);
+  ret = do_poll(user_fds, nfds, poll_expire(timeout_ms));
   io_temp_sigmask_end(mask_applied, saved_mask, ret);
   return ret;
 }

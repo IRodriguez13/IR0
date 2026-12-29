@@ -196,6 +196,13 @@ static inline void syscall_frame_restart(arch_syscall_frame_t *sf)
 	sf->rax = sf->orig_rax;
 }
 
+/* The same as restart_syscall(2) of its ABI: 219, or 0 by int 0x80. */
+static inline void syscall_frame_restart_block(arch_syscall_frame_t *sf)
+{
+	sf->rip -= 2;
+	sf->rax = sf->ia32 ? 0 : 219;
+}
+
 /*
  * The syscall number of the call in @sf (Linux pt_regs orig_ax). It is an
  * int in the 32-bit ABI: what a tracer writes there as -1 is -1.

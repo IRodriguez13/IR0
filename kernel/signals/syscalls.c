@@ -785,6 +785,8 @@ int64_t sys_sigreturn(void)
 	}
 
 	set_current_blocked(mask);
+	/* What it interrupted is over, or is here with its own arguments. */
+	process_get_current()->restart_block.fn = NULL;
 
 	/*
 	 * Every register comes back, rcx/r11 included, so return through the
@@ -811,6 +813,29 @@ int64_t sys_sigreturn(void)
 						    &process_get_current()->syscall_frame));
 	switch_to_user_task(&process_get_current()->task);
 	return 0;
+}
+
+int64_t set_restart_block(const struct restart_block *restart)
+{
+	process_get_current()->restart_block = *restart;
+	return -ERESTART_RESTARTBLOCK;
+}
+
+/*
+ * restart_syscall(2): what a stop, or another signal without a handler,
+ * interrupted goes on. do_signal() makes the program call it; who calls it
+ * with nothing to go on gets EINTR (Linux do_no_restart_syscall()).
+ */
+int64_t sys_restart_syscall(void)
+{
+	process_t *p = process_get_current();
+	struct restart_block restart;
+
+	if (!p)
+		return -ESRCH;
+	restart = p->restart_block;
+	p->restart_block.fn = NULL;
+	return restart.fn ? restart.fn(&restart) : -EINTR;
 }
 
 /**

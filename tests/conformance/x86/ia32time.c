@@ -17,6 +17,9 @@
 #define MONOTONIC	1
 #define ABSTIME		1
 #define SIGUSR1_	10
+#define SIGCONT_	18
+#define SIGSTOP_	19
+#define EINTR_		4
 #define SIGALRM_	14
 #define MS		1000000
 #define GUARD		0x5a5a5a5aU
@@ -191,6 +194,39 @@ static void run_sleep(void)
 	      -EINVAL_);
 	CHECK(SC3(__NR_nanosleep, BAD + 4, 0, 0) == -EFAULT_);
 	CHECK(SC3(__NR_nanosleep, 0, 0, 0) == -EFAULT_);
+}
+
+/*
+ * Two stops in one sleep: the second one is in restart_syscall(2), 0 in this
+ * ABI, and still writes the 8 bytes of the call that began it.
+ */
+static void run_sleep_stopped(void)
+{
+	struct time32 t32 = { 0, 200 * MS };
+	struct time32 nap = { 0, 40 * MS };
+	uint32_t rem[4] = { GUARD, GUARD, GUARD, GUARD };
+	const int64_t start = now_ns(MONOTONIC);
+	const long self = SC3(__NR_getpid, 0, 0, 0);
+	uint32_t status = GUARD;
+	long pid = SC3(__NR_fork, 0, 0, 0);
+	int i;
+
+	if (pid == 0)
+	{
+		for (i = 0; i < 4; i++)
+		{
+			SC3(__NR_nanosleep, &nap, 0, 0);
+			SC3(__NR_kill, self, i % 2 ? SIGCONT_ : SIGSTOP_, 0);
+		}
+		SC3(__NR_exit, 0, 0, 0);
+	}
+	CHECK(pid > 0);
+	CHECK(SC3(__NR_nanosleep, &t32, rem, 0) == 0);
+	CHECK(now_ns(MONOTONIC) - start >= 200 * MS);
+	CHECK(rem[0] == 0 && rem[1] < 200 * MS);
+	CHECK(rem[2] == GUARD && rem[3] == GUARD);
+	CHECK(SC3(__NR_waitpid, pid, &status, 0) == pid && status == 0);
+	CHECK(SC3(__NR_restart_syscall, 0, 0, 0) == -EINTR_);
 }
 
 static void run_timers(void)
@@ -451,6 +487,8 @@ static __attribute__((used, noreturn)) void start_c(uint32_t *sp)
 		run_clocks();
 	else if (same(what, "sleep"))
 		run_sleep();
+	else if (same(what, "stopped"))
+		run_sleep_stopped();
 	else if (same(what, "timers"))
 		run_timers();
 	else if (same(what, "poll"))

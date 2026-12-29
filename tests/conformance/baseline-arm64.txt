@@ -144,3 +144,4 @@ x86_movss_watchpoint TCONF  # x86-64 only
 x86_int3_code TCONF  # x86-64 only
 x86_trap_flag_steps TCONF  # x86-64 only
 x86_ia32_debugger TCONF  # x86-64 only
+restart_poll_after_stop TCONF  # arm64 has no poll(2), and ppoll(2) restarts another way

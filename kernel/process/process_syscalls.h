@@ -119,3 +119,4 @@ int64_t sys_setrlimit(unsigned int resource, const void *rlim);
 int64_t sys_getrlimit(unsigned int resource, void *rlim);
 int64_t sys_sigreturn(void);
 int64_t sys_pause(void);
+int64_t sys_restart_syscall(void);

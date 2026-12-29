@@ -119,9 +119,7 @@ puede cargar.
   tareas que aún pueden hacer una llamada; `refs`, también su oyente.
 
 No está: `PTRACE_SECCOMP_GET_FILTER` y `_METADATA`,
-`PTRACE_O_SUSPEND_SECCOMP`, `restart_syscall(2)` (una llamada que interrumpe una
-parada pasa otra vez por los filtros con su propio número), ni
-`/proc/sys/kernel/seccomp`.
+`PTRACE_O_SUSPEND_SECCOMP`, ni `/proc/sys/kernel/seccomp`.
 
 ## 6. Relación con otros subsistemas
 

@@ -227,6 +227,19 @@ void process_exit_robust_list(process_t *p)
 }
 
 /*
+ * The wait @wait. A signal without a handler does not end it: it goes on from
+ * here until the same deadline, if the word still has the value.
+ */
+static int64_t futex_wait(const struct restart_block *wait)
+{
+	int ret = ir0_futex_wait(process_get_current(), wait->futex.uaddr,
+				 wait->futex.val, wait->futex.flags,
+				 wait->futex.bitset, wait->deadline);
+
+	return ret == -ERESTARTNOHAND ? set_restart_block(wait) : ret;
+}
+
+/*
  * futex(2) (Linux do_futex()). FUTEX_PRIVATE_FLAG keys the word by
  * address space only; FUTEX_CLOCK_REALTIME puts a WAIT_BITSET deadline on
  * CLOCK_REALTIME and is ENOSYS with the non-wait ops. FUTEX_WAIT takes a
@@ -239,8 +252,12 @@ int64_t sys_futex(int *uaddr, int op, int val, const struct timespec *timeout,
 {
 	unsigned int flags = (op & FUTEX_PRIVATE_FLAG) ? 0 : IR0_FUTEX_SHARED;
 	int cmd = op & FUTEX_CMD_MASK;
-	uint64_t deadline = IR0_FUTEX_NO_TIMEOUT;
 	uint32_t bitset = FUTEX_BITSET_MATCH_ANY;
+	struct restart_block wait = {
+		.fn = futex_wait,
+		.deadline = IR0_FUTEX_NO_TIMEOUT,
+		.futex = { .uaddr = uaddr, .val = val, .flags = flags },
+	};
 	struct timespec ts;
 	int ret;
 
@@ -259,12 +276,13 @@ int64_t sys_futex(int *uaddr, int op, int val, const struct timespec *timeout,
 				return -EFAULT;
 			ret = ir0_clock_deadline_ns(
 				&ts, cmd == FUTEX_WAIT_BITSET,
-				(op & FUTEX_CLOCK_REALTIME) != 0, &deadline);
+				(op & FUTEX_CLOCK_REALTIME) != 0,
+				&wait.deadline);
 			if (ret)
 				return ret;
 		}
-		return ir0_futex_wait(process_get_current(), uaddr, val, flags,
-				      bitset, deadline);
+		wait.futex.bitset = bitset;
+		return futex_wait(&wait);
 	case FUTEX_WAKE_BITSET:
 		bitset = (uint32_t)val3;
 		/* fallthrough */

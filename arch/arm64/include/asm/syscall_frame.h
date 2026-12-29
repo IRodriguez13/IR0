@@ -184,6 +184,13 @@ static inline void syscall_frame_restart(arch_syscall_frame_t *sf)
 	sf->x0 = sf->orig_x0;
 }
 
+/* The same as restart_syscall(2), 128. */
+static inline void syscall_frame_restart_block(arch_syscall_frame_t *sf)
+{
+	syscall_frame_restart(sf);
+	sf->x8 = 128;
+}
+
 /* The syscall number of the call in @sf, -1 when it is not of one. */
 static inline uint64_t syscall_frame_nr(const arch_syscall_frame_t *sf)
 {

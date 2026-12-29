@@ -118,7 +118,10 @@ ASCII:
 4. `sa_flags` stores `SA_RESTART` / `SA_SIGINFO` / `SA_RESTORER` on `rt_sigaction`.
    `-ERESTARTSYS` (read, write, wait4, futex) restarts under `SA_RESTART`;
    `pause` / `rt_sigsuspend` return `-ERESTARTNOHAND` (EINTR when a handler
-   runs); `nanosleep`, `poll` and `select` return `EINTR` (Linux).
+   runs); so do `nanosleep`, `poll` and a timed futex wait, whose
+   `-ERESTART_RESTARTBLOCK` makes the program call `restart_syscall(2)`: it
+   waits on until the same deadline (`task->restart_block`). `select` and
+   `epoll_wait` return `EINTR`.
 5. `act->sa_mask` overwrites entire process mask on sigaction.
 6. Linux/musl `sigset_t` places signal N in bit (N-1). The syscall ABI
    converts with `linux_sigword_to_ir0` / `ir0_sigword_to_linux` so

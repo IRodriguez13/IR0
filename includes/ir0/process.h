@@ -37,6 +37,7 @@ struct scm_rights;
 #include <ir0/mm_struct.h>
 #include <ir0/percpu.h>
 #include <ir0/refcount.h>
+#include <ir0/restart_block.h>
 #include <ir0/seccomp.h>
 #include <ir0/spinlock.h>
 #include <ir0/vma.h>
@@ -448,6 +449,7 @@ typedef struct process
 	 */
 	uint64_t saved_sigmask;
 	uint8_t restore_sigmask;
+	struct restart_block restart_block; /* of restart_syscall(2) */
 	/*
 	 * Linux real_blocked: the caller's mask while rt_sigtimedwait waits
 	 * with the awaited signals unblocked. A signal in it is neither

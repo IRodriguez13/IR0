@@ -369,6 +369,7 @@ IA32_WRAP3(fstatfs64, int)
  * numbers are left out too: the C libraries use the *32 ones.
  */
 static const struct compat_syscall ia32_syscalls[] = {
+	[__NR_restart_syscall] = NATIVE(RESTART_SYSCALL),
 	[__NR_exit] = NATIVE(EXIT),
 	[__NR_fork] = NATIVE(FORK),
 	[__NR_read] = NATIVE(READ),

@@ -49,15 +49,20 @@ int get_timespec64(struct timespec *ts, const void *uts)
 	return 0;
 }
 
-int put_timespec64(const struct timespec *ts, void *uts)
+int put_timespec(const struct timespec *ts, void *uts, int time32)
 {
 	struct old_timespec32 ts32;
 
-	if (!in_time32_syscall())
+	if (!time32)
 		return copy_to_user(uts, ts, sizeof(*ts)) != 0 ? -EFAULT : 0;
 	ts32.tv_sec = (int32_t)ts->tv_sec;
 	ts32.tv_nsec = (int32_t)ts->tv_nsec;
 	return copy_to_user(uts, &ts32, sizeof(ts32)) != 0 ? -EFAULT : 0;
+}
+
+int put_timespec64(const struct timespec *ts, void *uts)
+{
+	return put_timespec(ts, uts, in_time32_syscall());
 }
 
 int get_itimerspec64(struct itimerspec *it, const void *uit)

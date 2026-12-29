@@ -13,6 +13,8 @@
 
 int get_timespec64(struct timespec *ts, const void *uts);
 int put_timespec64(const struct timespec *ts, void *uts);
+/* The same with the layout of another call, which @time32 tells. */
+int put_timespec(const struct timespec *ts, void *uts, int time32);
 int get_itimerspec64(struct itimerspec *it, const void *uit);
 int put_itimerspec64(const struct itimerspec *it, void *uit);
 /* The access and the modification time of utimensat(2). */

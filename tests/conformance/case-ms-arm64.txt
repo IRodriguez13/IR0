@@ -993,3 +993,6 @@ openat2_in_root 10
 openat2_cached 10
 openat2_beneath_rename_race 1510
 openat2_in_root_rename_race 1510
+restart_futex_after_stop 1127
+restart_nanosleep_after_stop 627
+restart_syscall_by_hand 218

@@ -357,6 +357,7 @@ void signals_reset_on_exec(process_t *p)
 	p->sas_ss_sp = 0;
 	p->sas_ss_size = 0;
 	p->sas_ss_flags = SS_DISABLE;
+	p->restart_block.fn = NULL;
 	flags = process_registry_lock();
 	flush_signal_handlers(p);
 	process_registry_unlock(flags);
@@ -1578,6 +1579,7 @@ static int get_signal(process_t *p, siginfo_t *info, struct k_sigaction *ka)
  * handler runs next; @sa_restart is its SA_RESTART. -ERESTARTSYS restarts
  * unless a handler without SA_RESTART runs, -ERESTARTNOHAND only when no
  * handler runs, -ERESTARTNOINTR always; otherwise the call fails with EINTR.
+ * -ERESTART_RESTARTBLOCK is as -ERESTARTNOHAND, by restart_syscall(2).
  */
 static void syscall_restart_or_eintr(arch_syscall_frame_t *regs, int handler,
 				     int sa_restart)
@@ -1597,6 +1599,14 @@ static void syscall_restart_or_eintr(arch_syscall_frame_t *regs, int handler,
 		break;
 	case -ERESTARTNOINTR:
 		restart = 1;
+		break;
+	case -ERESTART_RESTARTBLOCK:
+		if (!handler)
+		{
+			syscall_frame_restart_block(regs);
+			return;
+		}
+		restart = 0;
 		break;
 	default:
 		return;

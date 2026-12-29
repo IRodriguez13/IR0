@@ -567,6 +567,10 @@ ptrace_vfork_events 23
 ptrace_wait_smp_stress 5200
 pty_devpts_mount 19
 pty_open_slave_as_ctty 18
+restart_futex_after_stop 1111
+restart_nanosleep_after_stop 605
+restart_poll_after_stop 1714
+restart_syscall_by_hand 314
 sched_rt_pulled_on_exit 600
 sched_rt_pulled_on_leave 600
 sched_rt_pulled_on_lower 600

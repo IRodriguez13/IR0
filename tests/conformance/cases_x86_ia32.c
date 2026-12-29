@@ -360,6 +360,7 @@ int x86_ia32_sleep(void)
 {
 	EXPECT(ia32_supported(), 0);
 	EXPECT(PART_OF(ia32time, "sleep"), 0);
+	EXPECT(PART_OF(ia32time, "stopped"), 0);
 	return CONF_PASS;
 }
 

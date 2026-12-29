@@ -480,21 +480,46 @@ static int nsleep_clock(int clock_id, int *realtime)
 }
 
 /*
+ * A relative sleep until the deadline of @sleep, and what is left of it in
+ * rem when a signal ends it. Without a handler it goes on from here.
+ */
+static int64_t nanosleep_until(const struct restart_block *sleep)
+{
+	struct timespec left;
+	uint64_t now;
+	int ret = ir0_clock_wait_block_until(sleep->deadline);
+
+	if (ret != -EINTR)
+		return ret;
+	if (sleep->nanosleep.rem)
+	{
+		now = ktime_get_ns();
+		now = sleep->deadline > now ? sleep->deadline - now : 0;
+		left.tv_sec = (time_t)(now / NSEC_PER_SEC);
+		left.tv_nsec = (long)(now % NSEC_PER_SEC);
+		if (put_timespec(&left, sleep->nanosleep.rem,
+				 sleep->nanosleep.time32) != 0)
+			return -EFAULT;
+	}
+	return set_restart_block(sleep);
+}
+
+/*
  * sys_clock_nanosleep - Sleep on @clock_id until an interval passes or,
  * with TIMER_ABSTIME, until the clock reaches @req (clock_nanosleep(2)).
  * At clock-tick resolution (1 ms), rounded up. A caught signal ends a
- * relative sleep with EINTR and the unslept time in @rem (signal(7): it
- * is never restarted); an absolute sleep leaves @rem alone and restarts
- * when no handler runs, as on Linux.
+ * relative sleep with EINTR and the unslept time in @rem; an absolute one
+ * leaves @rem alone. Without a handler, after a stop say, both go on.
  */
 int64_t sys_clock_nanosleep(int clock_id, int flags,
 			    const struct timespec *req, struct timespec *rem)
 {
 	int absolute = (flags & TIMER_ABSTIME) != 0;
+	struct restart_block sleep = {
+		.fn = nanosleep_until,
+		.nanosleep = { .rem = rem, .time32 = in_time32_syscall() },
+	};
 	struct timespec kreq;
-	struct timespec krem;
-	uint64_t deadline;
-	uint64_t now;
 	int realtime;
 	int ret;
 
@@ -505,25 +530,14 @@ int64_t sys_clock_nanosleep(int clock_id, int flags,
 		return ret;
 	if (get_timespec64(&kreq, req) != 0)
 		return -EFAULT;
-	ret = ir0_clock_deadline_ns(&kreq, absolute, realtime, &deadline);
+	ret = ir0_clock_deadline_ns(&kreq, absolute, realtime, &sleep.deadline);
 	if (ret)
 		return ret;
 
-	ret = ir0_clock_wait_block_until(deadline);
-	if (ret != -EINTR)
-		return ret;
-	if (absolute)
-		return -ERESTARTNOHAND;
-	if (rem)
-	{
-		now = ktime_get_ns();
-		now = deadline > now ? deadline - now : 0;
-		krem.tv_sec = (time_t)(now / NSEC_PER_SEC);
-		krem.tv_nsec = (long)(now % NSEC_PER_SEC);
-		if (put_timespec64(&krem, rem) != 0)
-			return -EFAULT;
-	}
-	return -EINTR;
+	if (!absolute)
+		return nanosleep_until(&sleep);
+	ret = ir0_clock_wait_block_until(sleep.deadline);
+	return ret == -EINTR ? -ERESTARTNOHAND : ret;
 }
 
 /**

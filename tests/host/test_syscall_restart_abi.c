@@ -44,5 +44,19 @@ void test_syscall_restart_frame_abi(void)
 	ASSERT_EQ(regs.rdi, 0x7fdf8000ULL);
 	ASSERT_EQ(regs.rsi, 1000ULL);
 
+	/* By restart_syscall(2), whose number is of the ABI of the call. */
+	regs.rip = 0x4017b2ULL;
+	regs.orig_rax = 35ULL; /* nanosleep */
+	syscall_frame_set_return(&regs, (uint64_t)(int64_t)-516);
+	syscall_frame_restart_block(&regs);
+	ASSERT_EQ(regs.rip, 0x4017b0ULL);
+	ASSERT_EQ(syscall_frame_return(&regs), 219ULL);
+	ASSERT_EQ(regs.rdi, 0x7fdf8000ULL);
+	regs.ia32 = 1;
+	regs.rip = 0x80481b2ULL;
+	syscall_frame_restart_block(&regs);
+	ASSERT_EQ(regs.rip, 0x80481b0ULL);
+	ASSERT_EQ(syscall_frame_return(&regs), 0ULL);
+
 	TEST_END();
 }

@@ -78,6 +78,7 @@ int process_signals_init(process_t *p)
 	p->signal_mask = 0;
 	p->saved_sigmask = 0;
 	p->restore_sigmask = 0;
+	p->restart_block.fn = NULL;
 	p->sighand = NULL;
 	if (signals_task_init(p, NULL, 0) < 0)
 		return -ENOMEM;
@@ -192,6 +193,7 @@ int process_signals_clone(process_t *dst, const process_t *src,
 	}
 	dst->saved_sigmask = 0;
 	dst->restore_sigmask = 0;
+	dst->restart_block.fn = NULL;
 	/* The child waits on nothing yet: the parent's queued entries stay its own. */
 	dst->wait_entries = NULL;
 	dst->sighand = NULL;

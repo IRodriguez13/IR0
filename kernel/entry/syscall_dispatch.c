@@ -321,6 +321,7 @@ WRAP6(sys_epoll_pwait, int, struct epoll_event *, int, int, const void *, size_t
 WRAP6(sys_pselect6, int, fd_set *, fd_set *, fd_set *, const struct timespec *, const void *)
 WRAP2(sys_nanosleep, const struct timespec *, struct timespec *)
 WRAP0(sys_pause)
+WRAP0(sys_restart_syscall)
 WRAP0(sys_vfork)
 WRAP1(sys_personality, unsigned long)
 WRAP2(sys_getpriority, int, int)
@@ -543,6 +544,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_OPENAT] = wrap_sys_openat;
   syscall_semantic_table[IR0_SYSCALL_OPENAT2] = wrap_sys_openat2;
   syscall_semantic_table[IR0_SYSCALL_PAUSE] = wrap_sys_pause;
+  syscall_semantic_table[IR0_SYSCALL_RESTART_SYSCALL] = wrap_sys_restart_syscall;
   syscall_semantic_table[IR0_SYSCALL_PERSONALITY] = wrap_sys_personality;
   syscall_semantic_table[IR0_SYSCALL_PIPE] = wrap_sys_pipe;
   syscall_semantic_table[IR0_SYSCALL_PIPE2] = wrap_sys_pipe2;
