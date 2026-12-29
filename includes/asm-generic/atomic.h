@@ -115,6 +115,15 @@ IR0_ATOMIC_OPS(atomic64, atomic64_t, int64_t)
 	VAL;								\
 })
 
+/*
+ * A scalar that others change meanwhile, whole. READ_ONCE() of a pointer
+ * comes before what is read through it (address dependency); a release store
+ * of a pointer comes after what was written to where it points.
+ */
+#define READ_ONCE(x)		__atomic_load_n(&(x), __ATOMIC_RELAXED)
+#define WRITE_ONCE(x, v)	__atomic_store_n(&(x), (v), __ATOMIC_RELAXED)
+#define smp_store_release(ptr, v) __atomic_store_n((ptr), (v), __ATOMIC_RELEASE)
+
 /* Returns the value *ptr held before the call; stores @n only if it was @o. */
 #define cmpxchg(ptr, o, n)						\
 ({									\

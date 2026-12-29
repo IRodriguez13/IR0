@@ -37,6 +37,9 @@
  *   test_and_set_bit_lock(nr, addr)           acquire; old bit (try-lock)
  *   clear_bit_unlock(nr, addr)                release (unlock)
  *
+ *   READ_ONCE(x) / WRITE_ONCE(x, v)           relaxed, on any scalar
+ *   smp_store_release(ptr, v)                 release store, on any scalar
+ *
  *   barrier()                                 compiler barrier only; CPU
  *                                             fences are smp_mb() in
  *                                             <ir0/cpu.h>

@@ -24,6 +24,7 @@
 #include <ir0/percpu.h>
 #include <ir0/cpu.h>
 #include <ir0/process.h>
+#include <ir0/rcupdate.h>
 #include <ir0/rtc.h>
 #include <ir0/sched.h>
 #include <ir0/smp.h>
@@ -287,5 +288,6 @@ void tick_handle_periodic(void)
 
 	/* An interrupt for a timer between ticks counts no tick. */
 	sched_tick(ticks);
+	rcu_tick();
 	tick_program(cpu);
 }

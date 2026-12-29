@@ -20,6 +20,7 @@
 #include <ir0/oops.h>
 #include <ir0/percpu.h>
 #include <ir0/process.h>
+#include <ir0/rcupdate.h>
 #include <ir0/problems.h>
 #include <ir0/smp.h>
 #include <ir0/spinlock.h>
@@ -804,6 +805,8 @@ void schedule(void)
 	 * held spinlock's section even when no switch happens.
 	 */
 	ir0_spin_assert_none_held();
+	if (rcu_read_lock_held())
+		panic("schedule: in an RCU reader");
 	rq = this_rq();
 	(void)rq_lock(rq);
 	prev = rq_curr(rq);

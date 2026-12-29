@@ -460,6 +460,7 @@ KERNEL_OBJS = \
     kernel/locking/mutex.o \
     kernel/locking/rwsem.o \
     kernel/locking/completion.o \
+    kernel/rcu/update.o \
     kernel/process/registry.o \
     kernel/process/pid_namespace.o \
     kernel/process/pidfd.o \
@@ -659,6 +660,7 @@ KERNEL_TEST_OBJS = \
 	tests/ktest/test_smp.o \
 	tests/ktest/test_msi.o \
 	tests/ktest/test_completion.o \
+	tests/ktest/test_rcu.o \
 	ktm/ktm_invariant.o \
 	ktm/ktm_sched_gate.o
 

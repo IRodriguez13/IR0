@@ -73,6 +73,8 @@ struct ir0_cpu_local
 	/* Root loaded here, for TLB shootdowns (mm/paging/tlb_sync.c). */
 	atomic64_t active_root;
 	struct task *switch_prev;
+	/* The readers of <ir0/rcupdate.h> open here; tasks do not leave in one. */
+	unsigned int rcu_nesting;
 	struct ir0_held_locks held_locks;
 };
 

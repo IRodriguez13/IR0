@@ -28,6 +28,10 @@ There is no global. `current` is the `current_task` field of this CPU's `struct 
 - `dcache_lock` (`fs/dcache.c`, 2b) — dentry hash chains, LRU list and count; never held across backend calls, `iput()` or `kmalloc()`.
 - `icache_lock` (`fs/inode.c`, 2b) — inode hash chains, `i_count` and `i_state`; never held across backend I/O or with `filemap_lock`.
 
+### rcu
+
+- `rcu_lock` (`kernel/rcu/update.c`, 7, a leaf) — the numbers of the grace periods and the CPUs that the one under way waits for. The callback lists are of each CPU and have no lock. Readers (`rcu_read_lock()`) take none: they may not sleep, which `schedule()` checks, and what they reach is freed with `call_rcu()`. A grace period ends when every CPU took a tick outside of a reader, so it lasts a few ticks: wait for one (`synchronize_rcu()`) only where that is fine.
+
 ### ipc
 
 - `ipc_lock` (`ipc/ipc.c`, 3) — channel table, message queues and every `wait_queue_t`: today it is the wait-queue lock.

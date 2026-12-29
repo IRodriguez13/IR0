@@ -3893,6 +3893,7 @@ KERNEL_SUBDIRS = {
     "power": "Linux kernel/power/ and reboot.c: shutdown and reboot",
     "printk": "Linux kernel/printk/: console and kernel log",
     "process": "process lifecycle and its syscalls (fork/exit/wait)",
+    "rcu": "Linux kernel/rcu/: grace periods and callbacks",
     "signals": "Linux kernel/signal.c: delivery and signal syscalls",
     "sys": "Linux kernel/sys.c: system information (uname fields)",
     "time": "Linux kernel/time/: clocks, timers and time syscalls",
