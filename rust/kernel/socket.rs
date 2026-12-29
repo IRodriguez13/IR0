@@ -10,7 +10,8 @@ use core::mem::{align_of, size_of};
 use core::ptr::NonNull;
 
 use crate::bindings;
-pub use crate::bindings::{TCP_SYSCTL_KEEPALIVE_INTVL, TCP_SYSCTL_KEEPALIVE_PROBES, TCP_SYSCTL_KEEPALIVE_TIME, TCP_SYSCTL_RETRIES2};
+pub use crate::bindings::{TCP_SYSCTL_KEEPALIVE_INTVL, TCP_SYSCTL_KEEPALIVE_PROBES, TCP_SYSCTL_KEEPALIVE_TIME};
+pub use crate::bindings::{TCP_SYSCTL_ORPHAN_RETRIES, TCP_SYSCTL_RETRIES2, TCP_SYSCTL_SYN_RETRIES};
 use crate::net::{Net, NetId};
 use crate::errno::{from_c, Errno, Result, EFAULT, EINVAL, ENOMEM, ENOPROTOOPT, EOPNOTSUPP};
 use crate::heap::KVec;

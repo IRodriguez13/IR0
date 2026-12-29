@@ -2,7 +2,7 @@
 //! TCP segments out (Linux tcp_output.c, tcp_timer.c): what the windows
 //! allow, the SYN and FIN, the retransmission timeout and resets.
 
-use super::{seq_le, seq_lt, State, Tcb, IPPROTO_TCP, ORPHAN_RETRIES, RTO_MAX, RTO_MIN, SYN_RETRIES};
+use super::{seq_le, seq_lt, State, Tcb, IPPROTO_TCP, ORPHAN_RETRIES, RTO_MAX, RTO_MIN, SYNACK_RETRIES};
 use crate::errno::ETIMEDOUT;
 use crate::inet::{self, Ip};
 use crate::net::{Bytes, Dev, Net, NetRef, PacketBuf, HEADROOM};
@@ -309,22 +309,45 @@ fn give_up(t: &mut Tcb, out: &mut Outbox<'_>) {
     out.wake(t.waker);
 }
 
+/// TCP_USER_TIMEOUT has passed since `since`.
+fn user_timed_out(t: &Tcb, since: u32, now: u32) -> bool {
+    t.user_timeout != 0 && now.wrapping_sub(since) >= t.user_timeout
+}
+
+/// The next timer, which TCP_USER_TIMEOUT counted from `since` may cut short
+/// (Linux tcp_clamp_rto_to_user_timeout()).
+fn arm_backoff(t: &mut Tcb, since: u32, now: u32) {
+    t.rto = (t.rto * 2).min(RTO_MAX);
+    let wait = match t.user_timeout {
+        0 => t.rto,
+        limit => t.rto.min(limit.saturating_sub(now.wrapping_sub(since)).max(1)),
+    };
+    t.rexmit_at = Some(now.wrapping_add(wait));
+}
+
 /// Linux tcp_retransmit_timer() and tcp_probe_timer().
 pub fn timeout(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
     t.rexmit_at = None;
     let orphan = !t.owned && t.listener == 0;
-    let limit = if orphan { ORPHAN_RETRIES } else { t.sysctl().retries2 };
+    let sysctl = t.sysctl();
+    let limit = match (orphan, sysctl.orphan_retries) {
+        (false, _) => sysctl.retries2,
+        (true, 0) if t.rto < RTO_MAX => ORPHAN_RETRIES,
+        (true, n) => n,
+    };
     let waiting = (t.una.wrapping_sub(t.tx_seq) as usize) < t.tx.len();
     if t.una == t.max_sent && !(t.wnd == 0 && waiting) {
+        t.zero_since = None;
         return;
     }
     if t.wnd == 0 && t.synced() {
         // Alive for as long as it answers, however long the window is zero.
-        if t.probes >= limit {
+        // TCP_USER_TIMEOUT counts all the same.
+        let since = *t.zero_since.get_or_insert(now);
+        if t.probes >= limit || user_timed_out(t, since, now) {
             return give_up(t, out);
         }
-        t.rto = (t.rto * 2).min(RTO_MAX);
-        t.rexmit_at = Some(now.wrapping_add(t.rto));
+        arm_backoff(t, since, now);
         t.nxt = t.una;
         t.rtt_sample = None;
         if waiting {
@@ -337,7 +360,10 @@ pub fn timeout(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
         return;
     }
     let lost = if !t.synced() {
-        t.retries >= SYN_RETRIES
+        let limit = if t.listener == 0 { sysctl.syn_retries } else { SYNACK_RETRIES };
+        t.retries >= limit || (t.retries != 0 && user_timed_out(t, t.lost_at, now))
+    } else if t.user_timeout != 0 {
+        t.retries != 0 && user_timed_out(t, t.lost_at, now)
     } else {
         t.retries != 0 && now.wrapping_sub(t.lost_at) >= model_timeout(limit)
     };
@@ -356,8 +382,8 @@ pub fn timeout(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
     t.dupacks = 0;
     t.nxt = t.una;
     t.rtt_sample = None;
-    t.rto = (t.rto * 2).min(RTO_MAX);
-    t.rexmit_at = Some(now.wrapping_add(t.rto));
+    let since = t.lost_at;
+    arm_backoff(t, since, now);
     output(t, now, out);
 }
 
@@ -377,7 +403,10 @@ pub fn keepalive(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
         idle
     } else if quiet < idle {
         idle - quiet
-    } else if t.probes >= k.count {
+    } else if match t.user_timeout {
+        0 => t.probes >= k.count,
+        _ => t.probes != 0 && user_timed_out(t, t.heard, now),
+    } {
         reset(t, out);
         return give_up(t, out);
     } else {

@@ -1006,3 +1006,7 @@ procfs_deleted_names 3
 procfs_sysctl_read_only 3
 notify_dir_open_close 4
 rlimit_cpu_kills 2505
+netns_tcp_sysctl_orphan_retries 8008
+netns_tcp_sysctl_syn_retries 3006
+netns_tcp_user_timeout 1708
+sock_tcp_user_timeout_window 1207

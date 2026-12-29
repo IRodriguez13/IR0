@@ -336,6 +336,9 @@ fn synchronized(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox<'_>) {
         if wnd > t.wnd {
             out.wake(t.waker);
         }
+        if wnd != 0 {
+            t.zero_since = None;
+        }
         t.wnd = wnd;
         t.wl1 = seg.seq;
         t.wl2 = seg.ack;

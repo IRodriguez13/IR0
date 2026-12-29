@@ -28,6 +28,7 @@ const TCP_KEEPIDLE: i32 = 4;
 const TCP_KEEPINTVL: i32 = 5;
 const TCP_KEEPCNT: i32 = 6;
 const TCP_QUICKACK: i32 = 12;
+const TCP_USER_TIMEOUT: i32 = 18;
 /// Linux include/net/tcp.h: the keepalive bounds and defaults.
 const MAX_TCP_KEEPIDLE: i32 = 32767;
 const MAX_TCP_KEEPINTVL: i32 = 32767;
@@ -46,6 +47,8 @@ struct TcpOpt {
     keep: Keep,
     /// SO_KEEPALIVE.
     keepalive: bool,
+    /// In ms, or 0.
+    user_timeout: i32,
 }
 
 impl TcpOpt {
@@ -55,12 +58,19 @@ impl TcpOpt {
             quickack: true,
             keep: Keep { idle: 0, interval: 0, count: 0 },
             keepalive: false,
+            user_timeout: 0,
         }
     }
 
     /// What the connection has to know of them.
     fn keep(&self) -> Option<Keep> {
         self.keepalive.then_some(self.keep)
+    }
+
+    /// Connection `id` has them from now on.
+    fn apply(&self, id: i32) {
+        tcp::set_keepalive(id, self.keep());
+        tcp::set_user_timeout(id, self.user_timeout as u32);
     }
 
     /// Linux do_tcp_setsockopt(). TCP_MAXSEG is not set yet: ENOPROTOOPT.
@@ -73,6 +83,8 @@ impl TcpOpt {
             TCP_KEEPIDLE => self.keep.idle = bounded(MAX_TCP_KEEPIDLE)? as u32,
             TCP_KEEPINTVL => self.keep.interval = bounded(MAX_TCP_KEEPINTVL)? as u32,
             TCP_KEEPCNT => self.keep.count = bounded(MAX_TCP_KEEPCNT)? as u8,
+            TCP_USER_TIMEOUT if v < 0 => return Err(EINVAL),
+            TCP_USER_TIMEOUT => self.user_timeout = v,
             _ => return Err(ENOPROTOOPT),
         }
         Ok(())
@@ -87,6 +99,7 @@ impl TcpOpt {
             TCP_KEEPIDLE => keep.idle as i32,
             TCP_KEEPINTVL => keep.interval as i32,
             TCP_KEEPCNT => keep.count.into(),
+            TCP_USER_TIMEOUT => self.user_timeout,
             TCP_MAXSEG => mss.map_or(TCP_MSS_DEFAULT, |m| i32::try_from(m).unwrap_or(i32::MAX)),
             _ => return Err(ENOPROTOOPT),
         };
@@ -321,7 +334,7 @@ impl<F: Family> Proto for TcpSock<F> {
                 s.local.ip = inet::source_for(sock.net(), dst);
             }
             s.remote = Endpoint { ip: dst, port: a.port };
-            tcp::set_keepalive(id, s.tcp.keep());
+            s.tcp.apply(id);
             s.conn = Some(id);
             s.state = St::SynSent;
             Ok(())
@@ -375,7 +388,7 @@ impl<F: Family> Proto for TcpSock<F> {
             c.reuseaddr = reuseaddr;
             // Linux sk_clone_lock(): the listener's tcp(7) options.
             c.tcp = opts;
-            tcp::set_keepalive(id, opts.keep());
+            opts.apply(id);
             inet::slot_insert(t, c).inspect_err(|_| tcp::close(id))
         })?;
         Ok(TcpSock { slot: child, family: PhantomData })
@@ -534,7 +547,7 @@ impl<F: Family> Proto for TcpSock<F> {
             IPPROTO_TCP => {
                 s.tcp.set(name, val)?;
                 if let Some(id) = s.conn {
-                    tcp::set_keepalive(id, s.tcp.keep());
+                    s.tcp.apply(id);
                 }
                 Ok(())
             }
@@ -547,7 +560,7 @@ impl<F: Family> Proto for TcpSock<F> {
         self.with_me(sock, |s| {
             s.tcp.keepalive = on;
             if let Some(id) = s.conn {
-                tcp::set_keepalive(id, s.tcp.keep());
+                s.tcp.apply(id);
             }
         });
     }

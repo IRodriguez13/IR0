@@ -41,6 +41,8 @@ static inline uint32_t ir0_host_to_be32(uint32_t value)
 #define TCP_SYSCTL_KEEPALIVE_INTVL	1U
 #define TCP_SYSCTL_KEEPALIVE_PROBES	2U
 #define TCP_SYSCTL_RETRIES2		3U
+#define TCP_SYSCTL_SYN_RETRIES		4U
+#define TCP_SYSCTL_ORPHAN_RETRIES	5U
 
 #define htons(n) ir0_host_to_be16((uint16_t)(n))
 #define ntohs(n) ir0_host_to_be16((uint16_t)(n))

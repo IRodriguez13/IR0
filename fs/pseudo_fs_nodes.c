@@ -425,6 +425,10 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)(uintptr_t)TCP_SYSCTL_KEEPALIVE_PROBES);
     pseudo_fs_register("/proc", "sys/net/ipv4/tcp_retries2", &proc_sys_net_ipv4_tcp_ops,
                        (void *)(uintptr_t)TCP_SYSCTL_RETRIES2);
+    pseudo_fs_register("/proc", "sys/net/ipv4/tcp_syn_retries", &proc_sys_net_ipv4_tcp_ops,
+                       (void *)(uintptr_t)TCP_SYSCTL_SYN_RETRIES);
+    pseudo_fs_register("/proc", "sys/net/ipv4/tcp_orphan_retries", &proc_sys_net_ipv4_tcp_ops,
+                       (void *)(uintptr_t)TCP_SYSCTL_ORPHAN_RETRIES);
     pseudo_fs_register("/proc", "sys/fs/mqueue/queues_max", &proc_sysctl_ops,
                        (void *)&proc_sys_fs_mqueue[0]);
     pseudo_fs_register("/proc", "sys/fs/mqueue/msg_max", &proc_sysctl_ops,

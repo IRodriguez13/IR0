@@ -23,7 +23,8 @@ use crate::errno::{
 };
 use crate::inet::{self, Ip};
 use crate::net::{Bytes, Dev, Net, NetId, NetRef};
-use crate::socket::{Waker, TCP_SYSCTL_KEEPALIVE_INTVL, TCP_SYSCTL_KEEPALIVE_PROBES, TCP_SYSCTL_KEEPALIVE_TIME, TCP_SYSCTL_RETRIES2};
+use crate::socket::{TCP_SYSCTL_KEEPALIVE_INTVL, TCP_SYSCTL_KEEPALIVE_PROBES, TCP_SYSCTL_KEEPALIVE_TIME};
+use crate::socket::{Waker, TCP_SYSCTL_ORPHAN_RETRIES, TCP_SYSCTL_RETRIES2, TCP_SYSCTL_SYN_RETRIES};
 use crate::sync::SpinLock;
 use crate::text::Text;
 use core::fmt::Write;
@@ -47,10 +48,13 @@ const WSCALE: u8 = 2;
 const RTO_INIT: u32 = 1000;
 const RTO_MIN: u32 = 200;
 const RTO_MAX: u32 = 120_000;
-/// Linux tcp_syn_retries 6, and tcp_orphan_retries(): 8 for a connection
-/// that no socket holds.
-const SYN_RETRIES: u8 = 6;
+/// Linux tcp_orphan_retries(): for a connection that no socket holds, when
+/// the sysctl is 0.
 const ORPHAN_RETRIES: u8 = 8;
+/// Linux TCP_SYNACK_RETRIES: for a connection of a listener.
+const SYNACK_RETRIES: u8 = 5;
+/// The bounds of tcp_syn_retries (Linux MAX_TCP_SYNCNT).
+const SYN_RETRIES: core::ops::RangeInclusive<u8> = 1..=127;
 /// The longest time in seconds that is an int of ms (Linux INT_MAX / HZ).
 const KEEP_MAX_S: u32 = i32::MAX as u32 / 1000;
 /// Linux TCP_TIMEWAIT_LEN and tcp_fin_timeout: 60 s.
@@ -147,6 +151,10 @@ pub struct Tcb {
     /// SO_KEEPALIVE, and when to look at it next.
     keep: Option<Keep>,
     keep_at: Option<u32>,
+    /// TCP_USER_TIMEOUT in ms, or 0, and since when a window of zero is
+    /// probed (Linux icsk_user_timeout, icsk_probes_tstamp).
+    user_timeout: u32,
+    zero_since: Option<u32>,
 }
 
 /// TCP_KEEPIDLE and TCP_KEEPINTVL, in seconds, and TCP_KEEPCNT; 0 in a
@@ -183,11 +191,13 @@ impl Keep {
 pub struct Sysctl {
     pub keep: Keep,
     pub retries2: u8,
+    pub syn_retries: u8,
+    pub orphan_retries: u8,
 }
 
 impl Sysctl {
     pub const fn new() -> Self {
-        Self { keep: Keep { idle: 7200, interval: 75, count: 9 }, retries2: 15 }
+        Self { keep: Keep { idle: 7200, interval: 75, count: 9 }, retries2: 15, syn_retries: 6, orphan_retries: 0 }
     }
 }
 
@@ -199,6 +209,8 @@ pub fn sysctl_show(net: &Net, which: u32, out: &mut Text<'_>) -> Result {
         TCP_SYSCTL_KEEPALIVE_INTVL => s.keep.interval,
         TCP_SYSCTL_KEEPALIVE_PROBES => s.keep.count.into(),
         TCP_SYSCTL_RETRIES2 => s.retries2.into(),
+        TCP_SYSCTL_SYN_RETRIES => s.syn_retries.into(),
+        TCP_SYSCTL_ORPHAN_RETRIES => s.orphan_retries.into(),
         _ => return Err(EINVAL),
     };
     writeln!(out, "{v}").map_err(|_| EINVAL)
@@ -216,6 +228,9 @@ pub fn sysctl_store(net: &Net, which: u32, text: &[u8]) -> Result {
         TCP_SYSCTL_KEEPALIVE_INTVL => s.keep.interval = time?,
         TCP_SYSCTL_KEEPALIVE_PROBES => s.keep.count = count?,
         TCP_SYSCTL_RETRIES2 => s.retries2 = count?,
+        TCP_SYSCTL_SYN_RETRIES if !SYN_RETRIES.contains(&count?) => return Err(EINVAL),
+        TCP_SYSCTL_SYN_RETRIES => s.syn_retries = count?,
+        TCP_SYSCTL_ORPHAN_RETRIES => s.orphan_retries = count?,
         _ => return Err(EINVAL),
     }
     Ok(())
@@ -341,6 +356,8 @@ impl Tcb {
             probes: 0,
             keep: None,
             keep_at: None,
+            user_timeout: 0,
+            zero_since: None,
         }
     }
 
@@ -814,6 +831,13 @@ pub fn set_keepalive(id: i32, keep: Option<Keep>) {
         _ => {}
     }
     t.keep = keep;
+}
+
+/// TCP_USER_TIMEOUT: its timers see it the next time.
+pub fn set_user_timeout(id: i32, ms: u32) {
+    if let Ok(t) = STATE.lock().get(id) {
+        t.user_timeout = ms;
+    }
 }
 
 /// Linux tcp_shutdown(SEND_SHUTDOWN): a FIN after the queued data.

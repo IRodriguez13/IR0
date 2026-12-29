@@ -67,6 +67,10 @@
 #define ECHO_PORT 7077
 #define MCAST_PORT 7078
 #define KEEP_WAIT_S 10
+#define TCP_USER_TIMEOUT_ 18
+/* Longer than one retry (600 ms), and until the next of the default 8. */
+#define ORPHAN_GONE_MS 2000
+#define ORPHAN_WAIT_S 3
 #define KEEP_ALIVE_MS 3500
 #define KEEP_CHILD_MS 20000L
 #define LOSSY_BYTES (1U << 20)
@@ -917,14 +921,38 @@ enum gone_by
 	GONE_KEEP_OPTIONS,	/* SO_KEEPALIVE and TCP_KEEP* */
 	GONE_KEEP_SYSCTL,	/* SO_KEEPALIVE and tcp_keepalive_* */
 	GONE_RETRIES2,		/* data without an answer, and tcp_retries2 */
+	GONE_USER_TIMEOUT,	/* data without an answer, and TCP_USER_TIMEOUT */
+	GONE_SYN_RETRIES,	/* a new connection, and tcp_syn_retries */
+	GONE_ORPHAN_DEFAULT,	/* a closed one, */
+	GONE_ORPHAN_RETRIES,	/* and tcp_orphan_retries */
 };
+
+/*
+ * What is written to a peer that is gone, by @s that closes, comes once it is
+ * back, unless its retries ended before: does it?
+ */
+static int gone_orphan(long s, long c, long near, long far, const char *retries)
+{
+	struct timeval limit = { ORPHAN_WAIT_S, 0 };
+	char b;
+
+	if (S2(SYS_setns, near, 0) != 0 || tcp_sysctl_set("tcp_orphan_retries", retries) != 1 ||
+	    S3(SYS_write, s, "x", 1) != 1 || S1(SYS_close, s) != 0)
+		return 61;
+	rt_sleep_ms(ORPHAN_GONE_MS);
+	if (S2(SYS_setns, far, 0) != 0 || link_do(RTM_SETLINK_, "kb", 1, 0, 0) != 0 ||
+	    S5(SYS_setsockopt, c, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit)) != 0)
+		return 62;
+	return S3(SYS_read, c, &b, 1) == (retries[0] == '0' ? 1 : -EAGAIN) ? CHILD_OK : 63;
+}
 
 /* A TCP connection between two namespaces, one of which is then cut off. */
 static int gone_child(enum gone_by by)
 {
 	struct sockaddr_in a = veth_addr(2, ECHO_PORT);
 	struct timeval limit = { KEEP_WAIT_S, 0 };
-	int on = 1, count = 2;
+	int on = 1, count = 2, user_ms = 1500;
+	int keep = by == GONE_KEEP_OPTIONS || by == GONE_KEEP_SYSCTL;
 	char path[LINK_LEN];
 	long near, far, l, s, c, t0;
 	char b;
@@ -945,14 +973,16 @@ static int gone_child(enum gone_by by)
 		return 53;
 	s = S2(SYS_setns, near, 0) ? -1 : S3(SYS_socket, AF_INET, SOCK_STREAM, 0);
 	/* Set before there is a connection, as most programs do. */
-	if (by != GONE_RETRIES2 &&
-	    S5(SYS_setsockopt, s, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on)) != 0)
+	if (keep && S5(SYS_setsockopt, s, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on)) != 0)
 		return 54;
 	if (by == GONE_KEEP_SYSCTL && (tcp_sysctl_set("tcp_keepalive_time", "1\n") != 2 ||
 				       tcp_sysctl_set("tcp_keepalive_intvl", "1") != 1 ||
 				       tcp_sysctl_set("tcp_keepalive_probes", "2") != 1))
 		return 59;
 	if (by == GONE_RETRIES2 && tcp_sysctl_set("tcp_retries2", "2") != 1)
+		return 59;
+	if (by == GONE_USER_TIMEOUT && S5(SYS_setsockopt, s, IPPROTO_TCP, TCP_USER_TIMEOUT_,
+					  &user_ms, sizeof(user_ms)) != 0)
 		return 59;
 	if (by == GONE_KEEP_OPTIONS && (
 	    S5(SYS_setsockopt, s, IPPROTO_TCP, 4 /* TCP_KEEPIDLE */, &on, sizeof(on)) != 0 ||
@@ -962,7 +992,7 @@ static int gone_child(enum gone_by by)
 	if (S3(SYS_connect, s, &a, sizeof(a)) != 0 || (c = S3(SYS_accept, l, 0, 0)) < 0)
 		return 55;
 	/* The peer answers the probes: still there after more than their time. */
-	if (by != GONE_RETRIES2)
+	if (keep)
 		rt_sleep_ms(KEEP_ALIVE_MS);
 	if (S6(SYS_recvfrom, s, &b, 1, MSG_DONTWAIT, 0, 0) != -EAGAIN)
 		return 56;
@@ -970,10 +1000,21 @@ static int gone_child(enum gone_by by)
 	if (S2(SYS_setns, far, 0) != 0 || link_down("kb") != 0 ||
 	    S5(SYS_setsockopt, s, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit)) != 0)
 		return 57;
-	if (by == GONE_RETRIES2 && S3(SYS_write, s, "x", 1) != 1)
+	if (by == GONE_ORPHAN_DEFAULT || by == GONE_ORPHAN_RETRIES)
+		return gone_orphan(s, c, near, far, by == GONE_ORPHAN_DEFAULT ? "0" : "1");
+	if ((by == GONE_RETRIES2 || by == GONE_USER_TIMEOUT) && S3(SYS_write, s, "x", 1) != 1)
 		return 60;
 	t0 = rt_now_ms();
-	l = S3(SYS_read, s, &b, 1);
+	if (by == GONE_SYN_RETRIES)
+	{
+		if (S2(SYS_setns, near, 0) != 0 || tcp_sysctl_set("tcp_syn_retries", "1") != 1)
+			return 59;
+		s = S3(SYS_socket, AF_INET, SOCK_STREAM, 0);
+		l = S5(SYS_setsockopt, s, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit)) ? -1 :
+		    S3(SYS_connect, s, &a, sizeof(a));
+	}
+	else
+		l = S3(SYS_read, s, &b, 1);
 	rt_diag("read=", l);
 	rt_diag("after ms=", rt_now_ms() - t0);
 	return l == -ETIMEDOUT ? CHILD_OK : 58;
@@ -1007,10 +1048,14 @@ static int tcp_sysctl_child(void)
 	if (S1(SYS_unshare, CONF_CLONE_NEWNET) != 0)
 		return 50;
 	if (!tcp_sysctl_is("tcp_keepalive_time", "7200\n") || !tcp_sysctl_is("tcp_keepalive_intvl", "75\n") ||
-	    !tcp_sysctl_is("tcp_keepalive_probes", "9\n") || !tcp_sysctl_is("tcp_retries2", "15\n"))
+	    !tcp_sysctl_is("tcp_keepalive_probes", "9\n") || !tcp_sysctl_is("tcp_retries2", "15\n") ||
+	    !tcp_sysctl_is("tcp_syn_retries", "6\n") || !tcp_sysctl_is("tcp_orphan_retries", "0\n"))
 		return 51;
 	if (tcp_sysctl_set("tcp_retries2", "256") != -EINVAL ||
 	    tcp_sysctl_set("tcp_keepalive_probes", "256") != -EINVAL ||
+	    tcp_sysctl_set("tcp_syn_retries", "0") != -EINVAL ||
+	    tcp_sysctl_set("tcp_syn_retries", "128") != -EINVAL ||
+	    tcp_sysctl_set("tcp_orphan_retries", "256") != -EINVAL ||
 	    tcp_sysctl_set("tcp_keepalive_time", "2147483648") != -EINVAL ||
 	    tcp_sysctl_set("tcp_keepalive_intvl", "x") != -EINVAL)
 		return 52;
@@ -1052,6 +1097,62 @@ int netns_tcp_sysctl_keepalive(void)
 int netns_tcp_sysctl_retries2(void)
 {
 	return gone_case(GONE_RETRIES2);
+}
+
+int netns_tcp_user_timeout(void)
+{
+	return gone_case(GONE_USER_TIMEOUT);
+}
+
+int netns_tcp_sysctl_syn_retries(void)
+{
+	return gone_case(GONE_SYN_RETRIES);
+}
+
+int netns_tcp_sysctl_orphan_retries(void)
+{
+	EXPECT(gone_case(GONE_ORPHAN_DEFAULT), CONF_PASS);
+	return gone_case(GONE_ORPHAN_RETRIES);
+}
+
+/* A peer that lives and does not read: TCP_USER_TIMEOUT ends that too. */
+int sock_tcp_user_timeout_window(void)
+{
+	struct sockaddr_in a = { 0 };
+	static uint8_t buf[4096];
+	unsigned int len = sizeof(a), vlen = sizeof(int);
+	int ms = 1000, bad = -1, v = -1;
+	long l, s, c, r;
+
+	a.sin_family = AF_INET;
+	a.sin_addr.s_addr = __builtin_bswap32(0x7F000001U);
+	OK(l, S3(SYS_socket, AF_INET, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_bind, l, &a, sizeof(a)), 0);
+	EXPECT(S2(SYS_listen, l, 1), 0);
+	EXPECT(S3(SYS_getsockname, l, &a, &len), 0);
+	OK(s, S3(SYS_socket, AF_INET, SOCK_STREAM, 0));
+	EXPECT(S5(SYS_getsockopt, s, IPPROTO_TCP, TCP_USER_TIMEOUT_, &v, &vlen), 0);
+	EXPECT(v, 0);
+	EXPECT(S5(SYS_setsockopt, s, IPPROTO_TCP, TCP_USER_TIMEOUT_, &bad, sizeof(bad)), -EINVAL);
+	EXPECT(S5(SYS_setsockopt, s, IPPROTO_TCP, TCP_USER_TIMEOUT_, &ms, sizeof(ms)), 0);
+	EXPECT(S5(SYS_getsockopt, s, IPPROTO_TCP, TCP_USER_TIMEOUT_, &v, &vlen), 0);
+	EXPECT(v, ms);
+	EXPECT(S3(SYS_connect, s, &a, sizeof(a)), 0);
+	OK(c, S3(SYS_accept, l, 0, 0));
+	do
+		r = S6(SYS_sendto, s, buf, sizeof(buf), MSG_DONTWAIT, 0, 0);
+	while (r > 0);
+	EXPECT(r, -EAGAIN);
+	for (long t = 0; r == -EAGAIN && t < KEEP_WAIT_S * 1000; t += POLL_STEP_MS)
+	{
+		rt_sleep_ms(POLL_STEP_MS);
+		r = S6(SYS_sendto, s, buf, 1, MSG_DONTWAIT, 0, 0);
+	}
+	EXPECT(r, -ETIMEDOUT);
+	S1(SYS_close, c);
+	S1(SYS_close, s);
+	S1(SYS_close, l);
+	return CONF_PASS;
 }
 
 struct lossy_ll
