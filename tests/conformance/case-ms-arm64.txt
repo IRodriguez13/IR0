@@ -382,6 +382,7 @@ mm_mmap_closed_fd_ebadf 44
 mm_mmap_dev_zero 118
 mm_mmap_einval 68
 mm_mmap_file_private 115
+mm_mmap_file_again 200
 mm_mmap_file_shared 132
 mm_mmap_fixed_over_kernel_pages_is_harmless 50
 mm_mmap_fixed_replaces 113
@@ -512,6 +513,8 @@ procfs_loadavg_runqueue 11700
 procfs_maps_whole 64
 procfs_meminfo_dirty_goes 1458
 procfs_meminfo_shmem 101
+procfs_meminfo_unmapped_goes 3000
+procfs_meminfo_unmapped_stays 600
 procfs_meminfo_vs_sysinfo 75
 procfs_mountinfo 46
 procfs_net_pnp 27

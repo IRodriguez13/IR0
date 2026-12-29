@@ -84,7 +84,7 @@ struct super_block
  * icache_lock (fs/inode.c) guards i_state and the hash, and the last reference
  * goes under it: what the hash holds has one. super_block.s_ops_lock or the filesystem's own locks
  * guard the backend data and i_private; i_mapping belongs to
- * mm/filemap, which holds one reference while it is set.
+ * mm/filemap, which holds one reference while the file is mapped.
  */
 struct inode
 {

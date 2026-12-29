@@ -764,6 +764,58 @@ int mm_mmap_file_shared(void)
 	return CONF_PASS;
 }
 
+/*
+ * What is done to a file between two mappings of it, the second one sees:
+ * stores of the first, writes, a truncation, and another file of that name.
+ */
+int mm_mmap_file_again(void)
+{
+	static char page[PG];
+	volatile char *p;
+	char c = 0;
+	long fd;
+	long a;
+
+	rt_fill(page, 'a', sizeof(page));
+	OK(fd, conf_creat("f", ""));
+	EXPECT(S3(SYS_write, fd, page, PG), PG);
+	EXPECT(S3(SYS_write, fd, page, PG), PG);
+	OK(a, S6(SYS_mmap, 0, 2 * PG, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+	p = (volatile char *)a;
+	p[1] = 'S';
+	p[PG + 1] = 'T';
+	EXPECT(S2(SYS_munmap, a, 2 * PG), 0);
+	EXPECT(S4(SYS_pread64, fd, &c, 1, 1), 1);
+	CHECK(c == 'S');
+
+	EXPECT(S4(SYS_pwrite64, fd, "w", 1, 2), 1);
+	OK(a, S6(SYS_mmap, 0, 2 * PG, PROT_READ, MAP_SHARED, fd, 0));
+	p = (volatile char *)a;
+	CHECK(p[0] == 'a' && p[1] == 'S' && p[2] == 'w' && p[PG + 1] == 'T');
+	EXPECT(S2(SYS_munmap, a, 2 * PG), 0);
+
+	/* Shorter and longer again: zeros, in the page it ended in too. */
+	EXPECT(S2(SYS_ftruncate, fd, 2), 0);
+	EXPECT(S2(SYS_ftruncate, fd, 3 * PG), 0);
+	EXPECT(S4(SYS_pwrite64, fd, "e", 1, 3 * PG), 1);
+	OK(a, S6(SYS_mmap, 0, 4 * PG, PROT_READ, MAP_PRIVATE, fd, 0));
+	p = (volatile char *)a;
+	CHECK(p[0] == 'a' && p[1] == 'S' && p[2] == 0 && p[PG + 1] == 0);
+	CHECK(p[2 * PG] == 0 && p[3 * PG] == 'e' && p[3 * PG + 1] == 0);
+	EXPECT(S2(SYS_munmap, a, 4 * PG), 0);
+
+	/* The next file may get the same inode number, not these pages. */
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "f", 0), 0);
+	OK(fd, conf_creat("f", "new"));
+	OK(a, S6(SYS_mmap, 0, PG, PROT_READ, MAP_SHARED, fd, 0));
+	p = (volatile char *)a;
+	CHECK(p[0] == 'n' && p[2] == 'w' && p[3] == 0);
+	EXPECT(S2(SYS_munmap, a, PG), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
 int mm_mmap_access_mode(void)
 {
 	long fd;

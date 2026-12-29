@@ -237,6 +237,7 @@ static void inode_evict(struct inode *inode)
 	unsigned long flags;
 	int unmounted;
 
+	filemap_evict(inode);
 	sb_ops_begin(sb);
 	if ((inode->i_state & I_ORPHAN) && sop->evict_inode)
 		sop->evict_inode(inode);

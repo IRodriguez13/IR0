@@ -64,6 +64,7 @@
 #include <ir0/boot_params.h>
 #include <ir0/boot_port.h>
 #include <ir0/buffer.h>
+#include <ir0/filemap.h>
 #include <ir0/direct_map.h>
 #include <ir0/devfs.h>
 #include <ir0/vdso.h>
@@ -393,6 +394,7 @@ static void handoff_init_loaded(void *context, long init_pid)
 		      (int)init_pid);
 	klog_smoke("INIT_EXEC_LOADED_OK");
 	buffer_init();
+	filemap_init();
 #if CONFIG_ENABLE_NETWORKING
 	net_rx_start();
 	ip_auto_config();

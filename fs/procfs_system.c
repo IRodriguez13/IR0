@@ -11,6 +11,7 @@
 #include "procfs_internal.h"
 #include "vfs_internal.h"
 #include <ir0/buffer.h>
+#include <ir0/filemap.h>
 #include <ir0/capability.h>
 #include <ir0/inode.h>
 #include <ir0/mutex.h>
@@ -103,7 +104,8 @@ int proc_meminfo_read(char *buf, size_t count)
 		       "Slab:           %llu kB\n",
 		       (unsigned long long)(total_frames * page_kb),
 		       (unsigned long long)(free_frames * page_kb),
-		       (unsigned long long)((free_frames + nr_clean_buffer_pages()) *
+		       (unsigned long long)((free_frames + nr_clean_buffer_pages() +
+					     nr_idle_file_pages()) *
 					    page_kb),
 		       (unsigned long long)(nr_buffer_pages() * page_kb),
 		       (unsigned long long)(global_node_page_state(NR_FILE_PAGES) * page_kb),

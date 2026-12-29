@@ -771,6 +771,96 @@ int procfs_vm_drop_caches(void)
 }
 
 /*
+ * The pages of a file stay Cached when its last mapping goes, for the next
+ * one, and count as available; drop_caches gives them back, and so does the
+ * end of the file.
+ */
+int procfs_meminfo_unmapped_stays(void)
+{
+	static char chunk[64 * 1024];
+	const long size = 32 * (long)sizeof(chunk);
+	long before, after, fd, a, i;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	OK(fd, conf_creat("mapme", ""));
+	for (i = 0; i < 32; i++)
+		EXPECT(S3(SYS_write, fd, chunk, sizeof(chunk)), (long)sizeof(chunk));
+	EXPECT(S1(SYS_fsync, fd), 0);
+	EXPECT(drop_caches("1"), 1);
+	OK(before, meminfo("Cached:"));
+	OK(a, S6(SYS_mmap, 0, size, PROT_READ, MAP_SHARED, fd, 0));
+	for (i = 0; i < size; i += 4096)
+		(void)*(volatile char *)(a + i);
+	EXPECT(S2(SYS_munmap, a, size), 0);
+	OK(after, meminfo("Cached:"));
+	rt_diag("cached_kb_more=", after - before);
+	CHECK(after - before >= size / 1024 - 256);
+	CHECK(meminfo("MemAvailable:") >= meminfo("MemFree:") + size / 1024 - 256);
+	EXPECT(drop_caches("1"), 1);
+	CHECK(meminfo("Cached:") <= after - size / 1024 + 256);
+
+	/* And when the file goes. */
+	OK(a, S6(SYS_mmap, 0, size, PROT_READ, MAP_SHARED, fd, 0));
+	for (i = 0; i < size; i += 4096)
+		(void)*(volatile char *)(a + i);
+	EXPECT(S2(SYS_munmap, a, size), 0);
+	OK(after, meminfo("Cached:"));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "mapme", 0), 0);
+	CHECK(meminfo("Cached:") <= after - size / 1024 + 256);
+	return CONF_PASS;
+}
+
+/*
+ * Pages of files that nobody maps are memory to be had: a program gets more
+ * than is free, with nobody killed.
+ */
+int procfs_meminfo_unmapped_goes(void)
+{
+	long free_kb, cached, a, fd, i, size, pid;
+	int status;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	EXPECT(drop_caches("1"), 1);
+	OK(free_kb, meminfo("MemFree:"));
+	if (free_kb > 1024 * 1024)
+		return CONF_TCONF;
+	size = (free_kb / 2 * 1024) & ~4095L;
+	OK(fd, conf_creat("holes", ""));
+	EXPECT(S2(SYS_ftruncate, fd, size), 0);
+	OK(a, S6(SYS_mmap, 0, size, PROT_READ, MAP_SHARED, fd, 0));
+	for (i = 0; i < size; i += 4096)
+		(void)*(volatile char *)(a + i);
+	EXPECT(S2(SYS_munmap, a, size), 0);
+	OK(cached, meminfo("Cached:"));
+	CHECK(cached >= size / 1024);
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		/* Three quarters of what was free: half of it is in the cache. */
+		size = size / 2 * 3;
+		a = S6(SYS_mmap, 0, size, PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (a < 0)
+			S1(SYS_exit, 2);
+		for (i = 0; i < size; i += 4096)
+			*(volatile char *)(a + i) = 1;
+		S1(SYS_exit, meminfo("Cached:") < cached ? 0 : 1);
+	}
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT(status, 0);
+	/* What it took from is whole for the next mapping. */
+	OK(a, S6(SYS_mmap, 0, 4096, PROT_READ, MAP_SHARED, fd, 0));
+	CHECK(*(volatile char *)a == 0);
+	EXPECT(S2(SYS_munmap, a, 4096), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/*
  * The pages of a memfd are Shmem, and Cached, while it holds them, and
  * leave both when it is closed (Linux NR_SHMEM, NR_FILE_PAGES).
  */

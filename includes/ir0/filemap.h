@@ -29,9 +29,10 @@ struct mmap_region;
  * truncate() update them, so mappings and file I/O see the same bytes. Access
  * past the end of the file raises SIGBUS. The pages that shared mappings
  * stored to are written back by msync(), fsync() and sync() and when the last
- * mapping goes, which drops the cache. The cache belongs to the file's inode
- * (inode->i_mapping) and holds a reference on it, so every name of a file
- * shares one cache and a mapped file outlives its names.
+ * mapping goes. Then they stay for the next mapping, until memory is short or
+ * the inode goes. The cache belongs to the file's inode (inode->i_mapping),
+ * and mappings hold a reference on it, so every name of a file shares one
+ * cache and a mapped file outlives its names.
  */
 
 /* The mmap operation of regular files (Linux generic_file_mmap()). */
@@ -42,7 +43,7 @@ void filemap_writeback_all(void);
 
 /*
  * VFS hooks, called with its i_data_sem after a backend read, write or
- * truncate of @inode's file succeeded; a NULL @inode has no cache.
+ * truncate of @inode's file succeeded.
  */
 void filemap_sync_read(struct inode *inode, void *buf, size_t done,
 		       off_t offset);
@@ -54,5 +55,9 @@ void filemap_sync_truncate(struct inode *inode, size_t length);
  * leave every mapping (Linux truncate_pagecache()).
  */
 void filemap_unmap_truncated(struct inode *inode, size_t length);
-/* Any cache exists: I/O by name must look for the file's inode. */
-int filemap_active(void);
+/* @inode goes, with nobody that uses it: its pages too. */
+void filemap_evict(struct inode *inode);
+/* Clean pages of files that nobody maps: memory that can be had at once. */
+uint64_t nr_idle_file_pages(void);
+/* At boot: the pages above are given back when memory is short. */
+void filemap_init(void);
