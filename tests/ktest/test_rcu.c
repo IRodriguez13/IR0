@@ -80,6 +80,12 @@ void ktest_rcu(void)
 		call_rcu(&heads[i], count_call);
 	KASSERT(calls_reach(CALLBACKS));
 
+	atomic_set(&calls, 0);
+	for (i = 0; i < CALLBACKS; i++)
+		call_rcu(&heads[i], count_call);
+	rcu_barrier();
+	KASSERT_EQ(atomic_read(&calls), CALLBACKS);
+
 	if (others)
 	{
 		atomic_set(&calls, 0);

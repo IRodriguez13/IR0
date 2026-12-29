@@ -17,6 +17,7 @@
 #include <ir0/ktm/klog.h>
 #include <ir0/serial_io.h>
 #include <ir0/process.h>
+#include <ir0/rcupdate.h>
 #include <stddef.h>
 
 int _ktest_failed;
@@ -297,6 +298,8 @@ int kernel_test_run_all(void)
 			klog_print(" # SKIP need process\n");
 			continue;
 		}
+		/* Memory that RCU still has to free is not of this test. */
+		rcu_barrier();
 		tc->fn();
 		/* KTAP: ok N - name / not ok N - name */
 		if (_ktest_failed) {

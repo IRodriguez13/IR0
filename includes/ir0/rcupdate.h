@@ -61,6 +61,11 @@ static inline int rcu_read_lock_held(void)
 void call_rcu(struct rcu_head *head, void (*func)(struct rcu_head *head));
 /* Sleep until every reader of now has ended. */
 void synchronize_rcu(void);
+/*
+ * Sleep until the callbacks queued before now, on any CPU, have run (Linux
+ * rcu_barrier()): what they free is free.
+ */
+void rcu_barrier(void);
 
 /* The tick of this CPU, with interrupts off. */
 void rcu_tick(void);

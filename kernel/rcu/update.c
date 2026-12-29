@@ -14,7 +14,9 @@
 #include <ir0/rcupdate.h>
 #include <ir0/completion.h>
 #include <ir0/cpu.h>
+#include <ir0/mutex.h>
 #include <ir0/oops.h>
+#include <ir0/smp.h>
 #include <ir0/spinlock.h>
 
 /* Callbacks of one tick, or a part of those that wait if they are many. */
@@ -200,4 +202,70 @@ void synchronize_rcu(void)
 	init_completion(&rs.done);
 	call_rcu(&rs.head, wakeme_after_rcu);
 	wait_for_completion(&rs.done);
+}
+
+struct rcu_barrier_wait
+{
+	struct rcu_head heads[NR_CPUS];
+	atomic_t left;
+	struct completion done;
+};
+
+static struct rcu_barrier_wait rcu_barrier_wait;
+static DEFINE_MUTEX(rcu_barrier_mutex);
+
+static void rcu_barrier_callback(struct rcu_head *head)
+{
+	(void)head;
+	if (atomic_add_return(-1, &rcu_barrier_wait.left) == 0)
+		complete(&rcu_barrier_wait.done);
+}
+
+/* The callbacks of a CPU run in order: this one after those there are. */
+static void rcu_barrier_queue(void *unused)
+{
+	(void)unused;
+	atomic_add(1, &rcu_barrier_wait.left);
+	call_rcu(&rcu_barrier_wait.heads[cpu_id()], rcu_barrier_callback);
+}
+
+/* The callbacks of the only CPU, which has no reader: they need not wait. */
+static void rcu_run_all(void)
+{
+	struct rcu_data *rdp = &rcu_data[cpu_id()];
+	unsigned long flags = irq_save();
+
+	rcu_list_splice(&rdp->done, &rdp->wait);
+	rcu_list_splice(&rdp->done, &rdp->next);
+	while (rdp->done.first)
+	{
+		rcu_run_done(rdp);
+		rcu_list_splice(&rdp->done, &rdp->next);
+	}
+	irq_restore(flags);
+}
+
+void rcu_barrier(void)
+{
+	unsigned long flags;
+
+	if (rcu_read_lock_held())
+		panic("rcu_barrier: in a reader, which it would wait for");
+	if (cpu_online_mask() == 1ULL << cpu_id())
+	{
+		rcu_run_all();
+		return;
+	}
+	mutex_lock(&rcu_barrier_mutex);
+	/* Dropped below, once every CPU has its callback. */
+	atomic_set(&rcu_barrier_wait.left, 1);
+	init_completion(&rcu_barrier_wait.done);
+	smp_call_function_many(cpu_online_mask() & ~(1ULL << cpu_id()),
+			       rcu_barrier_queue, NULL, 1);
+	flags = irq_save();
+	rcu_barrier_queue(NULL);
+	irq_restore(flags);
+	rcu_barrier_callback(NULL);
+	wait_for_completion(&rcu_barrier_wait.done);
+	mutex_unlock(&rcu_barrier_mutex);
 }
