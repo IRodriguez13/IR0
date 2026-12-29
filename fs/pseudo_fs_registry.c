@@ -472,9 +472,10 @@ int64_t pseudo_fs_ops_read(const pseudo_fs_ops_t *ops, void *ctx, char *buf,
 int64_t pseudo_fs_ops_write(const pseudo_fs_ops_t *ops, void *ctx,
 			    const char *buf, size_t count)
 {
-	if (!ops || !ops->write || !buf)
+	if (!ops || !buf)
 		return -EINVAL;
-	return ops->write(ctx, buf, count);
+	/* Linux proc_reg_write(): it opened, but there is nothing to write to. */
+	return ops->write ? ops->write(ctx, buf, count) : -EIO;
 }
 
 int pseudo_fs_ops_stat(const pseudo_fs_ops_t *ops, void *ctx, stat_t *st)

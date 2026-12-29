@@ -27,6 +27,8 @@
 #include <ir0/statfs.h>
 #include <string.h>
 
+#define PROC_SYS_PREFIX "/proc/sys/"
+
 static int proc_is_dir(const char *path)
 {
 	stat_t st;
@@ -109,7 +111,13 @@ static int procfs_open(struct inode *inode, struct vfs_file *f)
 		return ret;
 	if (vfs_mount_table_file(path))
 		vfs_mount_file_opened(f);
-	return (int)pseudo_fs_release_ops(ops, ctx, dynamic);
+	/* Not even root writes a value that is only to be read (proc_sys_permission()). */
+	if ((f->flags & IR0_O_ACCMODE) != IR0_O_RDONLY && !ops->write &&
+	    !proc_judges_opener(path) &&
+	    strncmp(path, PROC_SYS_PREFIX, sizeof(PROC_SYS_PREFIX) - 1) == 0)
+		ret = -EACCES;
+	(void)pseudo_fs_release_ops(ops, ctx, dynamic);
+	return ret;
 }
 
 static unsigned int procfs_poll(struct inode *inode, struct file *file,

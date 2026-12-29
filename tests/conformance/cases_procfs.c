@@ -3752,3 +3752,26 @@ int procfs_deleted_names(void)
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
+
+/*
+ * A value that is only to be read does not open to write, for root neither
+ * (proc_sys_permission()); another file of /proc does, and the write is EIO.
+ */
+int procfs_sysctl_read_only(void)
+{
+	long fd;
+
+	if (S0(SYS_getuid) != 0)
+		return CONF_TCONF;
+	ensure_proc();
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, "/proc/sys/kernel/osrelease",
+		      O_WRONLY, 0), EACCES);
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, "/proc/sys/kernel/overflowuid",
+		      O_RDWR, 0), EACCES);
+	OK(fd, S4(SYS_openat, AT_FDCWD, NR_OPEN_FILE, O_WRONLY, 0));
+	EXPECT(S1(SYS_close, fd), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/proc/version", O_WRONLY, 0));
+	EXPECT_ERR(S3(SYS_write, fd, "x", 1), EIO);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
