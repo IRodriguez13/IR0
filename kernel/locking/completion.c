@@ -27,6 +27,10 @@ void reinit_completion(struct completion *x)
 	x->done = 0;
 }
 
+/*
+ * The wake is under the lock: @x may be on the stack of a waiter that is
+ * awake for another reason, and returns as soon as it can take the signal.
+ */
 static void completion_signal(struct completion *x, int all)
 {
 	unsigned long flags = ir0_spin_lock_irqsave(&x->wait.lock);
@@ -35,8 +39,8 @@ static void completion_signal(struct completion *x, int all)
 		x->done = COMPLETION_ALL;
 	else if (x->done != COMPLETION_ALL)
 		x->done++;
+	__wake_up_locked(&x->wait, 0);
 	ir0_spin_unlock_irqrestore(&x->wait.lock, flags);
-	wake_up(&x->wait);
 }
 
 void complete(struct completion *x)

@@ -83,6 +83,8 @@ void remove_wait_queue(wait_queue_head_t *wq, struct wait_queue_entry *entry);
  * interrupt context.
  */
 void __wake_up(wait_queue_head_t *wq, unsigned int key);
+/* The same, with the lock of @wq held (interrupts off). */
+void __wake_up_locked(wait_queue_head_t *wq, unsigned int key);
 
 /*
  * The object owning @wq is going away (Linux wake_up_pollfree()): wake

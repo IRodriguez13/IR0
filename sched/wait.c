@@ -127,15 +127,11 @@ void remove_wait_queue(wait_queue_head_t *wq, struct wait_queue_entry *entry)
  * The callbacks run under the queue lock, which is a leaf below the
  * scheduler locks wake_up_process() takes (D8 level 3 before 4 and 5).
  */
-void __wake_up(wait_queue_head_t *wq, unsigned int key)
+void __wake_up_locked(wait_queue_head_t *wq, unsigned int key)
 {
 	struct wait_queue_entry *entry;
 	struct wait_queue_entry *next;
-	unsigned long flags;
 
-	if (!wq)
-		return;
-	flags = ir0_spin_lock_irqsave(&wq->lock);
 	wq->seq++;
 	for (entry = wq->head; entry; entry = next)
 	{
@@ -143,6 +139,16 @@ void __wake_up(wait_queue_head_t *wq, unsigned int key)
 		if (entry->func(entry, key) && (entry->flags & WQ_FLAG_EXCLUSIVE))
 			break;
 	}
+}
+
+void __wake_up(wait_queue_head_t *wq, unsigned int key)
+{
+	unsigned long flags;
+
+	if (!wq)
+		return;
+	flags = ir0_spin_lock_irqsave(&wq->lock);
+	__wake_up_locked(wq, key);
 	ir0_spin_unlock_irqrestore(&wq->lock, flags);
 }
 
