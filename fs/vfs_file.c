@@ -99,7 +99,7 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
     char *name __free(putname) = __getname();
     if (!name)
         return -ENOMEM;
-    const struct super_block *sb = NULL;
+    struct super_block *sb = NULL;
     struct inode *dir = NULL;
     struct inode *inode = NULL;
     struct vfs_mount *mnt = NULL;
@@ -115,7 +115,6 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
     ret = vfs_validate_path(path);
     if (ret != 0)
         return ret;
-    vfs_fs_op_acquire();
     ret = vfs_path_walk(path, LOOKUP_FOLLOW | LOOKUP_PERM, &nd);
     if (ret == 0)
     {
@@ -134,8 +133,12 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
     if (ret == 0 && !sb->i_op->tmpfile)
         ret = -EOPNOTSUPP;
     if (ret == 0)
+    {
+        sb_ops_begin(sb);
         ret = sb->i_op->tmpfile(dir, S_IFREG | (mode & 07777 & ~cred->umask),
                                 &st);
+        sb_ops_end(sb);
+    }
     if (ret == 0)
     {
         inode = iget(dir->i_sb, dir, "", &st);
@@ -160,7 +163,6 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
                  (unsigned long)st.st_ino);
     }
     vfs_path_release(&nd);
-    vfs_fs_op_release();
     f = ret == 0 ? vfs_file_alloc(name, flags) : NULL;
     if (!f)
     {

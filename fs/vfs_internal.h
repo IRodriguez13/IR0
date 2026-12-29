@@ -25,29 +25,36 @@
 /* The room propagate_umount() works in. */
 #define PNODE_SCRATCH (2 * VFS_PATH_MAX)
 
-/* One fs_ops critical section at a time; recursive for the owner (vfs.c). */
-void vfs_fs_op_acquire(void);
-void vfs_fs_op_release(void);
+/*
+ * The mount tables and namespaces change under it (Linux namespace_lock()):
+ * one mount operation at a time, recursive for its owner. Before every lock of
+ * a filesystem or a directory. The unlock frees what was let go.
+ */
+void namespace_lock(void);
+void namespace_unlock(void);
 
 /*
- * "vfs_op_t op __free(vfs_op) = vfs_op_begin();" holds that section to the
+ * "namespace_t ns_held __free(namespace) = namespace_begin();" holds it to the
  * end of the scope: a public call looks up, checks and acts as one step.
  */
-typedef int vfs_op_t;
-DEFINE_FREE(vfs_op, vfs_op_t, if (_T) vfs_fs_op_release())
+typedef int namespace_t;
+DEFINE_FREE(namespace, namespace_t, if (_T) namespace_unlock())
 
-static inline vfs_op_t vfs_op_begin(void)
+static inline namespace_t namespace_begin(void)
 {
-	vfs_fs_op_acquire();
+	namespace_lock();
 	return 1;
 }
 
-/* The same for one call of a filesystem, unless it has its own locks. */
-void sb_ops_begin(const struct super_block *sb);
-void sb_ops_end(const struct super_block *sb);
+/*
+ * Around the calls of a filesystem: its super_block.s_ops_lock, unless it has
+ * its own locks. Recursive for its owner; before the locks of directories.
+ */
+void sb_ops_begin(struct super_block *sb);
+void sb_ops_end(struct super_block *sb);
 
 /*
- * Mount tables (vfs_mount.c) for fs/pnode.c; the fs-op lock is held.
+ * Mount tables (vfs_mount.c) for fs/pnode.c; the namespace is locked.
  */
 /* Every mount namespace. */
 extern struct mnt_namespace *mnt_ns_list;
@@ -82,15 +89,13 @@ struct vfs_mount *vfs_mount_copy(const struct vfs_mount *m);
 /* Let go of @m, in no table any more: it goes once nothing holds it. */
 void vfs_mount_drop(struct vfs_mount *m);
 /*
- * Something a detached mount or its filesystem was held by is gone:
- * vfs_reap() looks at the end of this operation. fs-op lock held.
+ * Something a detached mount or its filesystem was held by is gone: they are
+ * looked at again, now or by who has the namespace locked. Never waits.
  */
 void vfs_reap_later(void);
-/* Free what nothing holds; for vfs_fs_op_release() alone. */
-void vfs_reap(void);
 
 /*
- * Mounts and user namespaces (fs/mnt_userns.c); the fs-op lock is held.
+ * Mounts and user namespaces (fs/mnt_userns.c); the namespace is locked.
  */
 /* Over which one mounting a @ft takes CAP_SYS_ADMIN. */
 struct user_namespace *mount_user_ns(const struct file_system_type *ft);
@@ -119,7 +124,7 @@ int mount_too_revealing(const struct file_system_type *ft,
 bool vfs_dir_is_empty(struct dentry *root, const char *rel);
 
 /*
- * Mount propagation (fs/pnode.c, Linux fs/pnode.c); the fs-op lock is held.
+ * Mount propagation (fs/pnode.c, Linux fs/pnode.c); the namespace is locked.
  */
 int vfs_new_group_id(void);
 /*
@@ -142,7 +147,6 @@ void propagate_umount(struct vfs_mount *parent, const char *mountpoint,
 /* What @path, a mounted name, is called in its filesystem ("/" its root). */
 int vfs_path_in_fs(const char *path, char *out, size_t size);
 
-/* Backend calls under the fs-op lock, on the backend path (vfs.c). */
 /* Change what @ia names of the file @path, a symlink itself, and say so. */
 int vfs_setattr(const char *path, const struct iattr *ia);
 
@@ -151,8 +155,8 @@ int vfs_validate_path(const char *path);
 
 /*
  * Path walk (Linux fs/namei.c), vfs_namei.c. vfs_path_walk() resolves the
- * absolute @path one component at a time through the dentry cache, under
- * the fs-op lock: ".", "..", mount points and symlinks (at most
+ * absolute @path one component at a time through the dentry cache:
+ * ".", "..", mount points and symlinks (at most
  * VFS_MAXSYMLINKS per walk, then ELOOP). Every mounted filesystem has
  * inode_operations.lookup and a root dentry.
  */
@@ -268,7 +272,7 @@ int vfs_name_make(struct vfs_name *n, mode_t mode, dev_t rdev, const char *targe
 int vfs_name_init_owner(const struct vfs_name *n);
 /*
  * Cut the file @inode, called @path, at @length; the caller did the checks.
- * Pages mapped past the end stay: the caller drops the fs-op lock and calls
+ * Pages mapped past the end stay: the caller lets its locks go and calls
  * filemap_unmap_truncated().
  */
 int vfs_truncate_inode(const char *path, struct inode *inode, size_t length);

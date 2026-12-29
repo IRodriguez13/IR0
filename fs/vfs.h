@@ -156,7 +156,7 @@ struct vfs_mount {
 /*
  * Linux struct mnt_namespace: one mount table. clone(2) or unshare(2) with
  * CLONE_NEWNS copies the caller's; each copy shares the filesystems. The
- * fs-op lock guards the tables and the list of them.
+ * namespace_lock() guards the tables and the list of them.
  */
 #define MNT_FILTER_WORDS 16
 #define MNT_FILTER_BITS (MNT_FILTER_WORDS * 64)
@@ -336,12 +336,13 @@ struct vfs_mount *vfs_get_mounts(void);
 
 /*
  * Backing store of the page cache (mm/filemap): the inode's file, without
- * permission checks and without the cache itself. vfs_pagecache_lock() is
- * the fs-op lock: held, no VFS operation runs, and the calls nest under it.
+ * permission checks and without the cache itself. vfs_pagecache_lock() is what
+ * its filesystem needs around them, before the inode's i_data_sem: nothing
+ * where it has its own locks.
  */
 struct inode;
-void vfs_pagecache_lock(void);
-void vfs_pagecache_unlock(void);
+void vfs_pagecache_lock(struct inode *inode);
+void vfs_pagecache_unlock(struct inode *inode);
 int vfs_pagecache_read(struct inode *inode, void *buf, size_t count,
 		       off_t offset, size_t *done);
 int vfs_pagecache_write(struct inode *inode, const void *buf, size_t count,

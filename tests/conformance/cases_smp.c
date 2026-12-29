@@ -2549,6 +2549,21 @@ static long scale_op(int kind, int id, long fd, char *page)
 			return ret;
 		(void)S1(SYS_close, ret);
 		return S3(SYS_unlinkat, AT_FDCWD, name, 0);
+	case 6:
+		/* Its only mapping: the page is read from the file each time. */
+		ret = S6(SYS_mmap, 0, PG, PROT_READ, MAP_SHARED, fd, 0);
+		if (ret < 0)
+			return ret;
+		(void)*(volatile char *)ret;
+		return S2(SYS_munmap, ret, PG);
+	case 7:
+		ret = S4(SYS_openat, AT_FDCWD, "/proc/self/stat", O_RDONLY, 0);
+		if (ret < 0)
+			return ret;
+		fd = ret;
+		ret = S3(SYS_read, fd, page, PG);
+		(void)S1(SYS_close, fd);
+		return ret < 0 ? ret : 0;
 	default:
 		own[2] = name[5];
 		own[3] = '/';
@@ -2624,7 +2639,8 @@ static long scale_run(int kind, int workers, volatile long *shared)
 int smp_fs_scale(void)
 {
 	static const char *const names[] = { "read", "write", "stat", "open",
-					     "create", "create-own" };
+					     "create", "create-own", "map",
+					     "proc-stat" };
 	volatile long *shared;
 	long page;
 	int where;
@@ -2642,7 +2658,7 @@ int smp_fs_scale(void)
 				break;
 			EXPECT(S1(SYS_chdir, "ram"), 0);
 		}
-		for (kind = 0; kind < 6; kind++)
+		for (kind = 0; kind < 8 - where; kind++)
 		{
 			char line[128];
 

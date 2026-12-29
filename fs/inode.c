@@ -126,6 +126,7 @@ struct inode *iget(struct super_block *sb, struct inode *dir, const char *name,
 	fresh->i_mode = st->st_mode & S_IFMT;
 	refcount_set(&fresh->i_count, 1);
 	mutex_init(&fresh->i_mutex);
+	mutex_init(&fresh->i_map_mutex);
 	init_rwsem(&fresh->i_data_sem);
 	if (st->st_ino == 0)
 	{
@@ -202,16 +203,30 @@ int inode_users(const struct inode *inode)
 	return refcount_read(&inode->i_count);
 }
 
-void sb_ops_begin(const struct super_block *sb)
+/* For the calls on names and on data alike. */
+static void sb_lock_ops(struct super_block *sb)
 {
-	if (!sb->i_op->own_locks)
-		vfs_fs_op_acquire();
+	if (!mutex_is_held(&sb->s_ops_lock))
+		mutex_lock(&sb->s_ops_lock);
+	sb->s_ops_depth++;
 }
 
-void sb_ops_end(const struct super_block *sb)
+static void sb_unlock_ops(struct super_block *sb)
+{
+	if (--sb->s_ops_depth == 0)
+		mutex_unlock(&sb->s_ops_lock);
+}
+
+void sb_ops_begin(struct super_block *sb)
 {
 	if (!sb->i_op->own_locks)
-		vfs_fs_op_release();
+		sb_lock_ops(sb);
+}
+
+void sb_ops_end(struct super_block *sb)
+{
+	if (!sb->i_op->own_locks)
+		sb_unlock_ops(sb);
 }
 
 /* Linux evict(): an unlinked file goes with its last reference. */
@@ -228,21 +243,15 @@ static void inode_evict(struct inode *inode)
 	if (sop->free_inode)
 		sop->free_inode(inode);
 	sb_ops_end(sb);
-	/*
-	 * Until here the inode keeps @sb. The reaper wants the fs-op lock, so
-	 * the last reference never goes under a locked directory.
-	 */
+	/* Until here the inode keeps @sb. */
 	flags = ir0_spin_lock_irqsave(&icache_lock);
 	sb->s_inodes--;
 	if (inode->i_state & I_ORPHAN)
 		sb->s_orphans--;
 	unmounted = sb->s_detached;
 	ir0_spin_unlock_irqrestore(&icache_lock, flags);
-	if (!unmounted)
-		return;
-	vfs_fs_op_acquire();
-	vfs_reap_later();
-	vfs_fs_op_release();
+	if (unmounted)
+		vfs_reap_later();
 }
 
 void iput(struct inode *inode)
@@ -377,17 +386,17 @@ void inode_state_change(struct inode *inode, unsigned int set,
 	ir0_spin_unlock_irqrestore(&icache_lock, flags);
 }
 
-/* The fs-op lock too, for a filesystem that relies on it. */
+/* One call at a time, for a filesystem that relies on it. */
 static void inode_io_begin(struct inode *inode)
 {
 	if (!inode->i_sb->io_op->own_locks)
-		vfs_fs_op_acquire();
+		sb_lock_ops(inode->i_sb);
 }
 
 static void inode_io_end(struct inode *inode)
 {
 	if (!inode->i_sb->io_op->own_locks)
-		vfs_fs_op_release();
+		sb_unlock_ops(inode->i_sb);
 }
 
 /* Around a read of @inode: its data stays, and so does what the backend uses. */
@@ -538,7 +547,17 @@ int inode_fallocate(struct inode *inode, int mode, uint64_t offset, uint64_t len
 	return ret;
 }
 
-/* The page cache's own I/O: the fs-op lock and i_data_sem held. */
+/* The page cache's own I/O: vfs_pagecache_lock() and i_data_sem held. */
+void vfs_pagecache_lock(struct inode *inode)
+{
+	inode_io_begin(inode);
+}
+
+void vfs_pagecache_unlock(struct inode *inode)
+{
+	inode_io_end(inode);
+}
+
 int vfs_pagecache_read(struct inode *inode, void *buf, size_t count,
 		       off_t offset, size_t *done)
 {
@@ -572,14 +591,14 @@ static void inode_inc_version(struct inode *dir)
 }
 
 /*
- * Call one inode hook, under the fs-op lock unless the filesystem has its own.
+ * Call one inode hook, one at a time unless the filesystem has its own locks.
  * @none: what to return when the filesystem has no such hook, as the
  * vfs_*() of Linux fs/namei.c do. @changed: the directory whose names it
  * changes, or NULL.
  */
 #define INODE_CALL(inode, changed, table, field, none, ...)		\
 	do {								\
-		const struct super_block *sb;				\
+		struct super_block *sb;					\
 		__typeof__(sb->table->field(__VA_ARGS__)) ret;		\
 		if (!(inode) || !(inode)->i_sb)				\
 			return -EINVAL;					\
@@ -587,11 +606,11 @@ static void inode_inc_version(struct inode *dir)
 		if (!sb->table->field)					\
 			return none;					\
 		if (!sb->table->own_locks)				\
-			vfs_fs_op_acquire();				\
+			sb_lock_ops(sb);				\
 		ret = sb->table->field(__VA_ARGS__);			\
 		inode_inc_version(changed);				\
 		if (!sb->table->own_locks)				\
-			vfs_fs_op_release();				\
+			sb_unlock_ops(sb);				\
 		return ret;						\
 	} while (0)
 
@@ -755,7 +774,7 @@ int inode_rmdir(struct inode *dir, const char *name)
 int inode_rename(struct inode *old_dir, const char *old_name,
 		 struct inode *new_dir, const char *new_name)
 {
-	const struct super_block *sb;
+	struct super_block *sb;
 	int ret;
 
 	if (!old_dir || !new_dir || !old_name || !new_name)

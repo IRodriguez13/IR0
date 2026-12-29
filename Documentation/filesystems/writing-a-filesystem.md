@@ -103,8 +103,8 @@ by path with the helpers of `<ir0/libfs.h>`: `simple_name_lookup`,
   VFS then holds only the `i_data_sem` of the directory whose names change, or
   of the file whose data does, so give what several files share a lock of its
   own: free space, link counts, an index in memory. Two calls can be about the
-  same file under two names. Without `own_locks` each call also has the global
-  fs-op lock, which is slow and on its way out. `smp_link_storm`,
+  same file under two names. Without `own_locks` there is one
+  call at a time on the whole filesystem: right to start with, slow after. `smp_link_storm`,
   `smp_tree_storm` and `smp_fs_scale` are the cases to pass.
 - Not syscalls, `copy_to_user()`, the current process, nor another filesystem.
   `make arch-guard` fails on a reference to another one.

@@ -187,6 +187,7 @@ static int procfs_truncate(struct inode *inode, size_t length)
 }
 
 static const struct inode_operations procfs_inode_ops = {
+	.own_locks = true,
 	.lookup = simple_name_lookup,
 	.stat = procfs_stat,
 	.readdir = procfs_readdir,
@@ -194,6 +195,7 @@ static const struct inode_operations procfs_inode_ops = {
 };
 
 static const struct inode_io_operations procfs_io_ops = {
+	.own_locks = true,
 	.unlocked_read = true,
 	.open = procfs_open,
 	.poll = procfs_poll,

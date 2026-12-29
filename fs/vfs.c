@@ -7,7 +7,7 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: vfs.c
- * Description: VFS core — fs-op serialization, backend path
+ * Description: VFS core — backend path
  *              translation and the path helpers the vfs_*.c units
  *              share.
  */
@@ -27,40 +27,6 @@
 #include <ir0/process.h>
 #include <string.h>
 #include "vfs_internal.h"
-
-/*
- * One fs_ops critical section at a time. Recursive: vfs_open() ->
- * vfs_truncate(), vfs_utimens() -> vfs_stat(), by the same task. The depth
- * is the holder's; the boot context, before the first task, has no task.
- */
-static DEFINE_MUTEX(vfs_fs_op_lock);
-static int vfs_fs_op_depth;
-
-void vfs_fs_op_acquire(void)
-{
-	if (!mutex_is_held(&vfs_fs_op_lock))
-		mutex_lock(&vfs_fs_op_lock);
-	vfs_fs_op_depth++;
-}
-
-void vfs_fs_op_release(void)
-{
-	/* Nobody walks the mount tables any more: what was let go can go. */
-	if (vfs_fs_op_depth == 1)
-		vfs_reap();
-	if (--vfs_fs_op_depth == 0)
-		mutex_unlock(&vfs_fs_op_lock);
-}
-
-void vfs_pagecache_lock(void)
-{
-	vfs_fs_op_acquire();
-}
-
-void vfs_pagecache_unlock(void)
-{
-	vfs_fs_op_release();
-}
 
 /* ------------------------------------------------------------------ */
 /*  Internal helpers                                                   */

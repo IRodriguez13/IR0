@@ -42,7 +42,7 @@ There is no global. `current` is the `current_task` field of this CPU's `struct 
 - `swap_area_lock` (`mm/swap/swap.c`, 6) — swap-area table (bitmaps, reference counts, in-use counts, slot clusters and their lists).
 - `heap_lock` (`mm/alloc/allocator.c`, 7) — kernel heap free list and statistics. `kmalloc`, `kcalloc`, and `kfree` reach it through `heap_alloc` / `heap_free`.
 - `pmm_lock` (`mm/alloc/pmm.c`, 7, innermost) — frame bitmap, reference counts, and statistics.
-- `filemap_lock` (`mm/filemap/filemap.c`, 2b) — the page-cache list and ids; backend I/O runs without it, under the fs-op lock.
+- `filemap_lock` (`mm/filemap/filemap.c`, 2b) — the page-cache list, sizes and pages; I/O runs without it, with the `i_data_sem` of the file.
 
 ### drivers
 

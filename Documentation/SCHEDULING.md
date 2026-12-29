@@ -121,7 +121,7 @@ poll timeouts ([`kernel/time/clock_wait.c`](../kernel/time/clock_wait.c),
 `ir0_clock_wait_fire_due()` from `clock_tick()`), pipe I/O and close call
 `pipe_wake_all()`, the keyboard path wakes tty and stdin readers,
 `ir0_futex_wake()` wakes futex waiters (the waiter lives on the sleeper's
-kernel stack, Linux `futex_q`). Locks that may sleep (the VFS fs-op lock)
+kernel stack, Linux `futex_q`). Locks that may sleep (a mutex)
 queue the contender on a wait queue. `clock_sleep()` is the
 `msleep_interruptible()` of drivers; `udelay()` (`<ir0/delay.h>`) is the
 bounded hardware delay.

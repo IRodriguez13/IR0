@@ -41,7 +41,7 @@ void filemap_writeback(struct inode *inode);
 void filemap_writeback_all(void);
 
 /*
- * VFS hooks, called under the fs-op lock after a backend read, write or
+ * VFS hooks, called with its i_data_sem after a backend read, write or
  * truncate of @inode's file succeeded; a NULL @inode has no cache.
  */
 void filemap_sync_read(struct inode *inode, void *buf, size_t done,
@@ -50,7 +50,7 @@ void filemap_sync_write(struct inode *inode, const void *buf, size_t done,
 			off_t offset);
 void filemap_sync_truncate(struct inode *inode, size_t length);
 /*
- * After a truncation to @length, with no fs-op lock: the pages past the end
+ * After a truncation to @length, with none of the locks of the VFS: the pages past the end
  * leave every mapping (Linux truncate_pagecache()).
  */
 void filemap_unmap_truncated(struct inode *inode, size_t length);

@@ -46,7 +46,7 @@ struct pnode_event
 	struct pnode_copy **tail;
 };
 
-static int last_group_id; /* fs-op lock */
+static int last_group_id; /* namespace_lock() */
 
 int vfs_new_group_id(void)
 {

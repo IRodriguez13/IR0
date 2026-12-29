@@ -52,8 +52,8 @@ struct iattr {
  * file (i_ino) and what the filesystem keeps for it (i_private). A name is one
  * component of the directory inode it comes with, never "." or "..".
  *
- * All return 0 or a negative errno, called under the fs-op lock unless it
- * says otherwise, with the permissions checked. An operation left out fails
+ * All return 0 or a negative errno, one call at a time on a filesystem without
+ * own_locks unless it says otherwise, with the permissions checked. An operation left out fails
  * as in Linux with what each comment says. A filesystem must not depend on
  * syscalls or on the state of the process.
  */
@@ -87,7 +87,7 @@ struct inode_operations {
 	 * readdir, exclusive for what changes its names; of both directories in
 	 * a rename; of a directory that is removed, replaced or changes parent.
 	 * What files share in the filesystem has its own lock, taken inside.
-	 * Without it every call has the fs-op lock too.
+	 * Without it there is one call at a time on the filesystem.
 	 */
 	bool own_locks;
 	/*
@@ -188,7 +188,7 @@ struct inode_io_operations {
 	void (*read_done)(struct inode *inode, struct vfs_file *f);
 	/*
 	 * Give open(2) its descriptor, for a file whose open files are objects
-	 * of the filesystem (nsfs). Not under the fs-op lock.
+	 * of the filesystem (nsfs). Under no lock.
 	 */
 	int (*open_fd)(struct inode *inode, int flags);
 	/*

@@ -149,6 +149,7 @@ static unsigned int sysfs_poll(struct inode *inode, struct file *file,
 }
 
 static const struct inode_operations sysfs_inode_ops = {
+	.own_locks = true,
 	.lookup = simple_name_lookup,
 	.stat = sysfs_stat,
 	.readdir = sysfs_readdir,
@@ -156,6 +157,7 @@ static const struct inode_operations sysfs_inode_ops = {
 };
 
 static const struct inode_io_operations sysfs_io_ops = {
+	.own_locks = true,
 	.unlocked_read = true,
 	.open = sysfs_file_open,
 	.poll = sysfs_poll,

@@ -110,7 +110,7 @@ mm_struct_t *mm_create(void);
  * under mmap_lock held for writing (Linux mmap_write_lock()). Who only looks
  * at the regions may hold it for reading. The page fault handler and the
  * copies to and from user space take it, so its holder must do neither.
- * Order: the fs-op lock goes inside it.
+ * Order: the locks of the VFS go inside it.
  */
 static inline void mmap_write_lock(mm_struct_t *mm)
 {

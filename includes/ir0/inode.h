@@ -50,9 +50,12 @@ struct super_block
 	struct user_namespace *s_user_ns;
 	/* One rename between directories at a time: the tree stays one. */
 	struct mutex s_vfs_rename_mutex;
+	/* One call at a time, without own_locks; the depth is the holder's. */
+	struct mutex s_ops_lock;
+	int s_ops_depth;
 	atomic_t s_writers; /* through any mount, as vfs_mount.mnt_writers */
 	struct rcu_head s_rcu;
-	int s_detached; /* a mount of it left the tables (fs-op lock) */
+	int s_detached; /* a mount of it left the tables */
 	ino_t s_root_ino; /* the root directory; 0 for one without a number */
 	/* Generated files: the path of the root, NULL for "" (<ir0/libfs.h>). */
 	const char *s_root_name;
@@ -79,8 +82,8 @@ struct super_block
  * by (i_sb, i_ino). The backend stays the owner of the metadata.
  *
  * icache_lock (fs/inode.c) guards i_state and the hash, and the last reference
- * goes under it: what the hash holds has one. The fs-op
- * lock guards the backend data and i_private; i_mapping belongs to
+ * goes under it: what the hash holds has one. super_block.s_ops_lock or the filesystem's own locks
+ * guard the backend data and i_private; i_mapping belongs to
  * mm/filemap, which holds one reference while it is set.
  */
 struct inode
@@ -92,7 +95,7 @@ struct inode
 	atomic64_t i_version; /* a directory: how often its names changed */
 	atomic_t i_writecount; /* > 0: open for writing; < 0: running */
 	unsigned int i_state;
-	struct filemap *i_mapping;
+	struct filemap *i_mapping; /* made and dropped under i_map_mutex */
 	void *i_private; /* backend per-file state (s_op->open_inode) */
 	struct pipe *i_pipe; /* FIFO: the pipe while it is open (pipe_lock) */
 	struct inode *i_next;
@@ -100,15 +103,20 @@ struct inode
 	atomic_t i_search; /* inode_may_search() */
 	/*
 	 * Linux i_rwsem: one write(2) or truncate at a time, whole. Taken
-	 * before mmap_lock and the fs-op lock.
+	 * before mmap_lock and s_ops_lock.
 	 */
 	struct mutex i_mutex;
+	/*
+	 * One mapping of the file more or fewer, or one write back, at a time.
+	 * After mmap_lock, before the locks of the filesystem and i_data_sem.
+	 */
+	struct mutex i_map_mutex;
 	/*
 	 * What the file holds: a read has it shared, whatever changes its data
 	 * or its size exclusive (fs/inode.c takes it around the filesystem's
 	 * own calls, mm/filemap around a page it moves). In a directory those
 	 * are its names (Linux i_rwsem): fs/vfs_namei.c takes it, a directory
-	 * before those below it. After mmap_lock and the fs-op lock; under it
+	 * before those below it. After mmap_lock and s_ops_lock; under it
 	 * nothing takes either.
 	 */
 	struct rw_semaphore i_data_sem;
@@ -129,7 +137,7 @@ struct inode *iget_root(struct super_block *sb);
 /*
  * The file cached as number @from of @sb, if any, is number @to now: a
  * filesystem that numbers a file by where its entry is moved it. Under the
- * fs-op lock, which keeps the returned inode alive until it is released.
+ * s_ops_lock, which keeps the returned inode alive until it is released.
  */
 struct inode *inode_renumber(struct super_block *sb, ino_t from, ino_t to);
 /*
@@ -186,7 +194,7 @@ int inode_text_busy(struct inode *inode);
  * Backend unlink: the link count of file @ino of @sb reached 0. Returns the
  * inode when the VFS still holds it: it leaves the cache, and the backend
  * keeps the file and its blocks until s_op->evict_inode(inode). Returns NULL when
- * the backend frees it now. The fs-op lock keeps the returned inode alive
+ * the backend frees it now. Its s_ops_lock keeps the returned inode alive
  * until it is released; without that lock (inode_operations.own_locks) only
  * whether it is NULL counts.
  */
@@ -196,7 +204,7 @@ void inode_state_change(struct inode *inode, unsigned int set,
 			unsigned int clear);
 
 /*
- * File I/O through an inode (fs-op lock taken inside). They keep the
+ * File I/O through an inode (its locks taken inside). They keep the
  * page cache coherent the way the path operations do.
  */
 int inode_stat(struct inode *inode, stat_t *st);
@@ -226,13 +234,12 @@ ssize_t inode_getxattr(struct inode *inode, const char *name, void *value,
 		       size_t size);
 ssize_t inode_listxattr(struct inode *inode, char *list, size_t size);
 int inode_removexattr(struct inode *inode, const char *name);
-/* io_op->map_swap_extents under the fs-op lock; -EINVAL without it. */
+/* io_op->map_swap_extents with the locks of a read; -EINVAL without it. */
 int inode_map_swap_extents(struct inode *inode, struct ir0_swap_extents *out,
 			   dev_t *dev);
 
 /*
- * Directory operations of the VFS facade: the inode hook under the fs-op
- * lock, or the error Linux has for a filesystem without it.
+ * Directory operations of the VFS facade: the inode hook, or the error Linux has for a filesystem without it.
  */
 struct vfs_dirent;
 int inode_readdir(struct inode *dir, struct vfs_dirent *entries, int max);

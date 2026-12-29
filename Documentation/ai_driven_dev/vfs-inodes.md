@@ -120,26 +120,31 @@ something moved, and the walk starts again with references.
 
 | Structure | Guard |
 |-----------|-------|
-| inode hash, `i_count`, `i_state` | `icache_lock` (spinlock, IRQ-safe, never held across I/O) |
+| inode hash, `i_state` | `icache_lock` (spinlock, IRQ-safe, never held across I/O) |
+| `i_count` | atomic; the last reference goes under `icache_lock`, so what the hash holds has one |
 | data and size of a file | its `i_data_sem`: shared to read, exclusive to change |
 | names of a directory | its `i_data_sem`: shared for `lookup` and `readdir`, exclusive to make, remove or move one |
 | attributes, and the check before their change | `i_mutex` (`inode_lock()`) |
-| what the files of a filesystem share | the filesystem's own locks, or the fs-op lock around each call without `inode_operations.own_locks` |
+| what the files of a filesystem share | the filesystem's own locks, or `super_block.s_ops_lock` around each call without `own_locks` |
 | read-only or writable | `mnt_want_write()` counts writers in the mount and the superblock; a remount holds them off |
 | dentry hash, LRU, `d_flags`, names | `dcache_lock` to change them (spinlock, IRQ-safe, never held across backend calls, `iput()` or `kmalloc()`); RCU and `dcache_seq` to read them |
 | `d_count` | atomic; from RCU only `dget_rcu()`, which refuses a count of zero |
-| mount tables | `mount_lock` or RCU and `mount_seq` to read; a change has `mount_write_lock()` and the fs-op lock |
+| mount tables | `mount_lock` or RCU and `mount_seq` to read; a change has `namespace_lock()`, and `mount_write_lock()` for the change itself |
 | root and current directory of a task | `fs_struct_lock`; the task itself reads them with RCU and `fs_struct.seq` |
-| page cache list and frames | `filemap_lock`, plus the fs-op lock across backend I/O |
+| pages of a mapped file, list of the caches | `filemap_lock`; I/O without it, with the `i_data_sem` of the file |
+| making and dropping the cache of a file | its `i_map_mutex` |
 | `inode->i_pipe`, pipe end counts | `pipe_lock` (spinlock; `ihold`/`iput` outside it) |
 
-Order: `i_mutex` of a file, `mmap_lock`, the fs-op lock, `i_data_sem` (a
-directory before those below it), the filesystem's own, then `icache_lock`,
+Order: `namespace_lock()`, `i_mutex` of a file, `mmap_lock`, `i_map_mutex`,
+`s_ops_lock`, `i_data_sem` (a directory before those below it), the
+filesystem's own, then `icache_lock`,
 `dcache_lock` or `filemap_lock`; the spinlocks are never nested. A rename
 between two directories takes `s_vfs_rename_mutex` first, then the ancestor
-before the other. With a directory locked nothing takes the fs-op lock, drops
-the last reference to an inode or a mount, or tells inotify: that waits for
-the unlock (`vfs_name_unlock()`). `evict` runs with no directory locked. The new
+before the other. With a directory locked nothing takes `namespace_lock()`,
+drops the last reference to an inode or a mount, or tells inotify: that waits
+for the unlock (`vfs_name_unlock()`). What a detached mount leaves is freed by
+`vfs_reap_later()`, which never waits: if the namespace is locked, its owner
+does it. `evict` runs with no directory locked. The new
 globals are rows of `tests/tools/smp_entry_gate/global_state.tsv` (SMP-0).
 
 ## Migration

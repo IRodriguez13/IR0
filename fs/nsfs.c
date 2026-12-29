@@ -78,10 +78,12 @@ static int nsfs_statfs(struct super_block *sb, struct ir0_statfs *buf)
 }
 
 static const struct inode_operations nsfs_inode_ops = {
+	.own_locks = true,
 	.stat = nsfs_stat,
 };
 
 static const struct inode_io_operations nsfs_io_ops = {
+	.own_locks = true,
 	.open_fd = ns_open_inode,
 };
 
@@ -106,8 +108,12 @@ static struct super_block nsfs_sb = {
 	.s_dev = NSFS_DEV,
 	.s_count = 1,
 	.s_vfs_rename_mutex = MUTEX_INIT,
+	.s_ops_lock = MUTEX_INIT,
 	.s_user_ns = &init_user_ns,
 };
+
+/* An inode is found, or made, with its namespace set. */
+static DEFINE_MUTEX(nsfs_lock);
 
 /* The inode of @ns, whose reference it takes over: 0 or -ENOMEM. */
 static int ns_get_inode(struct ns_common *ns, struct inode **out)
@@ -116,14 +122,14 @@ static int ns_get_inode(struct ns_common *ns, struct inode **out)
 	stat_t st;
 
 	ns_fill_stat(ns, &st);
-	vfs_fs_op_acquire();
+	mutex_lock(&nsfs_lock);
 	inode = iget(&nsfs_sb, NULL, "", &st);
 	if (inode && !inode->i_private)
 	{
 		inode->i_private = ns;
 		ns = NULL;
 	}
-	vfs_fs_op_release();
+	mutex_unlock(&nsfs_lock);
 	if (ns)
 		ns->ops->put(ns);
 	*out = inode;

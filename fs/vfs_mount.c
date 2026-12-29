@@ -52,7 +52,7 @@ static struct file_system_type *fs_types  = NULL;
 /*
  * Who looks a mount up takes this, counts what it found and lets go: no other
  * lock is taken with it. Who changes a table (the list, a path, mnt_parent)
- * takes it for the change, and is the only one: the fs-op lock.
+ * takes it for the change, and is the only one: namespace_lock().
  */
 /* Odd while mount_lock is held for a change. */
 static seqcount_t mount_seq = SEQCNT_ZERO;
@@ -70,12 +70,64 @@ struct mnt_namespace *mnt_ns_list = &init_mnt_ns;
  * Mounts in no table any more, and namespaces nothing holds. vfs_reap()
  * frees them at the end of the VFS operation that let them go, or, for a
  * mount still in use then, of the one that drops its last reference. The
- * fs-op lock guards the lists; nr_detached is for mntput(), without it.
+ * namespace_lock() guards the mounts, reap_lock the namespaces; nr_detached is
+ * for mntput(), without either.
  */
 static struct vfs_mount *detached_mounts;
 static atomic_t nr_detached = ATOMIC_INIT(0);
 static struct mnt_namespace *dead_mnt_ns;
-static int reap_pending;
+static ir0_spinlock_t reap_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
+static atomic_t reap_pending = ATOMIC_INIT(0);
+
+/* The depth is the holder's; the boot context, before the first task, has no task. */
+static void vfs_reap(void);
+static DEFINE_MUTEX(namespace_mutex);
+static int namespace_depth;
+
+void namespace_lock(void)
+{
+    if (!mutex_is_held(&namespace_mutex))
+        mutex_lock(&namespace_mutex);
+    namespace_depth++;
+}
+
+static bool namespace_trylock(void)
+{
+    if (!mutex_trylock(&namespace_mutex))
+        return false;
+    namespace_depth = 1;
+    return true;
+}
+
+void namespace_unlock(void)
+{
+    if (namespace_depth > 1)
+    {
+        namespace_depth--;
+        return;
+    }
+    do
+    {
+        /* Nobody walks the mount tables any more: what was let go can go. */
+        vfs_reap();
+        namespace_depth = 0;
+        mutex_unlock(&namespace_mutex);
+        /* Who found it locked meanwhile left the rest to this task. */
+        smp_mb();
+    } while (atomic_read(&reap_pending) && namespace_trylock());
+}
+
+/*
+ * Never waits, so the last reference of an inode or a mount can go whatever
+ * locks its holder has: with the tables locked, who has them does the work.
+ */
+void vfs_reap_later(void)
+{
+    atomic_set(&reap_pending, 1);
+    smp_mb();
+    if (!mutex_is_held(&namespace_mutex) && namespace_trylock())
+        namespace_unlock();
+}
 
 struct mnt_namespace *current_mnt_ns(void)
 {
@@ -136,7 +188,7 @@ static void vfs_mnt_ns_changed(void)
     poll_wake_check();
 }
 
-/* The caller's mount table (fs-op lock held). */
+/* The caller's mount table (namespace locked). */
 static struct vfs_mount **mount_head(void)
 {
     return &current_mnt_ns()->mounts;
@@ -378,11 +430,6 @@ struct vfs_mount *vfs_find_mount(const char *path)
     return m;
 }
 
-void vfs_reap_later(void)
-{
-    reap_pending = 1;
-}
-
 struct vfs_mount *mntget(struct vfs_mount *m)
 {
     if (m)
@@ -397,9 +444,7 @@ void mntput(struct vfs_mount *m)
     /* @m may be gone now. The full barrier pairs with vfs_mount_drop()'s. */
     if (atomic_read(&nr_detached) == 0)
         return;
-    vfs_fs_op_acquire();
     vfs_reap_later();
-    vfs_fs_op_release();
 }
 
 /*
@@ -514,7 +559,6 @@ void mnt_drop_write(struct vfs_mount *m)
  */
 int vfs_path_allows_setid(const char *path)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct vfs_mount *m;
     int ret;
 
@@ -533,7 +577,7 @@ int vfs_path_allows_setid(const char *path)
  */
 static dev_t vfs_new_sb_dev(const struct file_system_type *ft, const char *dev)
 {
-    static unsigned int next_anon; /* fs-op lock */
+    static unsigned int next_anon; /* namespace_lock() */
     struct vfs_bdev bdev;
     unsigned int minor;
 
@@ -546,7 +590,7 @@ static dev_t vfs_new_sb_dev(const struct file_system_type *ft, const char *dev)
 
 static int vfs_new_mount_id(void)
 {
-    static int last_id = 1; /* fs-op lock */
+    static int last_id = 1; /* namespace_lock() */
 
     return ++last_id;
 }
@@ -689,7 +733,7 @@ static int vfs_view_mount_locked(struct file_system_type *ft, const char *path)
     return ret;
 }
 
-/* @m leaves the caller's table (fs-op lock held). */
+/* @m leaves the caller's table (namespace locked). */
 static void vfs_unhash_mount(const struct vfs_mount *m)
 {
     struct vfs_mount **link = mount_head();
@@ -763,7 +807,7 @@ int vfs_mount(const char *dev, const char *path, const char *fstype,
     int ret;
     int changed;
 
-    vfs_fs_op_acquire();
+    namespace_lock();
     head = *mount_head();
     ret = vfs_mount_locked(dev, path, fstype, data);
     /* A single-instance type mounted there already adds nothing. */
@@ -774,13 +818,13 @@ int vfs_mount(const char *dev, const char *path, const char *fstype,
         ret = vfs_mount_propagate(&m, 1);
     }
     changed = ret == 0 && *mount_head() != head;
-    vfs_fs_op_release();
+    namespace_unlock();
     if (changed)
         vfs_mnt_ns_changed();
     return ret;
 }
 
-/* Drop @m's hold on its filesystem and free it (fs-op lock held). */
+/* Drop @m's hold on its filesystem and free it (namespace locked). */
 static void vfs_mount_free(struct vfs_mount *m)
 {
     dput(m->mnt_root);
@@ -817,7 +861,7 @@ static int vfs_sb_idle(struct vfs_mount *m)
 
 /*
  * Let go of @m, in no table any more: it goes when nothing holds it, at the
- * end of this operation at the earliest. fs-op lock held.
+ * end of this operation at the earliest. namespace locked.
  */
 void vfs_mount_drop(struct vfs_mount *m)
 {
@@ -875,19 +919,27 @@ static void vfs_mnt_ns_free(struct mnt_namespace *ns)
     kfree(ns);
 }
 
-void vfs_reap(void)
+/* A namespace nothing holds, off the list, or NULL. */
+static struct mnt_namespace *dead_mnt_ns_pop(void)
+{
+    unsigned long flags = ir0_spin_lock_irqsave(&reap_lock);
+    struct mnt_namespace *ns = dead_mnt_ns;
+
+    if (ns)
+        dead_mnt_ns = ns->next_dead;
+    ir0_spin_unlock_irqrestore(&reap_lock, flags);
+    return ns;
+}
+
+static void vfs_reap(void)
 {
     struct mnt_namespace *ns;
     struct vfs_mount *m;
 
-    while (reap_pending)
+    while (atomic_cmpxchg(&reap_pending, 1, 0) == 1)
     {
-        reap_pending = 0;
-        while ((ns = dead_mnt_ns) != NULL)
-        {
-            dead_mnt_ns = ns->next_dead;
+        while ((ns = dead_mnt_ns_pop()) != NULL)
             vfs_mnt_ns_free(ns);
-        }
         /* Freeing one may drop others: the list is walked anew each time. */
         while ((m = vfs_detached_idle()) != NULL)
         {
@@ -958,6 +1010,7 @@ static int vfs_mount_locked(const char *dev, const char *path,
     m->sb->s_flags = (ft->fs_flags & FS_NO_DCACHE) ? SB_NOCACHE : 0;
     m->sb->s_count = 1;
     mutex_init(&m->sb->s_vfs_rename_mutex);
+    mutex_init(&m->sb->s_ops_lock);
     atomic_set(&m->sb->s_writers, 0);
     m->sb->s_user_ns = get_user_ns(mount_user_ns(ft));
     m->sb->s_dev = vfs_new_sb_dev(ft, dev);
@@ -1131,7 +1184,7 @@ static int vfs_bind_copy_below(const char *source_path, struct vfs_mount *b,
 
 int vfs_bind_mount(const char *source, const char *target, unsigned long flags)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
+    namespace_t ns_held __free(namespace) = namespace_begin();
     struct vfs_mount **tree __free(kfree) = NULL;
     char *src_path __free(kfree) = kmalloc(VFS_PATH_MAX);
     struct vfs_mount *src;
@@ -1279,7 +1332,7 @@ static int vfs_bind_mount_locked(const char *source, const char *target)
 int vfs_bind_inode(struct file_system_type *fs, struct inode *inode,
                    const char *name, const char *target)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
+    namespace_t ns_held __free(namespace) = namespace_begin();
     struct vfs_mount *b;
     struct dentry *root;
     int ret;
@@ -1326,7 +1379,11 @@ static int remount_super(struct vfs_mount *m, int rdonly)
         filemap_writeback_all();
     }
     if (sb->s_op->remount)
+    {
+        sb_ops_begin(sb);
         ret = sb->s_op->remount(sb, rdonly);
+        sb_ops_end(sb);
+    }
     if (ret != 0)
         return ret;
     if (rdonly)
@@ -1338,7 +1395,7 @@ static int remount_super(struct vfs_mount *m, int rdonly)
 
 int vfs_remount(const char *path, unsigned long flags)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
+    namespace_t ns_held __free(namespace) = namespace_begin();
     char *mount_path __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!mount_path)
         return -ENOMEM;
@@ -1409,9 +1466,9 @@ int vfs_umount(const char *path, int flags)
 {
     int ret;
 
-    vfs_fs_op_acquire();
+    namespace_lock();
     ret = vfs_umount_locked(path, flags);
-    vfs_fs_op_release();
+    namespace_unlock();
     if (ret == 0)
         vfs_mnt_ns_changed();
     /* Linux: the disk is complete when umount(2) returns. */
@@ -1539,7 +1596,7 @@ static int vfs_umount_locked(const char *path, int flags)
     return 0;
 }
 
-/* Rewrite @m's path from prefix @from to @to. fs-op lock held. */
+/* Rewrite @m's path from prefix @from to @to. namespace locked. */
 static int vfs_mount_rebase_path(struct vfs_mount *m, const char *from,
                                  const char *to, char *scratch)
 {
@@ -1563,7 +1620,7 @@ static int vfs_mount_rebase_path(struct vfs_mount *m, const char *from,
 
 int vfs_move_mount(const char *source, const char *target)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
+    namespace_t ns_held __free(namespace) = namespace_begin();
     char *src_path __free(kfree) = kmalloc(VFS_PATH_MAX);
     char *dst_path __free(kfree) = kmalloc(VFS_PATH_MAX);
     char *scratch __free(kfree) = kmalloc(VFS_PATH_MAX);
@@ -1692,7 +1749,7 @@ static int vfs_pivot_mount_path(const struct vfs_mount *m,
 
 int vfs_pivot_root(const char *new_root, const char *put_old)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
+    namespace_t ns_held __free(namespace) = namespace_begin();
     char *new_path __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!new_path)
         return -ENOMEM;
@@ -1911,7 +1968,7 @@ int vfs_init_root(void)
 
 int vfs_statfs(const char *path, struct ir0_statfs *buf)
 {
-	vfs_op_t op __free(vfs_op) = vfs_op_begin();
+	namespace_t ns_held __free(namespace) = namespace_begin();
 	struct vfs_mount *m;
 	int ret;
 
@@ -1955,14 +2012,16 @@ void get_mnt_ns(struct mnt_namespace *ns)
 
 void put_mnt_ns(struct mnt_namespace *ns)
 {
+    unsigned long flags;
+
     if (!ns || !refcount_dec_and_test(&ns->count))
         return;
-    /* Who holds the fs-op lock may be walking the tables: later. */
-    vfs_fs_op_acquire();
+    /* Who has the tables locked may be walking them: later. */
+    flags = ir0_spin_lock_irqsave(&reap_lock);
     ns->next_dead = dead_mnt_ns;
     dead_mnt_ns = ns;
+    ir0_spin_unlock_irqrestore(&reap_lock, flags);
     vfs_reap_later();
-    vfs_fs_op_release();
 }
 
 /*
@@ -2030,7 +2089,7 @@ int copy_mnt_ns(unsigned long flags, struct user_namespace *user_ns,
     }
     refcount_set(&ns->count, 1);
     init_waitqueue_head(&ns->poll);
-    vfs_fs_op_acquire();
+    namespace_lock();
     tail = &ns->mounts;
     for (m = old->mounts; m; m = m->next)
     {
@@ -2043,7 +2102,7 @@ int copy_mnt_ns(unsigned long flags, struct user_namespace *user_ns,
                 ns->mounts = c->next;
                 vfs_mount_free(c);
             }
-            vfs_fs_op_release();
+            namespace_unlock();
             ns_common_free(&ns->ns);
             kfree(ns);
             return -ENOMEM;
@@ -2085,7 +2144,7 @@ int copy_mnt_ns(unsigned long flags, struct user_namespace *user_ns,
     mount_write_unlock(ns, mount_write_lock()); /* its filter */
     ns->next_ns = mnt_ns_list;
     mnt_ns_list = ns;
-    vfs_fs_op_release();
+    namespace_unlock();
     *out = ns;
     return 0;
 }
@@ -2138,7 +2197,7 @@ struct mnt_namespace *task_get_mnt_ns(struct process *p)
 /*  Propagation types                                                  */
 /* ------------------------------------------------------------------ */
 
-/* @m has a peer with its group in some namespace. fs-op lock held. */
+/* @m has a peer with its group in some namespace. namespace locked. */
 static int vfs_mount_has_peer(const struct vfs_mount *m)
 {
     const struct mnt_namespace *ns;
@@ -2151,7 +2210,7 @@ static int vfs_mount_has_peer(const struct vfs_mount *m)
     return 0;
 }
 
-/* Linux change_mnt_propagation() of @m to @type. fs-op lock held. */
+/* Linux change_mnt_propagation() of @m to @type. namespace locked. */
 static void vfs_mount_set_propagation(struct vfs_mount *m, unsigned long type)
 {
     if (type == IR0_MS_SHARED)
@@ -2172,7 +2231,7 @@ static void vfs_mount_set_propagation(struct vfs_mount *m, unsigned long type)
 
 int vfs_change_propagation(const char *path, unsigned long flags)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
+    namespace_t ns_held __free(namespace) = namespace_begin();
     char *mount_path __free(kfree) = kmalloc(VFS_PATH_MAX);
     unsigned long type = flags & IR0_MS_PROPAGATION;
     struct vfs_mount *top;

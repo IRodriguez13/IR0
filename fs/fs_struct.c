@@ -363,13 +363,13 @@ bool current_chrooted(void)
 	/* A root with no mount is the namespace's, never changed. */
 	if (!p || get_fs_root(p, &root) != 0 || !root.mnt)
 		return false;
-	vfs_fs_op_acquire();
+	namespace_lock();
 	m = root.mnt;
 	ret = root.dentry != m->mnt_root;
 	while (m->mnt_parent && strcmp(m->path, m->mnt_parent->path) == 0)
 		m = m->mnt_parent;
 	ret |= m->mnt_parent != NULL;
-	vfs_fs_op_release();
+	namespace_unlock();
 	path_put(&root);
 	return ret;
 }

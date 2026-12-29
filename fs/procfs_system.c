@@ -707,7 +707,7 @@ static int proc_mounts_show(const struct vfs_mount *mounts, char *buf,
 /* /proc/mounts: the caller's mount table. */
 int proc_mounts_read(char *buf, size_t count)
 {
-	vfs_op_t op __free(vfs_op) = vfs_op_begin();
+	namespace_t ns_held __free(namespace) = namespace_begin();
 
 	return proc_mounts_show(vfs_get_mounts(), buf, count);
 }
@@ -766,7 +766,7 @@ int proc_pid_mountinfo_read(char *buf, size_t count, pid_t pid)
 	if (!ns)
 		return 0;
 	{
-		vfs_op_t op __free(vfs_op) = vfs_op_begin();
+		namespace_t ns_held __free(namespace) = namespace_begin();
 		size_t n;
 		size_t i;
 		const struct vfs_mount **list __free(kfree) =
@@ -810,7 +810,7 @@ int proc_pid_mounts_read(char *buf, size_t count, pid_t pid)
 	if (!ns)
 		return 0;
 	{
-		vfs_op_t op __free(vfs_op) = vfs_op_begin();
+		namespace_t ns_held __free(namespace) = namespace_begin();
 
 		ret = proc_mounts_show(ns->mounts, buf, count);
 	}

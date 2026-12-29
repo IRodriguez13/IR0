@@ -395,6 +395,7 @@ static int cgroup_truncate(struct inode *inode, size_t length)
 }
 
 static const struct inode_operations cgroup_inode_ops = {
+	.own_locks = true,
 	.lookup = simple_name_lookup,
 	.stat = cgroup_stat,
 	.setattr = cgroup_setattr,
@@ -404,6 +405,7 @@ static const struct inode_operations cgroup_inode_ops = {
 };
 
 static const struct inode_io_operations cgroup_io_ops = {
+	.own_locks = true,
 	.open = cgroup_open,
 	.poll = cgroup_poll,
 	.read = cgroup_read,

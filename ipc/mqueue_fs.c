@@ -108,6 +108,7 @@ static int mqueue_setattr(struct inode *inode, const struct iattr *ia)
 }
 
 static const struct inode_operations mqueue_inode_ops = {
+	.own_locks = true,
 	.lookup = simple_name_lookup,
 	.stat = mqueue_stat,
 	.setattr = mqueue_setattr,
@@ -117,6 +118,7 @@ static const struct inode_operations mqueue_inode_ops = {
 };
 
 static const struct inode_io_operations mqueue_io_ops = {
+	.own_locks = true,
 	.read = mqueue_read,
 };
 
