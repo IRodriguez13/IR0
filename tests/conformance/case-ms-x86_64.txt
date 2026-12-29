@@ -380,6 +380,7 @@ mm_low_unmapped_segv 69
 mm_madvise_advice 60
 mm_madvise_dontneed 12
 mm_main_stack_8m 49
+mm_mapped_file_over_memory 1712
 mm_mmap_access_mode 13
 mm_mmap_anon_zeroed 9
 mm_mmap_closed_fd_ebadf 13
@@ -404,6 +405,7 @@ mm_munmap_middle 41
 mm_munmap_over_kernel_pages_is_harmless 21
 mm_munmap_then_segv 39
 mm_munmap_unaligned_einval 10
+mm_pageout_file 19
 mm_protnone_goes_at_exit 60
 mm_populate_resident 17
 mm_private_file_cow_ignores_later_writes 13
