@@ -87,4 +87,6 @@ x86_ia32_children TCONF  # x86-64 only
 x86_ia32_interpreter TCONF  # x86-64 only
 x86_ia32_bad_elf TCONF  # x86-64 only
 x86_int80_from_64bit TCONF  # x86-64 only
+x86_ia32_ptrace TCONF  # x86-64 only
 x86_ia32_restart TCONF  # x86-64 only
+x86_ptrace_call_number TCONF  # x86-64 only

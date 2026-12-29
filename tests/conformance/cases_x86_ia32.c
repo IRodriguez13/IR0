@@ -20,6 +20,22 @@
 #define NR32_STAT64		195
 #define NR32_EXIT_GROUP		252
 
+#define AUDIT_I386		0x40000003U
+#define AUDIT_X86_64		0xc000003eU
+
+#define PT_SYSCALL_		24
+#define PT_GETREGS_		12
+#define PT_SETREGS_		13
+#define PT_SETOPTIONS_		0x4200
+#define PT_GET_SYSCALL_INFO_	0x420e
+#define PT_O_SYSGOOD		1
+#define PT_ENTRY		1
+#define PT_EXIT			2
+/* struct user_regs_struct, in words. */
+#define PTREG_COUNT		27
+#define PTREG_RBX		5
+#define PTREG_ORIG_RAX		15
+
 /* What no 32-bit call may let through. */
 #define HIGH_JUNK		0xdeadbeef00000000UL
 
@@ -404,6 +420,135 @@ int x86_int80_from_64bit(void)
 	return CONF_PASS;
 }
 
+/* struct ptrace_syscall_info. */
+struct stop_info
+{
+	unsigned char op;
+	unsigned char pad[3];
+	unsigned int arch;
+	unsigned long ip;
+	unsigned long sp;
+	unsigned long u[8];	/* the number and arguments, or the result */
+};
+
+static long pt_call(long request, long pid, long addr, void *data)
+{
+	return S4(SYS_ptrace, request, pid, addr, data);
+}
+
+/*
+ * A tracer sees the calls of i386 with their own numbers and architecture,
+ * and what it writes to them is cut to 32 bits like the rest.
+ */
+int x86_ia32_ptrace(void)
+{
+	char *argv[] = { "ia32", "start", 0 };
+	unsigned long regs[PTREG_COUNT];
+	struct stop_info info;
+	int saw_native = 0;
+	int skipped = 0;
+	int saw_exit = 0;
+	int status = 0;
+	int i;
+	long pid;
+
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PROGRAM(ia32), 0);
+	pid = rt_fork();
+	CHECK(pid >= 0);
+	if (pid == 0)
+	{
+		S4(SYS_ptrace, 0, 0, 0, 0);
+		S2(SYS_kill, S0(SYS_getpid), SIGSTOP);
+		S3(SYS_execve, "ia32", argv, 0);
+		rt_exit(126);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(pt_call(PT_SETOPTIONS_, pid, 0, (void *)PT_O_SYSGOOD), 0);
+	for (i = 0; i < 64; i++)
+	{
+		EXPECT(pt_call(PT_SYSCALL_, pid, 0, 0), 0);
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+		if ((status & 0xff) != 0x7f)
+			break;
+		if (status >> 8 != (SIGTRAP | 0x80))
+			continue;
+		CHECK(pt_call(PT_GET_SYSCALL_INFO_, pid, sizeof(info), &info) >
+		      0);
+		if (info.op == PT_ENTRY && info.arch == AUDIT_X86_64)
+			saw_native = 1;
+		if (skipped == 1 && info.op == PT_EXIT)
+		{
+			EXPECT(info.arch, AUDIT_I386);
+			EXPECT(info.u[0], -ENOSYS);
+			skipped = 2;
+		}
+		if (info.op != PT_ENTRY || info.arch != AUDIT_I386)
+			continue;
+		CHECK(info.ip < 1UL << 32 && info.sp < 1UL << 32);
+		EXPECT(pt_call(PT_GETREGS_, pid, 0, regs), 0);
+		if (info.u[0] == NR32_WRITE)
+		{
+			EXPECT(info.u[1], 1);
+			EXPECT(info.u[3], 10);
+			/* -1 of 32 bits skips the call. */
+			regs[PTREG_ORIG_RAX] = 0xffffffffUL;
+			skipped = 1;
+		}
+		else if (info.u[0] == NR32_EXIT_GROUP)
+		{
+			regs[PTREG_RBX] = HIGH_JUNK | 42;
+			saw_exit = 1;
+		}
+		EXPECT(pt_call(PT_SETREGS_, pid, 0, regs), 0);
+	}
+	CHECK(saw_native && skipped == 2 && saw_exit);
+	EXPECT(status, 42 << 8);
+	S1(SYS_unlink, "ia32");
+	return CONF_PASS;
+}
+
+/*
+ * ORIG_RAX is the call at its entry stop: a tracer that writes another number
+ * there has that call run, and none for -1.
+ */
+int x86_ptrace_call_number(void)
+{
+	unsigned long regs[PTREG_COUNT];
+	int status = 0;
+	int step;
+	long pid = rt_fork();
+
+	CHECK(pid >= 0);
+	if (pid == 0)
+	{
+		S4(SYS_ptrace, 0, 0, 0, 0);
+		S2(SYS_kill, S0(SYS_getpid), SIGSTOP);
+		if (S0(SYS_getppid) != -ENOSYS)
+			rt_exit(1);
+		rt_exit(S0(SYS_getppid) == S0(SYS_getpid) ? 0 : 2);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(pt_call(PT_SETOPTIONS_, pid, 0, (void *)PT_O_SYSGOOD), 0);
+	/* The two calls, in and out. */
+	for (step = 0; step < 4; step++)
+	{
+		EXPECT(pt_call(PT_SYSCALL_, pid, 0, 0), 0);
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+		EXPECT(status >> 8, SIGTRAP | 0x80);
+		if (step % 2 != 0)
+			continue;
+		EXPECT(pt_call(PT_GETREGS_, pid, 0, regs), 0);
+		EXPECT(regs[PTREG_ORIG_RAX], SYS_getppid);
+		regs[PTREG_ORIG_RAX] = step == 0 ? -1UL : SYS_getpid;
+		EXPECT(pt_call(PT_SETREGS_, pid, 0, regs), 0);
+	}
+	EXPECT(S4(SYS_ptrace, 7, pid, 0, 0), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
 /* A read that a stop interrupts goes on after it: int $0x80 runs again. */
 int x86_ia32_restart(void)
 {
@@ -460,6 +605,8 @@ X86_ONLY(x86_ia32_children)
 X86_ONLY(x86_ia32_interpreter)
 X86_ONLY(x86_ia32_bad_elf)
 X86_ONLY(x86_int80_from_64bit)
+X86_ONLY(x86_ia32_ptrace)
 X86_ONLY(x86_ia32_restart)
+X86_ONLY(x86_ptrace_call_number)
 
 #endif

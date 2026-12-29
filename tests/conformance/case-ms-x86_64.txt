@@ -824,4 +824,6 @@ x86_ia32_children 8
 x86_ia32_interpreter 14
 x86_ia32_bad_elf 400
 x86_int80_from_64bit 6
+x86_ia32_ptrace 19
 x86_ia32_restart 260
+x86_ptrace_call_number 5

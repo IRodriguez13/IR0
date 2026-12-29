@@ -96,6 +96,8 @@ void signal_fill_syscall_frame_from_sigcontext(struct arch_syscall_frame *sf,
 		return;
 
 	sf->rax = ctx->rax;
+	/* A tracer changes the call at its entry stop through it. */
+	sf->orig_rax = ctx->orig_rax;
 	sf->rip = ctx->rip;
 	sf->rsp = ctx->rsp;
 	sf->rflags = ctx->rflags ? ctx->rflags : (uint64_t)RFLAGS_IF;
