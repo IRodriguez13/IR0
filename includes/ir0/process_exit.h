@@ -30,3 +30,10 @@ struct process_exit_services
 void process_exit_bind_services(const struct process_exit_services *ops);
 const struct process_exit_services *process_exit_services(void);
 void process_exit_bind_product(void);
+
+/*
+ * Current @p, on its way to a new program, lets go of what it had in the
+ * memory it leaves: its robust futexes and, where others share that memory,
+ * its TID word (Linux exec_mm_release()).
+ */
+void exec_mm_release(process_t *p);

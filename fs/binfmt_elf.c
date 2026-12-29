@@ -30,6 +30,7 @@
 #include <ir0/mm_struct.h>
 #include <ir0/oops.h>
 #include <ir0/process_domains.h>
+#include <ir0/process_exit.h>
 #include <ir0/random.h>
 #include <ir0/cpu.h>
 #include <ir0/cpu_info.h>
@@ -1293,6 +1294,8 @@ static int exec_unshare(process_t *proc)
 {
 	int ret = de_thread(proc);
 
+	if (ret == 0)
+		exec_mm_release(proc);
 	if (ret == 0 && mm_users(proc->mm) > 1)
 		ret = exec_detach_shared_mm(proc);
 	if (ret == 0)

@@ -840,3 +840,6 @@ x86_ia32_siginfo 5
 x86_ia32_sigaltstack 5
 x86_ia32_signal_hostile 60
 x86_ia32_handler_of_64bit 5
+futex_robust_fork 5
+futex_robust_pid_namespace 5
+futex_robust_exec 20

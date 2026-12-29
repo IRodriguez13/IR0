@@ -18,6 +18,7 @@
 #include <ir0/clock_wait.h>
 #include <ir0/copy_user.h>
 #include <ir0/futex.h>
+#include <ir0/pid_namespace.h>
 
 /* Linux ROBUST_LIST_LIMIT: bounds the walk of a corrupt or cyclic list. */
 #define ROBUST_LIST_LIMIT 2048
@@ -142,7 +143,8 @@ void process_exit_robust_list(process_t *p)
 	if (copy_from_user_mm(root, head, &kh, sizeof(kh)) != 0)
 		return;
 
-	tid = (uint32_t)p->task.pid;
+	/* The locks hold what gettid(2) told the program. */
+	tid = (uint32_t)task_pid_vnr(p);
 	entry = robust_entry((uintptr_t)kh.list.next);
 	pending = robust_entry((uintptr_t)kh.list_op_pending);
 	while (entry != head)

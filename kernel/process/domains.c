@@ -273,7 +273,8 @@ int process_session_attrs_clone(process_t *dst, const process_t *src)
 	if (process_set_exe_path(dst, src->exe_path) != 0)
 		return -ENOMEM;
 	memcpy(dst->rlimits, src->rlimits, sizeof(dst->rlimits));
-	dst->robust_list = src->robust_list;
+	/* The locks are of the task that took them (Linux futex_init_task()). */
+	dst->robust_list = NULL;
 	if (process_saved_environ_clone(dst, src) != 0)
 		return -ENOMEM;
 	/* Leaves the environ copy behind: the caller's destructor owns it. */

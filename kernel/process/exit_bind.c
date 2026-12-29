@@ -11,6 +11,7 @@
 #include <ir0/wait.h>
 #include <ir0/copy_user.h>
 #include <ir0/futex.h>
+#include <ir0/mm_struct.h>
 #include <ir0/poll.h>
 #include <ir0/process_exit.h>
 #include <ir0/signals.h>
@@ -42,6 +43,15 @@ static void product_clear_child_tid(process_t *dying)
 		(void)ir0_futex_wake(dying, tidptr, IR0_FUTEX_SHARED, 1,
 				     FUTEX_BITSET_MATCH_ANY);
 	}
+}
+
+void exec_mm_release(process_t *p)
+{
+	process_exit_robust_list(p);
+	/* Linux mm_release(): nobody else is there to see the word. */
+	if (mm_users(p->mm) <= 1)
+		p->set_tid_ptr = NULL;
+	product_clear_child_tid(p);
 }
 
 static void product_purge_wait_queues(process_t *dying)

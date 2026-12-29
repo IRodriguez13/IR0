@@ -13,6 +13,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <sys/ipc.h>
+#include <sys/mman.h>
 #include <sys/msg.h>
 #include <sys/sem.h>
 #include <sys/shm.h>
@@ -1396,5 +1397,96 @@ int ns_siginfo_ancestor(void)
 	if (pid == 0)
 		rt_exit(ancestor_leader());
 	EXPECT(ns_exit_code(pid), CHILD_OK);
+	return CONF_PASS;
+}
+
+#define FUTEX_OWNER_DIED_	0x40000000U
+#define ROBUST_HEAD_BYTES	24
+#define ROBUST_FUTEX_OFF	8
+
+/* One lock in shared memory and the robust list of who has it. */
+struct robust_page
+{
+	void *next;		/* struct robust_list_head */
+	long futex_offset;
+	void *pending;
+	void *node;		/* struct robust_list, and its lock */
+	unsigned int lock;
+};
+
+/* This task has the lock of @page. */
+static long robust_lock(struct robust_page *page)
+{
+	page->next = &page->node;
+	page->node = &page->next;
+	page->futex_offset = ROBUST_FUTEX_OFF;
+	page->pending = 0;
+	page->lock = (unsigned int)S0(SYS_gettid);
+	return S2(SYS_set_robust_list, page, ROBUST_HEAD_BYTES);
+}
+
+static struct robust_page *robust_page(void)
+{
+	return (struct robust_page *)S6(SYS_mmap, 0, 4096, 3,
+					MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+}
+
+/* The robust locks are of the task that took them: a child starts with none. */
+int futex_robust_fork(void)
+{
+	struct robust_page *page = robust_page();
+	void *head = 0;
+	unsigned long len;
+	long pid;
+
+	CHECK((long)page > 0);
+	EXPECT(robust_lock(page), 0);
+	OK(pid, ns_clone(0));
+	if (pid == 0)
+	{
+		S3(SYS_get_robust_list, 0, &head, &len);
+		rt_exit(head != 0);
+	}
+	EXPECT(ns_exit_code(pid), 0);
+	EXPECT(S2(SYS_set_robust_list, 0, ROBUST_HEAD_BYTES), 0);
+	EXPECT(S2(SYS_munmap, page, 4096), 0);
+	return CONF_PASS;
+}
+
+/* A lock has the TID its owner sees, that of its PID namespace. */
+int futex_robust_pid_namespace(void)
+{
+	struct robust_page *page = robust_page();
+	long pid;
+
+	CHECK((long)page > 0);
+	OK(pid, ns_clone(CONF_CLONE_NEWPID));
+	if (pid == 0)
+		rt_exit(robust_lock(page) != 0);
+	EXPECT(ns_exit_code(pid), 0);
+	EXPECT(page->lock, FUTEX_OWNER_DIED_);
+	EXPECT(S2(SYS_munmap, page, 4096), 0);
+	return CONF_PASS;
+}
+
+/* execve(2) lets go of them like an exit: the list is in the old memory. */
+int futex_robust_exec(void)
+{
+	char *argv[] = { (char *)conf_self, (char *)"--probe",
+			 (char *)"none", 0 };
+	struct robust_page *page = robust_page();
+	long pid;
+
+	CHECK((long)page > 0);
+	OK(pid, ns_clone(0));
+	if (pid == 0)
+	{
+		robust_lock(page);
+		S3(SYS_execve, conf_self, argv, 0);
+		rt_exit(0);
+	}
+	(void)ns_exit_code(pid);
+	EXPECT(page->lock, FUTEX_OWNER_DIED_);
+	EXPECT(S2(SYS_munmap, page, 4096), 0);
 	return CONF_PASS;
 }
