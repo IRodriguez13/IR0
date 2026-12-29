@@ -45,9 +45,11 @@ const WSCALE: u8 = 2;
 const RTO_INIT: u32 = 1000;
 const RTO_MIN: u32 = 200;
 const RTO_MAX: u32 = 120_000;
-/// Linux tcp_syn_retries 6, tcp_retries2 15.
+/// Linux tcp_syn_retries 6, tcp_retries2 15, and tcp_orphan_retries(): 8
+/// for a connection that no socket holds.
 const SYN_RETRIES: u8 = 6;
 const DATA_RETRIES: u8 = 15;
+const ORPHAN_RETRIES: u8 = 8;
 /// Linux TCP_TIMEWAIT_LEN and tcp_fin_timeout: 60 s.
 const TIME_WAIT_MS: u32 = 60_000;
 const FIN_TIMEOUT_MS: u32 = 60_000;
@@ -131,7 +133,25 @@ pub struct Tcb {
     rtt_sample: Option<(u32, u32)>,
     rexmit_at: Option<u32>,
     retries: u8,
+    /// When the first of the retransmissions in a row went (Linux
+    /// tp->retrans_stamp).
+    lost_at: u32,
     deadline: Option<u32>,
+    /// The peer's last sign of life, and the probes sent since (Linux
+    /// tp->rcv_tstamp, icsk_probes_out).
+    heard: u32,
+    probes: u8,
+    /// SO_KEEPALIVE, and when to look at it next.
+    keep: Option<Keep>,
+    keep_at: Option<u32>,
+}
+
+/// TCP_KEEPIDLE and TCP_KEEPINTVL, in ms, and TCP_KEEPCNT.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Keep {
+    pub idle: u32,
+    pub interval: u32,
+    pub count: u8,
 }
 
 struct Listener {
@@ -248,7 +268,12 @@ impl Tcb {
             rtt_sample: None,
             rexmit_at: None,
             retries: 0,
+            lost_at: 0,
             deadline: None,
+            heard: clock::uptime_ms(),
+            probes: 0,
+            keep: None,
+            keep_at: None,
         }
     }
 
@@ -278,6 +303,7 @@ impl Tcb {
         self.state = State::Closed;
         self.rexmit_at = None;
         self.deadline = None;
+        self.keep_at = None;
     }
 
     /// Only the 4-tuple and the sequence numbers are needed from here on
@@ -292,6 +318,7 @@ impl Tcb {
         }
         self.hold = None;
         self.rexmit_at = None;
+        self.keep_at = None;
         self.deadline = Some(now.wrapping_add(TIME_WAIT_MS));
     }
 
@@ -694,6 +721,27 @@ pub fn take_error(id: i32) -> Option<Errno> {
     STATE.lock().get(id).ok().and_then(|t| t.error.take())
 }
 
+/// SO_KEEPALIVE and its times (Linux tcp_set_keepalive(),
+/// tcp_sock_set_keepidle()): the receive thread looks at them once a second
+/// at least, which is their unit.
+pub fn set_keepalive(id: i32, keep: Option<Keep>) {
+    let mut st = STATE.lock();
+    let Ok(t) = st.get(id) else {
+        return;
+    };
+    let now = clock::uptime_ms();
+    match (t.keep, keep) {
+        (_, None) => t.keep_at = None,
+        (_, _) if matches!(t.state, State::Closed | State::TimeWait) => {}
+        (None, Some(k)) => t.keep_at = Some(now.wrapping_add(k.idle)),
+        (Some(old), Some(k)) if old.idle != k.idle => {
+            t.keep_at = Some(now.wrapping_add(k.idle.saturating_sub(now.wrapping_sub(t.heard))));
+        }
+        _ => {}
+    }
+    t.keep = keep;
+}
+
 /// Linux tcp_shutdown(SEND_SHUTDOWN): a FIN after the queued data.
 pub fn shutdown(net: &Net, id: i32) -> Result {
     let mut out = Outbox::new(Some(net));
@@ -785,6 +833,9 @@ pub fn tick() -> u32 {
             if t.rexmit_at.is_some_and(|at| due(now, at)) {
                 output::timeout(t, now, &mut out);
             }
+            if t.keep_at.is_some_and(|at| due(now, at)) {
+                output::keepalive(t, now, &mut out);
+            }
             if t.state == State::Closed && t.listener != 0 {
                 st.free(i);
                 continue;
@@ -793,7 +844,7 @@ pub fn tick() -> u32 {
             let Some(t) = st.conns()[i].as_ref() else {
                 continue;
             };
-            for at in [t.rexmit_at, t.deadline].into_iter().flatten() {
+            for at in [t.rexmit_at, t.deadline, t.keep_at].into_iter().flatten() {
                 next = next.min(at.wrapping_sub(now).min(TICK_MAX_MS));
             }
         }

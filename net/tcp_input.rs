@@ -249,6 +249,7 @@ fn syn_sent(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox<'_>) {
     t.wl2 = seg.ack;
     rtt_ack(t, seg.ack, now);
     t.state = State::Established;
+    t.heard = now;
     t.retries = 0;
     t.rexmit_at = None;
     t.ack_now = true;
@@ -315,6 +316,10 @@ fn synchronized(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox<'_>) {
         t.ack_now = true;
         output::output(t, now, out);
         return;
+    }
+    if seq_le(t.una, seg.ack) || !seg.data.is_empty() {
+        t.heard = now;
+        t.probes = 0;
     }
     let wnd = seg.wnd << t.snd_wscale;
     if output::ack_new(t, seg.ack) {

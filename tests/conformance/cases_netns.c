@@ -66,6 +66,9 @@
 #define OPER_UP 6
 #define ECHO_PORT 7077
 #define MCAST_PORT 7078
+#define KEEP_WAIT_S 10
+#define KEEP_ALIVE_MS 3500
+#define KEEP_CHILD_MS 20000L
 #define LOSSY_BYTES (1U << 20)
 #define LOSSY_STEP 4096
 #define LOSSY_ONE_IN 64
@@ -628,6 +631,17 @@ static long link_do(uint16_t type, const char *name, uint32_t up, uint16_t attr,
 	return nlm_send(&m);
 }
 
+/* ip link set @name down */
+static long link_down(const char *name)
+{
+	struct nl_ifinfo ifi = { 0, 0, 0, 0, 0, IFF_UP_ };
+	struct nl_msg m;
+
+	nlm_start(&m, RTM_SETLINK_, NLF_ACK, &ifi, sizeof(ifi));
+	nlm_str(&m, IFLA_IFNAME_, name);
+	return nlm_send(&m);
+}
+
 static long link_index(const char *name)
 {
 	struct net_ifreq r = { "", { 0 } };
@@ -867,6 +881,68 @@ int netns_veth(void)
 	far = net_exit_code(far);
 	EXPECT(far, CHILD_OK);
 	EXPECT(near, CHILD_OK);
+	return CONF_PASS;
+}
+
+/* A TCP connection between two namespaces, one of which is then cut off. */
+static int keep_child(void)
+{
+	struct sockaddr_in a = veth_addr(2, ECHO_PORT);
+	struct timeval limit = { KEEP_WAIT_S, 0 };
+	int on = 1, count = 2;
+	char path[LINK_LEN];
+	long near, far, l, s, c, t0;
+	char b;
+
+	if (S1(SYS_unshare, CONF_CLONE_NEWNET) != 0)
+		return 50;
+	near = S4(SYS_openat, AT_FDCWD, net_ns_path(path, sizeof(path), 0), O_RDONLY, 0);
+	if (S1(SYS_unshare, CONF_CLONE_NEWNET) != 0)
+		return 51;
+	far = S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
+	if (S2(SYS_setns, near, 0) != 0 || veth_add("ka", "kb", 0) != 0 ||
+	    link_do(RTM_SETLINK_, "kb", 0, IFLA_NET_NS_FD_, (uint32_t)far) != 0 ||
+	    link_setup("ka", 1) != 0)
+		return 52;
+	l = S2(SYS_setns, far, 0) ? -1 : S3(SYS_socket, AF_INET, SOCK_STREAM, 0);
+	if (link_setup("kb", 2) != 0 || S3(SYS_bind, l, &a, sizeof(a)) != 0 ||
+	    S2(SYS_listen, l, BACKLOG) != 0)
+		return 53;
+	s = S2(SYS_setns, near, 0) ? -1 : S3(SYS_socket, AF_INET, SOCK_STREAM, 0);
+	/* Set before there is a connection, as most programs do. */
+	if (S5(SYS_setsockopt, s, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on)) != 0 ||
+	    S5(SYS_setsockopt, s, IPPROTO_TCP, 4 /* TCP_KEEPIDLE */, &on, sizeof(on)) != 0 ||
+	    S5(SYS_setsockopt, s, IPPROTO_TCP, 5 /* TCP_KEEPINTVL */, &on, sizeof(on)) != 0 ||
+	    S5(SYS_setsockopt, s, IPPROTO_TCP, 6 /* TCP_KEEPCNT */, &count, sizeof(count)) != 0)
+		return 54;
+	if (S3(SYS_connect, s, &a, sizeof(a)) != 0 || (c = S3(SYS_accept, l, 0, 0)) < 0)
+		return 55;
+	/* The peer answers the probes: still there after more than their time. */
+	rt_sleep_ms(KEEP_ALIVE_MS);
+	if (S6(SYS_recvfrom, s, &b, 1, MSG_DONTWAIT, 0, 0) != -EAGAIN)
+		return 56;
+	/* It is gone: the read that waits is told. */
+	if (S2(SYS_setns, far, 0) != 0 || link_down("kb") != 0 ||
+	    S5(SYS_setsockopt, s, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit)) != 0)
+		return 57;
+	t0 = rt_now_ms();
+	l = S3(SYS_read, s, &b, 1);
+	rt_diag("read=", l);
+	rt_diag("after ms=", rt_now_ms() - t0);
+	return l == -ETIMEDOUT ? CHILD_OK : 58;
+}
+
+/* SO_KEEPALIVE finds out that the peer is gone (tcp(7)). */
+int netns_tcp_keepalive(void)
+{
+	int status = 0;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(keep_child());
+	EXPECT(conf_child_status(pid, &status, KEEP_CHILD_MS), pid);
+	EXPECT(RT_EXITED(status) ? RT_EXITCODE(status) : -1, CHILD_OK);
 	return CONF_PASS;
 }
 

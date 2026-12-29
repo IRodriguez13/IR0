@@ -2,7 +2,7 @@
 //! TCP segments out (Linux tcp_output.c, tcp_timer.c): what the windows
 //! allow, the SYN and FIN, the retransmission timeout and resets.
 
-use super::{seq_le, seq_lt, State, Tcb, DATA_RETRIES, IPPROTO_TCP, RTO_MAX, SYN_RETRIES};
+use super::{seq_le, seq_lt, State, Tcb, DATA_RETRIES, IPPROTO_TCP, ORPHAN_RETRIES, RTO_MAX, RTO_MIN, SYN_RETRIES};
 use crate::errno::ETIMEDOUT;
 use crate::inet::{self, Ip};
 use crate::net::{Bytes, Dev, Net, NetRef, PacketBuf, HEADROOM};
@@ -285,33 +285,69 @@ pub fn retransmit_head(t: &mut Tcb, out: &mut Outbox<'_>) {
     }
 }
 
+/// Linux tcp_model_timeout(): how long `retries` retransmissions take from
+/// the first one on, starting at RTO_MIN.
+const fn model_timeout(retries: u8) -> u32 {
+    let doubled = (RTO_MAX / RTO_MIN).ilog2();
+    let n = retries as u32;
+    if n <= doubled {
+        ((2 << n) - 1) * RTO_MIN
+    } else {
+        ((2 << doubled) - 1) * RTO_MIN + (n - doubled) * RTO_MAX
+    }
+}
+
+/// A segment that the peer has to answer, and that takes no sequence number
+/// (Linux tcp_xmit_probe_skb()).
+fn probe(t: &mut Tcb, out: &mut Outbox<'_>) -> bool {
+    t.probes = t.probes.saturating_add(1);
+    segment(t, t.una.wrapping_sub(1), ACK, None, out)
+}
+
+fn give_up(t: &mut Tcb, out: &mut Outbox<'_>) {
+    t.abort(ETIMEDOUT);
+    out.wake(t.waker);
+}
+
 /// Linux tcp_retransmit_timer() and tcp_probe_timer().
 pub fn timeout(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
     t.rexmit_at = None;
-    if t.wnd == 0 && t.synced() && (t.una.wrapping_sub(t.tx_seq) as usize) < t.tx.len() {
-        // A zero window: a segment that the peer has to answer, with its
-        // window, and that takes no sequence number (Linux
-        // tcp_xmit_probe_skb()). What was in flight goes again once it opens.
-        t.nxt = t.una;
-        t.rtt_sample = None;
-        segment(t, t.una.wrapping_sub(1), ACK, None, out);
+    let orphan = !t.owned && t.listener == 0;
+    let limit = if orphan { ORPHAN_RETRIES } else { DATA_RETRIES };
+    let waiting = (t.una.wrapping_sub(t.tx_seq) as usize) < t.tx.len();
+    if t.una == t.max_sent && !(t.wnd == 0 && waiting) {
+        return;
+    }
+    if t.wnd == 0 && t.synced() {
+        // Alive for as long as it answers, however long the window is zero.
+        if t.probes >= limit {
+            return give_up(t, out);
+        }
         t.rto = (t.rto * 2).min(RTO_MAX);
         t.rexmit_at = Some(now.wrapping_add(t.rto));
+        t.nxt = t.una;
+        t.rtt_sample = None;
+        if waiting {
+            // What was in flight goes again once it opens.
+            probe(t, out);
+        } else {
+            t.probes += 1;
+            output(t, now, out);
+        }
         return;
     }
-    if t.una == t.max_sent {
-        return;
+    let lost = if !t.synced() {
+        t.retries >= SYN_RETRIES
+    } else {
+        t.retries != 0 && now.wrapping_sub(t.lost_at) >= model_timeout(limit)
+    };
+    if lost {
+        return give_up(t, out);
     }
-    // A peer that keeps a zero window is not lost.
-    if t.wnd != 0 || !t.synced() {
-        t.retries += 1;
+    if t.retries == 0 {
+        t.lost_at = now;
     }
-    let limit = if t.synced() { DATA_RETRIES } else { SYN_RETRIES };
-    if t.retries > limit {
-        t.abort(ETIMEDOUT);
-        out.wake(t.waker);
-        return;
-    }
+    t.retries = t.retries.saturating_add(1);
     // RFC 5681 (4): one segment, and go back to the first lost.
     let flight = t.max_sent.wrapping_sub(t.una);
     t.ssthresh = (flight / 2).max(2 * t.mss);
@@ -323,6 +359,30 @@ pub fn timeout(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
     t.rto = (t.rto * 2).min(RTO_MAX);
     t.rexmit_at = Some(now.wrapping_add(t.rto));
     output(t, now, out);
+}
+
+/// Linux tcp_keepalive_timer(): an idle peer is probed, and the connection
+/// reset once `count` probes in a row had no answer.
+pub fn keepalive(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
+    let Some(k) = t.keep else {
+        t.keep_at = None;
+        return;
+    };
+    let quiet = now.wrapping_sub(t.heard);
+    // What is not acknowledged has a timer of its own.
+    let busy = t.una != t.max_sent || t.tx.len() != 0 || !t.synced();
+    let next = if busy {
+        k.idle
+    } else if quiet < k.idle {
+        k.idle - quiet
+    } else if t.probes >= k.count {
+        reset(t, out);
+        return give_up(t, out);
+    } else {
+        probe(t, out);
+        k.interval
+    };
+    t.keep_at = Some(now.wrapping_add(next));
 }
 
 /// RST of a connection we drop (Linux tcp_send_active_reset()).

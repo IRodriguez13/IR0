@@ -605,6 +605,9 @@ pub trait Proto: Sized + Send + Sync {
         Err(ENOPROTOOPT)
     }
 
+    /// SO_KEEPALIVE went on or off.
+    fn keepalive(&self, _sock: &Socket, _on: bool) {}
+
     /// Writes the value at the start of `out`; its length.
     fn getsockopt(&self, _sock: &Socket, _level: i32, _name: i32, _out: &mut [u8]) -> Result<usize> {
         Err(ENOPROTOOPT)
@@ -812,6 +815,12 @@ extern "C" fn t_setsockopt<P: Proto>(sock: *mut bindings::socket, level: c_int, 
     ret(p.setsockopt(&s, level, name, v))
 }
 
+extern "C" fn t_keepalive<P: Proto>(sock: *mut bindings::socket, on: c_int) {
+    // SAFETY: see above.
+    let (p, s) = unsafe { proto_of::<P>(sock) };
+    p.keepalive(&s, on != 0);
+}
+
 extern "C" fn t_getsockopt<P: Proto>(sock: *mut bindings::socket, level: c_int, name: c_int, val: *mut c_void, len: *mut bindings::socklen_t) -> c_int {
     // SAFETY: see above.
     let (p, s) = unsafe { proto_of::<P>(sock) };
@@ -853,6 +862,7 @@ const fn ops<P: Proto>() -> Ops {
         readable: Some(t_readable::<P>),
         setsockopt: Some(t_setsockopt::<P>),
         getsockopt: Some(t_getsockopt::<P>),
+        keepalive: Some(t_keepalive::<P>),
         ioctl: None,
     })
 }

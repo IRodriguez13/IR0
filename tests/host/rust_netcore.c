@@ -775,6 +775,105 @@ static int tcp_zero_window_test(struct net_device *dev, ip4_addr_t me)
 	return fails;
 }
 
+/* A connection to port 80 of the peer, established; NULL if it failed. */
+static struct socket *tcp_open(struct net_device *dev, ip4_addr_t me, uint16_t port, uint32_t *iss)
+{
+	union sock_kaddr a;
+	struct socket *c = sock_new(SOCK_STREAM, port);
+	uint8_t f[128];
+	size_t n;
+
+	if (!c)
+		return NULL;
+	__builtin_memset(&a, 0, sizeof(a));
+	a.sin.sin_family = AF_INET;
+	a.sin.sin_port = htons(80);
+	a.sin.sin_addr = ADDR(10, 0, 2, 2);
+	if (c->ops->connect(c, &a, sizeof(a.sin), 1) != -115)
+		return NULL;
+	*iss = get32(sent + 38);
+	TCP_IN(80, port, 1000, *iss + 1, 0x12, "", 0);
+	return c;
+}
+
+/* Later, with the peer's MAC still known: what is sent is TCP alone. */
+static void tcp_later(struct net_device *dev, ip4_addr_t me, uint32_t ms)
+{
+	uint8_t f[64];
+
+	netif_rx(dev, f, arp_frame(f, 2, ADDR(10, 0, 2, 2), me));
+	rust_test_clock_advance(ms);
+	net_rx_drain();
+}
+
+/* A peer that is gone: what is tried, for how long, and what is told. */
+static int tcp_gone_test(struct net_device *dev, ip4_addr_t me)
+{
+	const int on = 1, idle = 10, interval = 5, count = 3;
+	struct socket *c;
+	uint8_t f[128];
+	uint32_t iss = 0;
+	int fails = 0;
+	int k;
+	size_t n;
+
+	/* No answer to the probes of a zero window: 15, then ETIMEDOUT. */
+	peer_wnd = 0;
+	c = tcp_open(dev, me, 40003, &iss);
+	NC_CHECK(c != NULL);
+	if (!c)
+		return fails;
+	NC_CHECK(sock_io(c, 1, "hello", 5, 0, 0, 0) == 5);
+	/* A peer that answers is alive, for as long as it takes. */
+	for (int i = 0; i < 20; i++)
+	{
+		tcp_later(dev, me, 130000);
+		TCP_IN(80, 40003, 1001, iss + 1, 0x10, "", 0);
+	}
+	NC_CHECK(!(c->ops->poll(c) & POLLHUP));
+	k = nsent;
+	for (int i = 0; i < 15; i++)
+		tcp_later(dev, me, 130000);
+	NC_CHECK(nsent == k + 15 && !(c->ops->poll(c) & POLLHUP));
+	tcp_later(dev, me, 130000);
+	NC_CHECK(nsent == k + 15 && c->ops->take_error(c) == 110);
+	c->ops->release(c);
+	peer_wnd = 0xffff;
+
+	/* SO_KEEPALIVE: probes after 10 s, 5 s apart; the third is the last. */
+	c = tcp_open(dev, me, 40004, &iss);
+	NC_CHECK(c != NULL);
+	if (!c)
+		return fails;
+	k = nsent;
+	tcp_later(dev, me, 20000);
+	NC_CHECK(nsent == k);
+	NC_CHECK(c->ops->setsockopt(c, 6, 4, &idle, sizeof(idle)) == 0);
+	NC_CHECK(c->ops->setsockopt(c, 6, 5, &interval, sizeof(interval)) == 0);
+	NC_CHECK(c->ops->setsockopt(c, 6, 6, &count, sizeof(count)) == 0);
+	c->ops->keepalive(c, on);
+	tcp_later(dev, me, 9000);
+	NC_CHECK(nsent == k);
+	tcp_later(dev, me, 1500);
+	NC_CHECK(nsent == k + 1 && sent[47] == 0x10 && get32(sent + 38) == iss);
+	NC_CHECK(get16(sent + 16) == 40);
+	/* Answered: idle again. */
+	TCP_IN(80, 40004, 1001, iss + 1, 0x10, "", 0);
+	tcp_later(dev, me, 6000);
+	NC_CHECK(nsent == k + 1);
+	tcp_later(dev, me, 5000);
+	NC_CHECK(nsent == k + 2);
+	tcp_later(dev, me, 5500);
+	tcp_later(dev, me, 5500);
+	NC_CHECK(nsent == k + 4 && !(c->ops->poll(c) & POLLHUP));
+	/* The third had no answer either: a reset, and ETIMEDOUT. */
+	tcp_later(dev, me, 5500);
+	NC_CHECK(nsent == k + 5 && sent[47] == 0x14);
+	NC_CHECK(c->ops->take_error(c) == 110);
+	c->ops->release(c);
+	return fails;
+}
+
 /* The gateway of the default route, 0 without one. */
 static int default_gw_cb(const struct ip_route_info *r, void *ctx)
 {
@@ -983,6 +1082,7 @@ int rust_netcore_test(void)
 	fails += tcp_test(&dev, cfg.local);
 	fails += tcp_small_window_test(&dev, cfg.local);
 	fails += tcp_zero_window_test(&dev, cfg.local);
+	fails += tcp_gone_test(&dev, cfg.local);
 	/* ip=dhcp: DISCOVER from 0.0.0.0:68, then the lease is the address. */
 	{
 		struct inet_ifa_conf got;

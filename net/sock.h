@@ -105,6 +105,8 @@ struct proto_ops
 			  const void *val, socklen_t len);
 	int (*getsockopt)(struct socket *sock, int level, int name, void *val,
 			  socklen_t *len);
+	/* SO_KEEPALIVE went on or off (Linux sk_prot->keepalive); NULL: only kept. */
+	void (*keepalive)(struct socket *sock, int on);
 	/* The family's own ioctls; NULL: FIONREAD and the netdevice(7) ones. */
 	int64_t (*ioctl)(struct socket *sock, uint32_t request, void *arg);
 };
@@ -132,8 +134,7 @@ struct socket
 	/*
 	 * SO_KEEPALIVE, SO_OOBINLINE and SO_LINGER as getsockopt(2) reports
 	 * them (Linux SOCK_KEEPOPEN, SOCK_URGINLINE, SOCK_LINGER). IR0's TCP
-	 * sends no keepalive probes and reads urgent data inline; close()
-	 * does not linger.
+	 * reads urgent data inline; close() does not linger.
 	 */
 	int keepalive;
 	int oobinline;

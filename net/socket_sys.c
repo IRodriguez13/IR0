@@ -924,6 +924,8 @@ int64_t sys_setsockopt(int fd, int level, int optname, const void *optval,
 				return -EINVAL;
 			*(optname == SO_KEEPALIVE ? &sock->keepalive : &sock->oobinline) =
 				*(int *)val != 0;
+			if (optname == SO_KEEPALIVE && sock->ops->keepalive)
+				sock->ops->keepalive(sock, sock->keepalive);
 			return 0;
 		case SO_LINGER:
 			return sock_set_linger(sock, val, optlen);

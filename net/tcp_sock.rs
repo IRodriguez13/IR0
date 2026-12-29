@@ -12,7 +12,7 @@ use crate::inet::{self, Endpoint, Family, Inet6Opt, InetOpt, Ip};
 use crate::net::{self, Net, NetId, PacketBuf};
 use crate::socket::{self, Addr, InetSnap, Msg, Proto, Socket, Waker, IPPROTO_TCP, POLLERR, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
 use crate::sync::Mutex;
-use crate::tcp;
+use crate::tcp::{self, Keep};
 
 /// What one sendmsg() hands the connection at most.
 const SEND_STEP: usize = 32768;
@@ -40,8 +40,7 @@ const TCP_MSS_DEFAULT: i32 = 536;
 
 /// tcp(7) options as getsockopt() reports them. IR0 sends a segment as
 /// soon as the window allows it (no Nagle), which is what TCP_NODELAY
-/// asks for; it acks every segment it reads (TCP_QUICKACK) and sends no
-/// keepalive probes yet, so the keepalive times are kept.
+/// asks for; it acks every segment it reads (TCP_QUICKACK).
 #[derive(Clone, Copy)]
 struct TcpOpt {
     nodelay: bool,
@@ -49,6 +48,8 @@ struct TcpOpt {
     keepidle: i32,
     keepintvl: i32,
     keepcnt: i32,
+    /// SO_KEEPALIVE.
+    keepalive: bool,
 }
 
 impl TcpOpt {
@@ -59,7 +60,17 @@ impl TcpOpt {
             keepidle: TCP_KEEPALIVE_TIME,
             keepintvl: TCP_KEEPALIVE_INTVL,
             keepcnt: TCP_KEEPALIVE_PROBES,
+            keepalive: false,
         }
+    }
+
+    /// What the connection has to know of them; the bounds of set() fit.
+    fn keep(&self) -> Option<Keep> {
+        self.keepalive.then_some(Keep {
+            idle: self.keepidle as u32 * 1000,
+            interval: self.keepintvl as u32 * 1000,
+            count: self.keepcnt as u8,
+        })
     }
 
     /// Linux do_tcp_setsockopt(). TCP_MAXSEG is not set yet: ENOPROTOOPT.
@@ -319,6 +330,7 @@ impl<F: Family> Proto for TcpSock<F> {
                 s.local.ip = inet::source_for(sock.net(), dst);
             }
             s.remote = Endpoint { ip: dst, port: a.port };
+            tcp::set_keepalive(id, s.tcp.keep());
             s.conn = Some(id);
             s.state = St::SynSent;
             Ok(())
@@ -372,6 +384,7 @@ impl<F: Family> Proto for TcpSock<F> {
             c.reuseaddr = reuseaddr;
             // Linux sk_clone_lock(): the listener's tcp(7) options.
             c.tcp = opts;
+            tcp::set_keepalive(id, opts.keep());
             inet::slot_insert(t, c).inspect_err(|_| tcp::close(id))
         })?;
         Ok(TcpSock { slot: child, family: PhantomData })
@@ -527,10 +540,25 @@ impl<F: Family> Proto for TcpSock<F> {
     fn setsockopt(&self, sock: &Socket, level: i32, name: i32, val: &[u8]) -> Result {
         let v6 = inet::ipv6_level(level, F::V6)?;
         self.with_me(sock, |s| match level {
-            IPPROTO_TCP => s.tcp.set(name, val),
+            IPPROTO_TCP => {
+                s.tcp.set(name, val)?;
+                if let Some(id) = s.conn {
+                    tcp::set_keepalive(id, s.tcp.keep());
+                }
+                Ok(())
+            }
             _ if v6 => s.ip6.set(name, val, s.local.port != 0),
             _ => s.ip.set(level, name, val),
         })
+    }
+
+    fn keepalive(&self, sock: &Socket, on: bool) {
+        self.with_me(sock, |s| {
+            s.tcp.keepalive = on;
+            if let Some(id) = s.conn {
+                tcp::set_keepalive(id, s.tcp.keep());
+            }
+        });
     }
 
     fn getsockopt(&self, sock: &Socket, level: i32, name: i32, out: &mut [u8]) -> Result<usize> {
