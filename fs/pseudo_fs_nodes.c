@@ -108,6 +108,10 @@ static const struct proc_sysctl proc_sys_fs_file_max = {
     proc_sys_fs_file_max_read, proc_sys_fs_file_max_write,
 };
 
+static const struct proc_sysctl proc_sys_fs_protected_hardlinks = {
+    proc_sys_fs_protected_hardlinks_read, proc_sys_fs_protected_hardlinks_write,
+};
+
 static const struct proc_sysctl proc_sys_fs_pipe[] = {
     { proc_sys_fs_pipe_max_size_read, proc_sys_fs_pipe_max_size_write },
     { proc_sys_fs_pipe_user_pages_soft_read,
@@ -389,6 +393,8 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)(uintptr_t)proc_sys_kernel_random_uuid_read);
     pseudo_fs_register("/proc", "sys/fs/nr_open", &proc_sysctl_ops,
                        (void *)&proc_sys_fs_nr_open);
+    pseudo_fs_register("/proc", "sys/fs/protected_hardlinks", &proc_sysctl_ops,
+                       (void *)&proc_sys_fs_protected_hardlinks);
     pseudo_fs_register("/proc", "sys/fs/file-max", &proc_sysctl_ops,
                        (void *)&proc_sys_fs_file_max);
     pseudo_fs_register("/proc", "sys/fs/file-nr", &proc_static_read_ops,

@@ -1196,10 +1196,32 @@ static int inode_at(const char *path, struct inode **out,
                   : vfs_lookup_inode(rpath, out);
 }
 
+int sysctl_protected_hardlinks;
+
+/* A file that others may name without a danger to its owner. */
+static bool safe_hardlink_source(struct inode *inode, const stat_t *st)
+{
+    /* A setuid or setgid program would outlive its update. */
+    if (!S_ISREG(st->st_mode) || (st->st_mode & S_ISUID) ||
+        (st->st_mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP))
+        return false;
+    return inode_permission(inode, ir0_current_cred(), st,
+                            ACCESS_READ | ACCESS_WRITE) == 0;
+}
+
+/* Linux may_linkat(): may the caller give @inode one more name? */
+static int may_linkat(struct inode *inode, const stat_t *st)
+{
+    if (!READ_ONCE(sysctl_protected_hardlinks) ||
+        inode_owner_or_capable(ir0_current_cred(), st->st_uid) ||
+        safe_hardlink_source(inode, st))
+        return 0;
+    return -EPERM;
+}
+
 int vfs_link(const char *oldpath, const char *newpath)
 {
     struct inode *inode;
-    stat_t st;
     int ret;
 
     if (!ir0_current_cred())
@@ -1207,12 +1229,7 @@ int vfs_link(const char *oldpath, const char *newpath)
     ret = inode_at(oldpath, &inode, NULL);
     if (ret != 0)
         return ret;
-    ret = inode_stat(inode, &st);
-    if (ret == 0 && inode_permission(inode, ir0_current_cred(), &st,
-                                     ACCESS_READ) != 0)
-        ret = -EACCES;
-    if (ret == 0)
-        ret = vfs_link_inode(inode, newpath);
+    ret = vfs_link_inode(inode, newpath);
     iput(inode);
     if (ret == 0)
         fsnotify_change(oldpath, NULL, IN_ATTRIB);
@@ -1236,10 +1253,12 @@ int vfs_link_inode(struct inode *inode, const char *newpath)
         ret = vfs_name_may_make(&n);
     if (ret == 0 && n.nd.dentry->d_sb != inode->i_sb)
         ret = -EXDEV;
-    if (ret == 0 && S_ISDIR(inode->i_mode))
-        ret = -EPERM;
     if (ret == 0)
         ret = inode_stat(inode, &st);
+    if (ret == 0)
+        ret = may_linkat(inode, &st);
+    if (ret == 0 && S_ISDIR(inode->i_mode))
+        ret = -EPERM;
     /* Linux: a file that lost its last name stays nameless. */
     if (ret == 0 && st.st_nlink == 0 && !(inode->i_state & I_LINKABLE))
         ret = -ENOENT;

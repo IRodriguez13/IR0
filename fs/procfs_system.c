@@ -1067,6 +1067,25 @@ int proc_sys_fs_nr_open_write(const char *buf, size_t count)
 	return (int)count;
 }
 
+int proc_sys_fs_protected_hardlinks_read(char *buf, size_t count)
+{
+	return proc_sys_print_ulong(buf, count,
+				    (unsigned long)sysctl_protected_hardlinks);
+}
+
+int proc_sys_fs_protected_hardlinks_write(const char *buf, size_t count)
+{
+	unsigned long v;
+	int err = proc_sys_parse_ulong(buf, count, &v);
+
+	if (err)
+		return err;
+	if (v > 1)
+		return -EINVAL;
+	WRITE_ONCE(sysctl_protected_hardlinks, (int)v);
+	return (int)count;
+}
+
 int proc_sys_fs_file_max_read(char *buf, size_t count)
 {
 	return proc_sys_print_ulong(buf, count, sysctl_max_files);

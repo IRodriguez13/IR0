@@ -415,6 +415,11 @@ struct ir0_statfs;
 int vfs_mkdir(const char *path, int mode);
 int vfs_unlink(const char *path);
 int vfs_rmdir(const char *path);
+/*
+ * /proc/sys/fs/protected_hardlinks: with 1, only the owner of a file links it,
+ * or who may read and write it when it is a plain one. As Linux, 0 at boot.
+ */
+extern int sysctl_protected_hardlinks;
 int vfs_link(const char *oldpath, const char *newpath);
 /*
  * Linux vfs_link() for the inode of an open file (linkat(2) with

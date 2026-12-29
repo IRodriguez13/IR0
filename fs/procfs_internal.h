@@ -183,6 +183,8 @@ int proc_sys_kernel_random_boot_id_read(char *buf, size_t count);
 int proc_sys_kernel_random_uuid_read(char *buf, size_t count);
 int proc_sys_fs_nr_open_read(char *buf, size_t count);
 int proc_sys_fs_nr_open_write(const char *buf, size_t count);
+int proc_sys_fs_protected_hardlinks_read(char *buf, size_t count);
+int proc_sys_fs_protected_hardlinks_write(const char *buf, size_t count);
 int proc_sys_fs_file_max_read(char *buf, size_t count);
 int proc_sys_fs_file_max_write(const char *buf, size_t count);
 int proc_sys_fs_file_nr_read(char *buf, size_t count);

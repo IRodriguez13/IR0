@@ -26,6 +26,9 @@
 #define ACL_RW_       0x06
 #define ACL_VERSION_  2
 
+#define HARDLINKS "/proc/sys/fs/protected_hardlinks"
+#define LINK_FROM ((int)(sizeof(link_from) / sizeof(link_from[0])))
+
 /* Linux little-endian posix_acl_xattr: header plus five entries. */
 struct acl_blob
 {
@@ -339,4 +342,125 @@ int fs_acl_grants(void)
 	EXPECT(S2(SYS_umount2, "acl", 0), 0);
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "acl", AT_REMOVEDIR), 0);
 	return CONF_PASS;
+}
+
+/* The files of fs_protected_hardlinks(), and what 1 answers for each. */
+static const struct
+{
+	const char *name;
+	unsigned int mode;
+	int acl;	/* of user 1000: -1 for none */
+	int ret;
+} link_from[] = {
+	{ "acl/plain", 0666, -1, 0 },
+	{ "acl/read", 0644, -1, -EPERM },
+	{ "acl/none", 0600, -1, -EPERM },
+	{ "acl/suid", 04666, -1, -EPERM },
+	{ "acl/sgid", 02676, -1, -EPERM },
+	{ "acl/sgidnox", 02666, -1, 0 },
+	{ "acl/refused", 0666, 0, -EPERM },
+	{ "acl/granted", 0600, 6, 0 },
+	{ "acl/mine", 0, -1, 0 },
+};
+
+/* As user 1000: 0, or 1 + the first file whose link(2) answered otherwise. */
+static int links_as_user(int on)
+{
+	const char *to = "acl/out/link";
+	long ret;
+	int i;
+
+	if (S2(SYS_setgroups, 0, 0) != 0 || S3(SYS_setresgid, 1000, 1000, 1000) != 0 ||
+	    S3(SYS_setresuid, 1000, 1000, 1000) != 0)
+		return 255;
+	for (i = 0; i < LINK_FROM; i++)
+	{
+		ret = S5(SYS_linkat, AT_FDCWD, link_from[i].name, AT_FDCWD, to, 0);
+		if (ret != (on ? link_from[i].ret : 0))
+			return 1 + i;
+		if (ret == 0 && S3(SYS_unlinkat, AT_FDCWD, to, 0) != 0)
+			return 254;
+	}
+	/* A link is not a plain file. */
+	ret = S5(SYS_linkat, AT_FDCWD, "acl/sym", AT_FDCWD, to, 0);
+	if (ret != (on ? -EPERM : 0))
+		return 100;
+	return ret == 0 && S3(SYS_unlinkat, AT_FDCWD, to, 0) != 0 ? 254 : 0;
+}
+
+static long hardlinks_set(const char *value)
+{
+	long fd = S4(SYS_openat, AT_FDCWD, HARDLINKS, O_WRONLY, 0);
+	long ret;
+
+	if (fd < 0)
+		return fd;
+	ret = S3(SYS_write, fd, value, 1);
+	(void)S1(SYS_close, fd);
+	return ret;
+}
+
+static int hardlinks_try(int on)
+{
+	int status = 0;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(links_as_user(on));
+	EXPECT(conf_child_status(pid, &status, 5000), pid);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 0);
+	return CONF_PASS;
+}
+
+/*
+ * proc(5) protected_hardlinks: with 0 anybody links any file; with 1 only its
+ * owner, or who may read and write it when it is a plain one, else EPERM.
+ */
+int fs_protected_hardlinks(void)
+{
+	struct acl_blob acl;
+	char was = 0;
+	long fd;
+	int ret;
+	int i;
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, HARDLINKS, O_RDONLY, 0));
+	EXPECT(S3(SYS_read, fd, &was, 1), 1);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(was, '0');
+	EXPECT_ERR(hardlinks_set("2"), EINVAL);
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "acl", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "acl", "tmpfs", 0, 0), 0);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "acl", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "acl/out", 0777), 0);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "acl/out", 0777), 0);
+	EXPECT(S3(SYS_symlinkat, "plain", AT_FDCWD, "acl/sym"), 0);
+	for (i = 0; i < LINK_FROM; i++)
+	{
+		OK(fd, S4(SYS_openat, AT_FDCWD, link_from[i].name, O_RDWR | O_CREAT, 0600));
+		if (i == LINK_FROM - 1)
+			EXPECT(S3(SYS_fchown, fd, 1000, 1000), 0);
+		EXPECT(S2(SYS_fchmod, fd, link_from[i].mode), 0);
+		EXPECT(S1(SYS_close, fd), 0);
+		if (link_from[i].acl < 0)
+			continue;
+		acl_fill(&acl, 1000);
+		acl.e[1].perm = (uint16_t)link_from[i].acl;
+		acl.e[4].perm = link_from[i].mode & 7;
+		EXPECT(S5(SYS_setxattr, link_from[i].name, "system.posix_acl_access",
+			  &acl, (long)sizeof(acl), 0), 0);
+	}
+	ret = hardlinks_try(0);
+	if (ret == CONF_PASS)
+	{
+		EXPECT(hardlinks_set("1"), 1);
+		ret = hardlinks_try(1);
+	}
+	EXPECT(hardlinks_set("0"), 1);
+	EXPECT(S2(SYS_umount2, "acl", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "acl", AT_REMOVEDIR), 0);
+	return ret;
 }

@@ -659,6 +659,7 @@ smp_open_against_mknod 532
 fs_search_revoked 25
 fs_acl_refuses 12
 fs_acl_grants 10
+fs_protected_hardlinks 10
 smp_log_lines_whole 200
 smp_lookup_storm 900
 smp_out_of_memory 2292
