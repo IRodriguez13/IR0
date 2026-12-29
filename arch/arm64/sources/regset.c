@@ -50,6 +50,7 @@ static int gpr_get(struct process *t, void *to)
 static int gpr_set(struct process *t, const void *from)
 {
 	struct sigcontext *ctx __free(kfree) = regset_context(t);
+	const uint64_t nr = syscall_frame_nr(&t->syscall_frame);
 
 	if (!ctx)
 		return -ENOMEM;
@@ -57,6 +58,7 @@ static int gpr_set(struct process *t, const void *from)
 	if (!signal_sigcontext_validate_and_sanitize(ctx))
 		return -EIO;
 	signal_fill_syscall_frame_from_sigcontext(&t->syscall_frame, ctx);
+	syscall_frame_set_nr(&t->syscall_frame, nr);
 	return 0;
 }
 
@@ -112,6 +114,24 @@ static int tls_set(struct process *t, const void *from)
 	return 0;
 }
 
+/* The number of the call @t is in; -1 for none. */
+static int system_call_get(struct process *t, void *to)
+{
+	const int32_t nr = (int32_t)syscall_frame_nr(&t->syscall_frame);
+
+	memcpy(to, &nr, sizeof(nr));
+	return (int)sizeof(nr);
+}
+
+static int system_call_set(struct process *t, const void *from)
+{
+	int32_t nr;
+
+	memcpy(&nr, from, sizeof(nr));
+	syscall_frame_set_nr(&t->syscall_frame, (uint64_t)(int64_t)nr);
+	return 0;
+}
+
 static const struct user_regset arm64_regsets[] = {
 	{ .note_name = NN_PRSTATUS, .note_type = NT_PRSTATUS,
 	  .size = sizeof(uint64_t), .get = gpr_get, .set = gpr_set },
@@ -119,6 +139,9 @@ static const struct user_regset arm64_regsets[] = {
 	  .size = sizeof(uint32_t), .get = fpr_get, .set = fpr_set },
 	{ .note_name = NN_ARM_TLS, .note_type = NT_ARM_TLS,
 	  .size = sizeof(uint64_t), .get = tls_get, .set = tls_set },
+	{ .note_name = NN_ARM_SYSTEM_CALL, .note_type = NT_ARM_SYSTEM_CALL,
+	  .size = sizeof(int32_t), .get = system_call_get,
+	  .set = system_call_set },
 };
 
 const struct user_regset_view *native_regset_view(void)

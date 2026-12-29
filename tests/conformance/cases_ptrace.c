@@ -28,8 +28,14 @@
 /* vdso(7): the name of clock_gettime() in the vDSO of each ISA. */
 #if defined(__x86_64__)
 #define VDSO_CLOCK_GETTIME "__vdso_clock_gettime"
+/* Words of NT_PRSTATUS: orig_rax and rax. */
+#define REG_CALL 15
+#define REG_RESULT 10
 #else
 #define VDSO_CLOCK_GETTIME "__kernel_clock_gettime"
+/* x0 of NT_PRSTATUS; the number has a register set of its own. */
+#define REG_RESULT 0
+#define PT_NT_ARM_SYSTEM_CALL 0x404
 #endif
 
 /* <linux/ptrace.h> values, not in every libc. */
@@ -1385,5 +1391,89 @@ int ptrace_wait_smp_stress(void)
 	/* Every tracee went through at least one entry and exit stop. */
 	CHECK(g_stress->stops >= 2L * STRESS_TRACEES);
 	(void)S2(SYS_munmap, (long)g_stress, RT_PAGE);
+	return CONF_PASS;
+}
+
+long conf_change_call(long pid, long nr, long result)
+{
+	unsigned long regs[64];
+	struct pt_iovec iov = { regs, sizeof(regs) };
+	long r = pt(PT_GETREGSET, pid, PT_NT_PRSTATUS, (long)&iov);
+
+	if (r != 0)
+		return r;
+	if (nr == -1)
+		regs[REG_RESULT] = (unsigned long)result;
+#if defined(__x86_64__)
+	regs[REG_CALL] = (unsigned long)nr;
+	return pt(PT_SETREGSET, pid, PT_NT_PRSTATUS, (long)&iov);
+#else
+	r = pt(PT_SETREGSET, pid, PT_NT_PRSTATUS, (long)&iov);
+	if (r == 0)
+	{
+		int number = (int)nr;
+
+		iov.base = &number;
+		iov.len = sizeof(number);
+		r = pt(PT_SETREGSET, pid, PT_NT_ARM_SYSTEM_CALL, (long)&iov);
+	}
+	return r;
+#endif
+}
+
+/* getppid(2), and what it leaves in the register of the number. */
+static long getppid_and_number(long *number)
+{
+#if defined(__aarch64__)
+	register long x8 __asm__("x8") = SYS_getppid;
+	register long x0 __asm__("x0") = 0;
+
+	__asm__ volatile("svc #0" : "+r"(x0), "+r"(x8) : : "memory");
+	*number = x8;
+	return x0;
+#else
+	*number = SYS_getppid;
+	return S0(SYS_getppid);
+#endif
+}
+
+static void changed_calls(void)
+{
+	long number;
+
+	if (getppid_and_number(&number) != 4242 || number != SYS_getppid)
+		rt_exit(1);
+	if (getppid_and_number(&number) != S0(SYS_getpid) ||
+	    number != SYS_getppid)
+		rt_exit(2);
+	rt_exit(0);
+}
+
+/*
+ * At the entry of a call its tracer makes it none, with a result of its own,
+ * or another one; the program keeps the register it had the number in.
+ */
+int ptrace_change_call(void)
+{
+	int status = 0;
+	int step;
+	long pid = traced_child(changed_calls);
+
+	CHECK(pid > 0);
+	EXPECT(next_stop(pid, &status), SIGSTOP);
+	EXPECT(pt(PT_SETOPTIONS, pid, 0, PT_O_TRACESYSGOOD), 0);
+	/* The two calls, in and out. */
+	for (step = 0; step < 4; step++)
+	{
+		EXPECT(pt(PT_SYSCALL, pid, 0, 0), 0);
+		EXPECT(next_stop(pid, &status), SIGTRAP | 0x80);
+		if (step == 0)
+			EXPECT(conf_change_call(pid, -1, 4242), 0);
+		else if (step == 2)
+			EXPECT(conf_change_call(pid, SYS_getpid, 0), 0);
+	}
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
 	return CONF_PASS;
 }

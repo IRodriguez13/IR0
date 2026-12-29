@@ -82,6 +82,11 @@ void conf_mounts(void);
 /* Whether a virtio device of type @id ("0x0003", 5.x of the spec) is there. */
 int conf_virtio_has_device(const char *id);
 long conf_child_status(long pid, int *status, long timeout_ms);
+/*
+ * Traced @pid is stopped before a system call: make it @nr, with @result as
+ * what it returns if @nr is -1. 0, or -errno.
+ */
+long conf_change_call(long pid, long nr, long result);
 /* Write @range to /proc/sys/net/ipv4/ping_group_range: write(2)'s result. */
 long conf_ping_range(const char *range);
 

@@ -111,6 +111,8 @@ void signal_fill_syscall_frame_from_sigcontext(struct arch_syscall_frame *sf,
 	sf->sp = ctx->sp;
 	sf->elr = ctx->pc;
 	sf->spsr = ctx->pstate;
+	/* A signal frame or an exception: no system call to restart. */
+	sf->syscallno = UINT64_MAX;
 }
 
 void signal_fill_sigcontext_from_irq_frame(struct sigcontext *ctx,

@@ -40,6 +40,7 @@ void syscall_capture_frame_at_entry(struct process *p,
 	sf = &p->syscall_frame;
 	arm64_copy_exc_gprs(sf, frame_base);
 	sf->orig_x0 = sf->x0;
+	sf->syscallno = sf->x8;
 
 	elr = frame_base[ARM64_EXC_IDX_ELR];
 	spsr = frame_base[ARM64_EXC_IDX_SPSR];

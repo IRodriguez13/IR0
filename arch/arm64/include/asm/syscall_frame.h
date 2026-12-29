@@ -61,6 +61,11 @@ typedef struct arch_syscall_frame
 	uint64_t elr;
 	uint64_t spsr;
 	uint64_t orig_x0; /* first argument, kept for a restart */
+	/*
+	 * The number of the call, or -1 outside one: x8 at the svc, that a tracer
+	 * may change without the program seeing another x8.
+	 */
+	uint64_t syscallno;
 } arch_syscall_frame_t;
 
 _Static_assert(offsetof(arch_syscall_frame_t, x30) == 30 * sizeof(uint64_t),
@@ -179,10 +184,10 @@ static inline void syscall_frame_restart(arch_syscall_frame_t *sf)
 	sf->x0 = sf->orig_x0;
 }
 
-/* The syscall number of the call in @sf (x8, Linux pt_regs syscallno). */
+/* The syscall number of the call in @sf, -1 when it is not of one. */
 static inline uint64_t syscall_frame_nr(const arch_syscall_frame_t *sf)
 {
-	return sf->x8;
+	return sf->syscallno;
 }
 
 /* Linux AUDIT_ARCH_AARCH64. */
@@ -194,7 +199,7 @@ static inline uint32_t syscall_get_arch(const arch_syscall_frame_t *sf)
 
 static inline void syscall_frame_set_nr(arch_syscall_frame_t *sf, uint64_t nr)
 {
-	sf->x8 = nr;
+	sf->syscallno = nr;
 }
 
 /* arm64 keeps x0 as the first argument at a traced syscall entry. */
