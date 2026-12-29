@@ -178,19 +178,30 @@ static void ptrace_notify_info(struct ptrace_state *ps, const process_t *p,
 }
 
 /*
+ * A stop that is not a signal's: @p shows @code, and @sig as its signal
+ * (Linux ptrace_notify()). Returns 0 when @p did not stop.
+ */
+static int ptrace_notify(process_t *p, int sig, int code,
+			 enum ptrace_stop_kind kind)
+{
+	struct ptrace_state *ps = p->ptrace;
+	int stopped;
+
+	ptrace_notify_info(ps, p, sig, code);
+	stopped = ptrace_stop(p, code, kind);
+	ps->has_siginfo = 0;
+	return stopped;
+}
+
+/*
  * A stop of a seized tracee's job control (Linux do_jobctl_trap()): the
  * group stop's signal, or SIGTRAP outside one, with PTRACE_EVENT_STOP.
  * Returns 0 when @p did not stop.
  */
-static int ptrace_event_stop(process_t *p, struct ptrace_state *ps, int sig)
+static int ptrace_event_stop(process_t *p, int sig)
 {
-	int code = sig | (PTRACE_EVENT_STOP << 8);
-	int stopped;
-
-	ptrace_notify_info(ps, p, sig, code);
-	stopped = ptrace_stop(p, code, PTRACE_STOP_EVENT);
-	ps->has_siginfo = 0;
-	return stopped;
+	return ptrace_notify(p, sig, sig | (PTRACE_EVENT_STOP << 8),
+			     PTRACE_STOP_EVENT);
 }
 
 void ptrace_jobctl_trap(process_t *p)
@@ -201,7 +212,7 @@ void ptrace_jobctl_trap(process_t *p)
 	while ((ps = ptrace_of(p)) && ps->trap_stop)
 	{
 		ps->trap_stop = 0;
-		if (!ptrace_event_stop(p, ps, SIGTRAP))
+		if (!ptrace_event_stop(p, SIGTRAP))
 			break;
 	}
 	ptrace_release(p);
@@ -225,7 +236,7 @@ int ptrace_group_stop(process_t *p, int sig)
 		return 0;
 	}
 	if (ps->seized)
-		stopped = ptrace_event_stop(p, ps, sig);
+		stopped = ptrace_event_stop(p, sig);
 	else
 	{
 		ptrace_notify_info(ps, p, sig, SI_USER);
@@ -253,8 +264,8 @@ void ptrace_report_exit(process_t *p, int status)
 	if (!(ps->options & PTRACE_O_TRACEEXIT))
 		return;
 	ps->message = (unsigned long)(unsigned int)status;
-	(void)ptrace_stop(p, SIGTRAP | (PTRACE_EVENT_EXIT << 8),
-			  PTRACE_STOP_EVENT);
+	(void)ptrace_notify(p, SIGTRAP, SIGTRAP | (PTRACE_EVENT_EXIT << 8),
+			    PTRACE_STOP_EVENT);
 	ptrace_release(p);
 }
 
@@ -310,8 +321,8 @@ int ptrace_report_syscall_entry(process_t *p)
 	ps->in_syscall = 1;
 	ps->message = PTRACE_EVENTMSG_SYSCALL_ENTRY;
 	syscall_frame_trace_entry(&p->syscall_frame);
-	(void)ptrace_stop(p, ptrace_syscall_stop_code(ps),
-			  PTRACE_STOP_SYSCALL_ENTRY);
+	(void)ptrace_notify(p, SIGTRAP, ptrace_syscall_stop_code(ps),
+			    PTRACE_STOP_SYSCALL_ENTRY);
 	ptrace_release(p);
 	return syscall_frame_nr(&p->syscall_frame) == (uint64_t)-1;
 }
@@ -344,8 +355,8 @@ void ptrace_report_syscall_exit(process_t *p)
 	if (ps->resume != PTRACE_RESUME_SYSCALL)
 		return;
 	ps->message = PTRACE_EVENTMSG_SYSCALL_EXIT;
-	(void)ptrace_stop(p, ptrace_syscall_stop_code(ps),
-			  PTRACE_STOP_SYSCALL_EXIT);
+	(void)ptrace_notify(p, SIGTRAP, ptrace_syscall_stop_code(ps),
+			    PTRACE_STOP_SYSCALL_EXIT);
 	ptrace_release(p);
 }
 
@@ -395,8 +406,8 @@ void ptrace_report_exec(process_t *p)
 	if (ps->options & PTRACE_O_TRACEEXEC)
 	{
 		ps->message = (unsigned long)p->task.pid;
-		(void)ptrace_stop(p, SIGTRAP | (PTRACE_EVENT_EXEC << 8),
-				  PTRACE_STOP_EVENT);
+		(void)ptrace_notify(p, SIGTRAP, SIGTRAP | (PTRACE_EVENT_EXEC << 8),
+			    PTRACE_STOP_EVENT);
 	}
 	ptrace_report_syscall_exit(p);
 	ps = ptrace_of(p);
@@ -472,8 +483,7 @@ void ptrace_report_new_task(process_t *p)
 	/* The registers the tracer sees: the clone call returning 0. */
 	syscall_frame_set_return(&p->syscall_frame, 0);
 	if (ps->seized)
-		stopped = ptrace_stop(p, SIGTRAP | (PTRACE_EVENT_STOP << 8),
-				      PTRACE_STOP_EVENT);
+		stopped = ptrace_event_stop(p, SIGTRAP);
 	else
 	{
 		/* Linux: a legacy auto-attached child starts with SIGSTOP. */
@@ -521,7 +531,8 @@ void ptrace_report_clone(process_t *p, pid_t child)
 	/* Linux wakes the child before this stop. */
 	process_fork_wake_pending(p);
 	ps->message = (unsigned long)child;
-	(void)ptrace_stop(p, SIGTRAP | (event << 8), PTRACE_STOP_EVENT);
+	(void)ptrace_notify(p, SIGTRAP, SIGTRAP | (event << 8),
+			    PTRACE_STOP_EVENT);
 	ptrace_release(p);
 }
 
@@ -537,8 +548,8 @@ void ptrace_report_vfork_done(process_t *p, pid_t child)
 	if (!(ps->options & PTRACE_O_TRACEVFORKDONE))
 		return;
 	ps->message = (unsigned long)child;
-	(void)ptrace_stop(p, SIGTRAP | (PTRACE_EVENT_VFORK_DONE << 8),
-			  PTRACE_STOP_EVENT);
+	(void)ptrace_notify(p, SIGTRAP, SIGTRAP | (PTRACE_EVENT_VFORK_DONE << 8),
+			    PTRACE_STOP_EVENT);
 	ptrace_release(p);
 }
 

@@ -635,6 +635,7 @@ int ptrace_syscall_stops(void)
 	int saw_entry = 0;
 	int saw_exit = 0;
 	unsigned long message;
+	siginfo_t si;
 	int status = 0;
 	long pid = traced_child(call_getppid);
 	int i;
@@ -655,6 +656,10 @@ int ptrace_syscall_stops(void)
 		/* PTRACE_EVENTMSG_SYSCALL_ENTRY and _EXIT are the same numbers. */
 		EXPECT(pt(PT_GETEVENTMSG, pid, 0, (long)&message), 0);
 		EXPECT(message, info.op);
+		EXPECT(pt(PT_GETSIGINFO, pid, 0, (long)&si), 0);
+		EXPECT(si.si_signo, SIGTRAP);
+		EXPECT(si.si_code, SIGTRAP | 0x80);
+		EXPECT(si.si_pid, pid);
 		if (info.op == PT_INFO_ENTRY && info.u.entry.nr == SYS_getppid)
 		{
 			saw_entry = 1;
