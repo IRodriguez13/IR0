@@ -39,6 +39,8 @@
 #define ACCESS_WRITE   2
 #define ACCESS_EXEC    4
 
+struct user_namespace;
+
 struct ir0_task_cred
 {
     uid_t uid;
@@ -53,6 +55,7 @@ struct ir0_task_cred
     int ngroups;
 
     uint64_t cap_effective; /* CAP_* bits (<ir0/capability.h>) */
+    const struct user_namespace *user_ns; /* the one they are over */
 };
 
 const struct ir0_task_cred *ir0_current_cred(void);
@@ -82,11 +85,19 @@ int inode_permission(struct inode *inode, const struct ir0_task_cred *cred,
 /* Linux in_group_p(): @gid is @cred's effective or a supplementary group. */
 bool cred_in_group(const struct ir0_task_cred *cred, gid_t gid);
 
+/*
+ * Linux capable_wrt_inode_uidgid(): @cap over the file @st describes. That of
+ * a user namespace reaches the files whose user and group both have an id in
+ * it, and no other.
+ */
+bool capable_wrt_inode(const struct ir0_task_cred *cred, const stat_t *st,
+		       int cap);
+
 /* Linux inode_owner_or_capable(): @cred owns a file of @owner, or CAP_FOWNER. */
 bool inode_owner_or_capable(const struct ir0_task_cred *cred, uid_t owner);
 
-/* Linux in_group_or_capable(): @cred may keep S_ISGID in @gid (CAP_FSETID). */
-bool in_group_or_capable(const struct ir0_task_cred *cred, gid_t gid);
+/* Linux in_group_or_capable(): @cred may keep S_ISGID on @st (CAP_FSETID). */
+bool in_group_or_capable(const struct ir0_task_cred *cred, const stat_t *st);
 
 /*
  * Linux access_override_creds(): the credentials access(2) checks with, the

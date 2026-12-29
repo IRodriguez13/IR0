@@ -24,6 +24,7 @@
 #include <ir0/mutex.h>
 #include <ir0/statfs.h>
 #include <ir0/swap.h>
+#include <ir0/user_namespace.h>
 #include <string.h>
 
 /* One thread: a lock taken twice, or left taken, is a bug of the driver. */
@@ -77,6 +78,19 @@ extern long pwrite(int fd, const void *buf, size_t count, long offset);
 static struct ir0_task_cred host_cred = {
 	.cap_effective = 1ULL << CAP_SYS_RESOURCE,
 };
+/* The namespace of every id, which permissions.c translates to. */
+uint32_t from_kuid(const struct user_namespace *ns, uint32_t id)
+{
+	(void)ns;
+	return id;
+}
+
+uint32_t from_kgid(const struct user_namespace *ns, uint32_t id)
+{
+	(void)ns;
+	return id;
+}
+
 static int image;
 static struct super_block sb;
 /* The disk takes this many writes more; negative: all. */

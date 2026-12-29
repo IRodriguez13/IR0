@@ -22,6 +22,7 @@ const struct ir0_task_cred *ir0_current_cred(void)
 	static const struct ir0_task_cred boot_root = {
 		.umask = 0022,
 		.cap_effective = CAP_VALID_MASK,
+		.user_ns = &init_user_ns,
 	};
 	process_t *p = process_get_current();
 	struct ir0_task_cred *cred;
@@ -38,8 +39,8 @@ const struct ir0_task_cred *ir0_current_cred(void)
 	cred->pid = p->task.pid;
 	cred->groups = p->groups;
 	cred->ngroups = (int)p->ngroups;
-	/* Files belong to the initial namespace: no other has power over them. */
-	cred->cap_effective = p->user_ns == &init_user_ns ? p->cap_effective : 0;
+	cred->cap_effective = p->cap_effective;
+	cred->user_ns = p->user_ns;
 	return cred;
 }
 
@@ -58,7 +59,8 @@ void access_override_creds(struct ir0_task_cred *cred)
 	*cred = *ir0_current_cred();
 	cred->euid = cred->uid;
 	cred->egid = cred->gid;
-	if (p && p->user_ns == &init_user_ns &&
-	    !(p->securebits & issecure_mask(SECURE_NO_SETUID_FIXUP)))
-		cred->cap_effective = p->uid == ROOT_UID ? p->cap_permitted : 0;
+	if (p && !(p->securebits & issecure_mask(SECURE_NO_SETUID_FIXUP)))
+		cred->cap_effective =
+			p->uid == make_kuid(p->user_ns, ROOT_UID) ?
+				p->cap_permitted : 0;
 }

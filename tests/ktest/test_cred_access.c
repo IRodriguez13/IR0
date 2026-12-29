@@ -16,6 +16,7 @@
 #include <ir0/capability.h>
 #include <ir0/cred.h>
 #include <ir0/stat.h>
+#include <ir0/user_namespace.h>
 #include <ir0/ktm/klog.h>
 #include <string.h>
 
@@ -32,9 +33,11 @@ void ktest_cred_access_contract(void)
 	root.euid = ROOT_UID;
 	root.egid = ROOT_GID;
 	root.cap_effective = CAP_VALID_MASK;
+	root.user_ns = &init_user_ns;
 	memset(&user, 0, sizeof(user));
 	user.euid = USER_UID;
 	user.egid = USER_GID;
+	user.user_ns = &init_user_ns;
 
 	memset(&st, 0, sizeof(st));
 	st.st_mode = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH;

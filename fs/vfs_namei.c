@@ -738,7 +738,7 @@ int vfs_name_init_owner(const struct vfs_name *n)
     if (S_ISDIR(st.st_mode))
         want |= S_ISGID;
     else if ((mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP) &&
-             !in_group_or_capable(ir0_current_cred(), dir.st_gid))
+             !in_group_or_capable(ir0_current_cred(), &dir))
         want &= ~(mode_t)S_ISGID;
     if (want != mode)
     {
@@ -794,7 +794,7 @@ static int may_delete(const struct vfs_name *n, bool isdir)
     if (ret != 0)
         return ret;
     if ((dir.st_mode & S_ISVTX) && cred->euid != dir.st_uid &&
-        !inode_owner_or_capable(cred, st.st_uid))
+        !capable_wrt_inode(cred, &st, CAP_FOWNER) && cred->euid != st.st_uid)
         return -EPERM;
     if (isdir && !S_ISDIR(inode->i_mode))
         return -ENOTDIR;
@@ -1215,7 +1215,7 @@ static mode_t chown_kept_mode(const struct ir0_task_cred *cred, const stat_t *st
     mode_t kept = mode & ~(mode_t)S_ISUID;
 
     if ((mode & S_ISGID) &&
-        ((mode & S_IXGRP) || !in_group_or_capable(cred, st->st_gid)))
+        ((mode & S_IXGRP) || !in_group_or_capable(cred, st)))
         kept &= ~(mode_t)S_ISGID;
     return kept;
 }
@@ -1231,11 +1231,11 @@ static int chown_permitted(const struct ir0_task_cred *cred, const stat_t *st,
     bool is_owner = cred->euid == st->st_uid;
 
     if (owner != (uid_t)-1 && !(is_owner && owner == st->st_uid) &&
-        !capable(CAP_CHOWN))
+        !capable_wrt_inode(cred, st, CAP_CHOWN))
         return -EPERM;
     if (group != (gid_t)-1 &&
         !(is_owner && (group == st->st_gid || cred_in_group(cred, group))) &&
-        !capable(CAP_CHOWN))
+        !capable_wrt_inode(cred, st, CAP_CHOWN))
         return -EPERM;
     if (!S_ISDIR(st->st_mode) &&
         chown_kept_mode(cred, st) != (st->st_mode & 07777) &&
@@ -1253,7 +1253,7 @@ static int chmod_prepare(const struct ir0_task_cred *cred, const stat_t *st,
 {
     if (!inode_owner_or_capable(cred, st->st_uid))
         return -EPERM;
-    if (!in_group_or_capable(cred, st->st_gid))
+    if (!in_group_or_capable(cred, st))
         *mode &= ~(mode_t)S_ISGID;
     return 0;
 }

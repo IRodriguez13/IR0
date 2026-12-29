@@ -579,3 +579,68 @@ int userns_own(void)
 	EXPECT_ERR(S2(SYS_msgget, MSG_KEY, 0600), ENOENT);
 	return CONF_PASS;
 }
+
+static int files_child(void)
+{
+	struct stat st;
+	long fd;
+
+	STEP(10, S3(SYS_setresgid, 0, 0, 0) == 0 &&
+		 S3(SYS_setresuid, 0, 0, 0) == 0);
+	/* Another user's, all of whose ids are here. */
+	STEP(11, S4(SYS_faccessat2, AT_FDCWD, "theirs", W_OK, 0) == 0);
+	fd = S4(SYS_openat, AT_FDCWD, "theirs", O_RDWR, 0);
+	STEP(12, fd >= 0);
+	STEP(13, S3(SYS_fchmodat, AT_FDCWD, "theirs", 0640) == 0);
+	STEP(14, S5(SYS_fchownat, AT_FDCWD, "theirs", 9, 9, 0) == 0);
+	STEP(15, S4(SYS_newfstatat, AT_FDCWD, "theirs", &st, 0) == 0 &&
+		 st.st_uid == 9 && st.st_gid == 9);
+	STEP(16, S5(SYS_fchownat, AT_FDCWD, "theirs", 70000, -1, 0) == -EINVAL);
+	STEP(17, S3(SYS_unlinkat, AT_FDCWD, "sticky/theirs", 0) == 0);
+
+	/* The group is not: neither read nor given away. */
+	STEP(20, S4(SYS_openat, AT_FDCWD, "half", O_RDONLY, 0) == -EACCES);
+	STEP(21, S5(SYS_fchownat, AT_FDCWD, "half", 0, -1, 0) == -EPERM);
+	STEP(22, S3(SYS_unlinkat, AT_FDCWD, "sticky/half", 0) == -EPERM);
+
+	/* Neither is: as for any user. */
+	STEP(30, S4(SYS_openat, AT_FDCWD, "secret", O_RDONLY, 0) == -EACCES);
+	STEP(31, S4(SYS_faccessat2, AT_FDCWD, "secret", R_OK, 0) == -EACCES);
+	STEP(32, S3(SYS_fchmodat, AT_FDCWD, "secret", 0666) == -EPERM);
+	STEP(33, S5(SYS_fchownat, AT_FDCWD, "secret", 0, 0, 0) == -EPERM);
+	STEP(34, S3(SYS_unlinkat, AT_FDCWD, "sticky/secret", 0) == -EPERM);
+	return CHILD_OK;
+}
+
+static int userns_file(const char *name, long uid, long gid)
+{
+	long fd;
+
+	OK(fd, conf_creat(name, "x"));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, name, 0600), 0);
+	EXPECT(S5(SYS_fchownat, AT_FDCWD, name, uid, gid, 0), 0);
+	return CONF_PASS;
+}
+
+/* Capabilities over files: those whose user and group have an id inside. */
+int userns_files(void)
+{
+	int go[2];
+	long pid;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "sticky", 0777), 0);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "sticky", 01777), 0);
+	EXPECT(userns_file("theirs", 100005, 100005), CONF_PASS);
+	EXPECT(userns_file("half", 100005, 0), CONF_PASS);
+	EXPECT(userns_file("secret", 0, 0), CONF_PASS);
+	EXPECT(userns_file("sticky/theirs", 100005, 100005), CONF_PASS);
+	EXPECT(userns_file("sticky/half", 100005, 0), CONF_PASS);
+	EXPECT(userns_file("sticky/secret", 0, 0), CONF_PASS);
+	OK(pid, held_child(0, go, files_child));
+	EXPECT(put(proc_file(pid, "uid_map"), "0 100000 65536"), 0);
+	EXPECT(put(proc_file(pid, "gid_map"), "0 100000 65536"), 0);
+	EXPECT(S1(SYS_close, go[1]), 0);
+	EXPECT(child_code(pid), CHILD_OK);
+	return CONF_PASS;
+}

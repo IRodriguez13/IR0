@@ -16,6 +16,7 @@
 #include <ir0/inode.h>
 #include <ir0/kmem.h>
 #include <ir0/posix_acl.h>
+#include <ir0/user_namespace.h>
 #include <fs/vfs.h>
 #include <linux/limits.h>
 #include <linux/xattr.h>
@@ -42,19 +43,30 @@ bool cred_in_group(const struct ir0_task_cred *cred, gid_t gid)
     return false;
 }
 
-static bool cred_capable(const struct ir0_task_cred *cred, int cap)
+static bool cred_has(const struct ir0_task_cred *cred, int cap)
 {
     return (cred->cap_effective & (1ULL << cap)) != 0;
 }
 
-bool inode_owner_or_capable(const struct ir0_task_cred *cred, uid_t owner)
+bool capable_wrt_inode(const struct ir0_task_cred *cred, const stat_t *st,
+                       int cap)
 {
-    return cred->euid == owner || cred_capable(cred, CAP_FOWNER);
+    return cred_has(cred, cap) &&
+           from_kuid(cred->user_ns, st->st_uid) != (uint32_t)-1 &&
+           from_kgid(cred->user_ns, st->st_gid) != (uint32_t)-1;
 }
 
-bool in_group_or_capable(const struct ir0_task_cred *cred, gid_t gid)
+bool inode_owner_or_capable(const struct ir0_task_cred *cred, uid_t owner)
 {
-    return cred_in_group(cred, gid) || cred_capable(cred, CAP_FSETID);
+    return cred->euid == owner ||
+           (cred_has(cred, CAP_FOWNER) &&
+            from_kuid(cred->user_ns, owner) != (uint32_t)-1);
+}
+
+bool in_group_or_capable(const struct ir0_task_cred *cred, const stat_t *st)
+{
+    return cred_in_group(cred, st->st_gid) ||
+           capable_wrt_inode(cred, st, CAP_FSETID);
 }
 
 int generic_permission(const struct ir0_task_cred *cred, const stat_t *st,
@@ -91,13 +103,13 @@ int generic_permission(const struct ir0_task_cred *cred, const stat_t *st,
     /* CAP_DAC_READ_SEARCH: lists and searches a directory, reads a file. */
     if (!(mask & ACCESS_WRITE) &&
         (S_ISDIR(st->st_mode) || !(mask & ACCESS_EXEC)) &&
-        cred_capable(cred, CAP_DAC_READ_SEARCH))
+        capable_wrt_inode(cred, st, CAP_DAC_READ_SEARCH))
         return 0;
     /*
      * CAP_DAC_OVERRIDE: reads, writes and searches anything, but executes
      * a non-directory only when one of its exec bits is set.
      */
-    if (cred_capable(cred, CAP_DAC_OVERRIDE) &&
+    if (capable_wrt_inode(cred, st, CAP_DAC_OVERRIDE) &&
         (!(mask & ACCESS_EXEC) || S_ISDIR(st->st_mode) ||
          (st->st_mode & (S_IXUSR | S_IXGRP | S_IXOTH))))
         return 0;
