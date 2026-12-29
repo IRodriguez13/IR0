@@ -634,6 +634,7 @@ int ptrace_syscall_stops(void)
 	struct pt_iovec iov;
 	int saw_entry = 0;
 	int saw_exit = 0;
+	unsigned long message;
 	int status = 0;
 	long pid = traced_child(call_getppid);
 	int i;
@@ -651,6 +652,9 @@ int ptrace_syscall_stops(void)
 		CHECK(pt(PT_GET_SYSCALL_INFO, pid, sizeof(info),
 			 (long)&info) > 0);
 		CHECK(info.arch != 0);
+		/* PTRACE_EVENTMSG_SYSCALL_ENTRY and _EXIT are the same numbers. */
+		EXPECT(pt(PT_GETEVENTMSG, pid, 0, (long)&message), 0);
+		EXPECT(message, info.op);
 		if (info.op == PT_INFO_ENTRY && info.u.entry.nr == SYS_getppid)
 		{
 			saw_entry = 1;

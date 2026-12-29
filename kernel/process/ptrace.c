@@ -308,6 +308,7 @@ int ptrace_report_syscall_entry(process_t *p)
 	if (ps->resume != PTRACE_RESUME_SYSCALL)
 		return 0;
 	ps->in_syscall = 1;
+	ps->message = PTRACE_EVENTMSG_SYSCALL_ENTRY;
 	syscall_frame_trace_entry(&p->syscall_frame);
 	(void)ptrace_stop(p, ptrace_syscall_stop_code(ps),
 			  PTRACE_STOP_SYSCALL_ENTRY);
@@ -342,6 +343,7 @@ void ptrace_report_syscall_exit(process_t *p)
 	ps->in_syscall = 0;
 	if (ps->resume != PTRACE_RESUME_SYSCALL)
 		return;
+	ps->message = PTRACE_EVENTMSG_SYSCALL_EXIT;
 	(void)ptrace_stop(p, ptrace_syscall_stop_code(ps),
 			  PTRACE_STOP_SYSCALL_EXIT);
 	ptrace_release(p);
