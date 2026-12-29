@@ -23,6 +23,9 @@
  */
 uintptr_t mm_alloc_frame(gfp_t gfp);
 
+/* Are only the frames kept for the kernel left? */
+int mm_frames_at_reserve(void);
+
 /*
  * Is there RAM nobody uses? A cache whose pages go back to reclaim takes a new
  * one then, whatever it holds already, and reuses its oldest one otherwise

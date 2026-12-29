@@ -88,6 +88,7 @@ typedef struct mm_struct
 	uint64_t oom_pages;
 	/* It is being killed and lost its private pages: they read as zeros. */
 	int oom_reaped;
+	int oom_victim;		/* the killer waits for its frames */
 	struct mm_context context;	/* the ISA's own (asm/mmu.h) */
 	/* Its auxv, for core dumps and /proc/<pid>/auxv. */
 	uint64_t saved_auxv[2 * MM_SAVED_AUXV_PAIRS];

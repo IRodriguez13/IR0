@@ -71,6 +71,8 @@ int process_oom_score_adj_set(struct process *process, int adjustment);
  */
 int oom_handle_alloc_failure(struct process *current, const char *site);
 uint64_t oom_kill_count(void);
+/* The address space of a victim gave its frames back (Linux exit_oom_victim()). */
+void exit_oom_victim(void);
 
 /* Normalised Linux /proc/<pid>/oom_score (0..1000) from raw accounting. */
 uint64_t oom_badness_score(uint64_t pages, int score_adj, uint64_t total_pages);

@@ -79,8 +79,7 @@ gfp_t current_gfp_context(gfp_t gfp)
 	return gfp;
 }
 
-/* Are only the frames kept for the kernel left? */
-static int frames_at_reserve(void)
+int mm_frames_at_reserve(void)
 {
 	size_t total;
 	size_t free;
@@ -124,7 +123,7 @@ uintptr_t mm_alloc_frame(gfp_t gfp)
 	process_t *cur = process_get_current();
 	uintptr_t frame = 0;
 
-	if ((gfp & __GFP_HIGH) || !frames_at_reserve())
+	if ((gfp & __GFP_HIGH) || !mm_frames_at_reserve())
 		frame = pmm_alloc_frame();
 	if (frame != 0 || !(gfp & __GFP_DIRECT_RECLAIM))
 		return frame;
@@ -145,7 +144,7 @@ uintptr_t mm_alloc_frame(gfp_t gfp)
 			return pmm_alloc_frame();
 		if (oom_handle_alloc_failure(cur, "kernel allocation") != 0)
 			return 0;
-		if (!frames_at_reserve())
+		if (!mm_frames_at_reserve())
 			frame = pmm_alloc_frame();
 		if (frame != 0)
 			return frame;

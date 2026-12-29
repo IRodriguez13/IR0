@@ -17,6 +17,7 @@
 #include <ir0/oom.h>
 #include <ir0/atomic.h>
 #include <ir0/clock.h>
+#include <ir0/mm_alloc.h>
 #include <ir0/reclaim.h>
 #include <ir0/sched.h>
 #include <ir0/signals.h>
@@ -34,12 +35,17 @@
 
 /* How long a victim may take to go before another one is chosen. */
 #define OOM_VICTIM_MS 1000U
+/* Passes in a row that free nothing before the killer (Linux's name and value). */
+#define MAX_RECLAIM_RETRIES 16U
 
 static atomic64_t oom_kills;
 /* Held while a victim is chosen; it guards the two below. */
 static unsigned long oom_scan_active;
 static pid_t oom_victim_pid;
 static uint64_t oom_victim_since;
+/* Address spaces of victims that still hold frames, and when the last was chosen. */
+static atomic64_t oom_victims;
+static uint64_t oom_killed_at;
 
 /*
  * The caller may hold locks, its own mmap_lock among them, so this waits for
@@ -146,8 +152,10 @@ static int oom_victim_is_dying(void)
 	uint64_t now = clock_get_uptime_milliseconds();
 	int wait;
 
+	/* No task any more, and its frames are still on their way back. */
 	if (!victim)
-		return 0;
+		return atomic64_read(&oom_victims) > 0 &&
+		       now - oom_killed_at < OOM_VICTIM_MS;
 	if (victim->task.pid != oom_victim_pid)
 	{
 		oom_victim_pid = victim->task.pid;
@@ -157,6 +165,21 @@ static int oom_victim_is_dying(void)
 	wait = now - oom_victim_since < OOM_VICTIM_MS;
 	put_task_struct(victim);
 	return wait;
+}
+
+void exit_oom_victim(void)
+{
+	atomic64_sub(1, &oom_victims);
+}
+
+/* Linux mark_oom_victim(). */
+static void mark_oom_victim(mm_struct_t *mm)
+{
+	if (mm->oom_victim)
+		return;
+	mm->oom_victim = 1;
+	atomic64_add(1, &oom_victims);
+	oom_killed_at = clock_get_uptime_milliseconds();
 }
 
 uint64_t oom_kill_count(void)
@@ -169,6 +192,7 @@ static int oom_kill_process(struct process *victim, const char *reason,
 			    const struct ir0_reclaim_result *reclaim)
 {
     struct ir0_swap_stats swap;
+    mm_struct_t *mm;
     size_t free = 0;
     int pid;
 
@@ -195,11 +219,16 @@ static int oom_kill_process(struct process *victim, const char *reason,
     atomic64_add(1, &oom_kills);
 
     /* The victim frees its memory itself, on its way back to user mode. */
+    mm = get_task_mm(victim);
+    if (mm)
+        mark_oom_victim(mm);
     if (send_signal(pid, SIGKILL) != 0)
     {
         atomic64_sub(1, &oom_kills);
+        mm_put(mm);
         return -ESRCH;
     }
+    mm_put(mm);
     return 0;
 }
 
@@ -253,7 +282,11 @@ static int oom_out_of_memory(const process_t *origin, const char *reason,
 	/* One choice at a time; who comes meanwhile tries its access again. */
 	if (!test_and_set_bit_lock(0, &oom_scan_active))
 	{
-		if (!oom_victim_is_dying())
+		/*
+		 * Memory may have come back since the caller's pass, that of the
+		 * last victim to begin with (Linux __alloc_pages_may_oom()).
+		 */
+		if (!oom_victim_is_dying() && mm_frames_at_reserve())
 			rc = oom_kill_one(origin, reason, reclaim);
 		clear_bit_unlock(0, &oom_scan_active);
 	}
@@ -266,7 +299,7 @@ static int oom_out_of_memory(const process_t *origin, const char *reason,
 int oom_handle_alloc_failure(struct process *current, const char *site)
 {
     struct ir0_reclaim_result reclaimed = {0};
-    int rc;
+    unsigned int tries;
 
     if (!current || current->mode != USER_MODE)
         return -ENOMEM;
@@ -275,13 +308,22 @@ int oom_handle_alloc_failure(struct process *current, const char *site)
 
     /*
      * Linux __alloc_pages_slowpath() tries direct reclaim before the killer;
-     * it waits for a pass another task runs. Nothing freed, or a pass of
-     * this task's own (-EBUSY): the killer, which waits for a victim that
-     * is already dying.
+     * it waits for a pass another task runs. A pass that frees nothing says
+     * little while there is something to reclaim: the pages may be of a task
+     * that holds its lock for a moment, so it tries some more
+     * (should_reclaim_retry()). Nothing to reclaim, or a pass of this task's
+     * own (-EBUSY): the killer, which waits for a victim that is already dying.
      */
-    rc = mm_reclaim_run(1, GFP_KERNEL, &reclaimed);
-    if (rc == 0 && reclaimed.reclaimed_pages > 0)
-        return 0;
+    for (tries = 0; tries <= MAX_RECLAIM_RETRIES; tries++)
+    {
+        if (mm_reclaim_run(1, GFP_KERNEL, &reclaimed) != 0)
+            break;
+        if (reclaimed.reclaimed_pages > 0 || !mm_frames_at_reserve())
+            return 0;
+        if (reclaimed.reclaimable_pages == 0 || signal_pending(current))
+            break;
+        clock_sleep(1);
+    }
 
     return oom_out_of_memory(current, site, &reclaimed);
 }

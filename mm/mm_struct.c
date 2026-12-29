@@ -21,6 +21,7 @@
 #include <ir0/kmem.h>
 #include <ir0/oops.h>
 #include <ir0/mm_struct.h>
+#include <ir0/oom.h>
 #include <ir0/tlb.h>
 #include <string.h>
 
@@ -74,6 +75,8 @@ void mm_put(mm_struct_t *mm)
 		mm_destroy_user_root(mm->page_directory);
 		mm->page_directory = NULL;
 	}
+	if (mm->oom_victim)
+		exit_oom_victim();
 	/* After the pages: the last mapping of a file writes them back. */
 	vma_free_list(mm->mmap_list);
 	if (mm->exe_file)
