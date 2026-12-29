@@ -33,6 +33,9 @@ import ktm_host_safety as safety  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 # x86 root disk bus -> the kernel-x64-<variant>.iso whose GRUB config names it.
 X64_ROOT_ISO = {"ide": "userspace", "nvme": "nvme", "sata": "sata"}
+# A sound card without hardware, for the cases of ALSA. On x86 it is in the
+# GRUB config of kernel-x64-conformance.iso.
+TEST_CARD = "snd_dummy.enable=1"
 # Slots of the virt machine by address: the disks get their names in this order.
 VIRTIO_BUS = [f"virtio-mmio-bus.{slot}" for slot in range(9)]
 STATUSES = ("PASS", "FAIL", "TCONF", "BROK")
@@ -243,7 +246,7 @@ def boot_hosted(args: argparse.Namespace, binary: Path, smoke: list[str],
                             (fat16_disk(fat), fat)):
             if made:
                 argv.append(f"disk={image}")
-        argv.append("root=/dev/vda")
+        argv += ["root=/dev/vda", TEST_CARD]
         return run_cmd(argv, args.timeout + 30)
     finally:
         disk.unlink(missing_ok=True)
@@ -317,7 +320,10 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
         return boot_hosted(args, binary, smoke, done, tmpdir)
     if args.arch == "x86_64":
         # The ISO variant's GRUB config names the root disk (root=).
-        iso = ROOT / f"kernel-x64-{X64_ROOT_ISO[args.root_bus]}.iso"
+        variant = X64_ROOT_ISO[args.root_bus]
+        if args.mode == "conformance" and args.root_bus == "ide":
+            variant = "conformance"
+        iso = ROOT / f"kernel-x64-{variant}.iso"
         if not iso.exists():
             raise SystemExit(f"ir0-conformance: missing {iso.name} (make {iso.name})")
         fd, name = tempfile.mkstemp(prefix="ir0-conf-x86.", suffix=".img", dir=tmpdir)
@@ -409,7 +415,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
                 "--done", "INIT_EXEC_LOADED_OK", "--done", done, "--",
                 "qemu-system-aarch64", "-M", "virt,gic-version=2",
                 "-cpu", "cortex-a57", "-global", "virtio-mmio.force-legacy=false",
-                "-kernel", str(product), "-append", "root=/dev/vda",
+                "-kernel", str(product), "-append", f"root=/dev/vda {TEST_CARD}",
                 "-nographic", "-serial", "mon:stdio",
                 "-drive", f"file={disk},format=raw,if=none,id=conf{args.drive_opts}",
                 "-device", f"virtio-blk-device,drive=conf,bus={VIRTIO_BUS[0]}",

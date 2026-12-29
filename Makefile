@@ -1196,9 +1196,11 @@ kernel-x64.iso: kernel-x64.bin arch/x86-64/grub.cfg
 # Automated-run ISOs: no GRUB menu wait. Each variant's test.cfg appends its
 # kernel arguments (ISO_CMDLINE_<variant>) to every boot entry.
 ISO_CMDLINE_userspace :=
+# The cases of sound have a card without hardware (drivers/sound/dummy.rs).
+ISO_CMDLINE_conformance := snd_dummy.enable=1
 ISO_CMDLINE_nvme := root=/dev/nvme0n1
 ISO_CMDLINE_sata := root=/dev/sda
-X64_TEST_ISOS := kernel-x64-userspace.iso kernel-x64-nvme.iso kernel-x64-sata.iso
+X64_TEST_ISOS := kernel-x64-userspace.iso kernel-x64-conformance.iso kernel-x64-nvme.iso kernel-x64-sata.iso
 
 $(X64_TEST_ISOS): kernel-x64-%.iso: kernel-x64.bin arch/x86-64/grub.cfg
 	@echo "  ISO     $@ (no GRUB menu wait)"

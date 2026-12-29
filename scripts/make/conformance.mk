@@ -69,7 +69,7 @@ ksft-suite-arm64:
 	@$(MAKE) -s -C tests/selftests ARCH=arm64 $(IR0_KSFT_SUITE)
 
 # LTP is optional and never downloaded: LTP_SRC names an existing checkout.
-ir0-conformance-x86: kernel-x64-userspace.iso ksft-suite-x86 \
+ir0-conformance-x86: kernel-x64-conformance.iso ksft-suite-x86 \
 		$(KERNEL_ROOT)/build/conformance/x86_64/conformance ir0-conformance-host-check
 	@ltp=""; \
 	if [ -n "$(LTP_SRC)" ]; then \
@@ -92,7 +92,7 @@ ir0-conformance-x86: kernel-x64-userspace.iso ksft-suite-x86 \
 # virtio-vga-gl with a headless EGL display: GETPARAM 3D_FEATURES is 1.
 # The default suite keeps virtio-gpu-pci (2D). Not a gate.
 .PHONY: ir0-conformance-x86-virgl
-ir0-conformance-x86-virgl: kernel-x64-userspace.iso \
+ir0-conformance-x86-virgl: kernel-x64-conformance.iso \
 		$(KERNEL_ROOT)/build/conformance/x86_64/conformance
 	@$(CONFORMANCE_RUN) run --only "drm_virtgpu_virgl,drm_virtgpu_capset,drm_virtgpu_resource3d,drm_virtgpu_exec3d,drm_virtgpu_xfer3d,drm_virtgpu_prime3d,drm_virtgpu_sync_merge,drm_virtgpu_capset_race" --arch x86_64 --mode conformance \
 		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance \
@@ -117,7 +117,7 @@ ir0-conformance-hosted: $(KERNEL_ROOT)/build/conformance/x86_64/conformance
 
 # A MINIX disk still boots, with the kernel that looks for ext2 first: the
 # file-system cases, which are what a different root changes.
-ir0-conformance-x86-minix-root: kernel-x64-userspace.iso
+ir0-conformance-x86-minix-root: kernel-x64-conformance.iso
 	@$(MAKE) -s -C tests/conformance ARCH=x86_64 conformance-fs
 	@$(CONFORMANCE_RUN) run $(CONF_ONLY_ARG) --arch x86_64 --mode conformance \
 		--root-fs minix \
@@ -146,7 +146,7 @@ ir0-conformance: ir0-conformance-x86 ir0-conformance-arm64
 # so a host under load (or this throttled drive, about 50 ms per request)
 # still execs init and runs the first file-system cases.
 .PHONY: smoke-x86-ata-slow-device
-smoke-x86-ata-slow-device: kernel-x64-userspace.iso \
+smoke-x86-ata-slow-device: kernel-x64-conformance.iso \
 		$(KERNEL_ROOT)/build/conformance/x86_64/conformance
 	@$(CONFORMANCE_RUN) run $(CONF_ONLY_ARG) --arch x86_64 --mode conformance \
 		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance \

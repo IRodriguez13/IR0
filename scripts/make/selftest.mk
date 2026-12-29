@@ -812,7 +812,7 @@ IR0_ABI_SELFTEST_CHECK_tty := python3 $(KERNEL_ROOT)/scripts/tty_serial_onlcr.py
 define ir0_abi_selftest
 .PHONY: ir0-selftest-$(1)-abi-x86 ir0-selftest-$(1)-abi-arm64 ir0-selftest-$(1)-abi
 
-ir0-selftest-$(1)-abi-x86: kernel-x64-userspace.iso
+ir0-selftest-$(1)-abi-x86: kernel-x64-conformance.iso
 	@$$(MAKE) -C tests/conformance ARCH=x86_64 red RED=linux_abi_$(1)
 	@$$(IR0_ABI_SELFTEST_RUN) --arch x86_64 \
 		--cases $$(KERNEL_ROOT)/tests/selftests/kernel/linux_abi_$(1).h \
