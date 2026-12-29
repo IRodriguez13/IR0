@@ -47,5 +47,17 @@ int mm_reclaimer_register(const struct ir0_reclaimer *reclaimer);
  */
 int mm_reclaim_run(uint64_t target_pages, gfp_t gfp, struct ir0_reclaim_result *result);
 
+struct mm_struct;
+struct mmap_region;
+
+/*
+ * Free the pages of [start, end), in @vma of @mm, that can come back and that
+ * nobody else has, used or not. The mmap_lock of @mm is held for writing.
+ */
+void mm_page_out_range(struct mm_struct *mm, struct mmap_region *vma,
+		       uintptr_t start, uintptr_t end);
+/* Register the reclaim of memory that programs have mapped: after the caches. */
+void vmscan_init(void);
+
 /* Give back all of every cache whose drop bit is in @mask: the pages freed. */
 uint64_t mm_drop_caches(unsigned int mask);

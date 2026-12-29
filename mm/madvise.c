@@ -19,6 +19,7 @@
 #include <ir0/mm_struct.h>
 #include <ir0/paging.h>
 #include <ir0/process.h>
+#include <ir0/reclaim.h>
 #include <ir0/swap.h>
 #include <ir0/vma.h>
 
@@ -129,8 +130,7 @@ static int madvise_vma(process_t *p, struct mmap_region *vma, uintptr_t start,
 		return vma->vm_ops->punch(vma, vma_pgoff(vma, start),
 					  (end - start) / PAGE_SIZE_4KB);
 	case MADV_PAGEOUT:
-		if (vma_is_anonymous(vma))
-			(void)ir0_swap_out_range(p->mm, start, end, UINT64_MAX);
+		mm_page_out_range(p->mm, vma, start, end);
 		return 0;
 	default:
 		/*

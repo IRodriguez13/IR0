@@ -15,6 +15,7 @@
 #pragma once
 
 #include <ir0/types.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -120,13 +121,16 @@ int ir0_swap_write_pages(unsigned type, uint64_t offset, unsigned count, const v
  * held. -ENOENT when it is not there, -ENOMEM, or the error of the disk.
  */
 int ir0_swap_in_page(struct mm_struct *mm, uintptr_t va, uintptr_t end, uint64_t map_flags);
-/* Page out up to @target private pages of [start, end), likewise. How many. */
+/*
+ * Page out up to @target private pages of [start, end), likewise: how many. Of
+ * those @old only, unused since the last look, which this is one of. Where it
+ * stopped goes to *@stop.
+ */
 uint64_t ir0_swap_out_range(struct mm_struct *mm, uintptr_t start, uintptr_t end,
-			    uint64_t target);
+			    uint64_t target, bool old, uintptr_t *stop);
 int ir0_swap_dup_pte(uint64_t pte);
 int ir0_swap_drop_pte(uint64_t pte);
 int ir0_swap_drain_area(unsigned type);
-int ir0_swap_try_reclaim(uint64_t target, uint64_t *reclaimed);
 
 void ir0_swap_get_stats(struct ir0_swap_stats *out);
 int ir0_swap_format_proc(char *buf, size_t count);

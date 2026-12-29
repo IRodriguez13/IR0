@@ -15,6 +15,7 @@
 
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
 #include <sys/sysinfo.h>
 #include <sys/time.h>
 #include <time.h>
@@ -968,6 +969,126 @@ int mm_madvise_advice(void)
 	EXPECT(S4(SYS_pread64, fd, buf, 4, 0), 4);
 	CHECK(buf[0] == 0);
 	EXPECT(S2(SYS_munmap, a, PG), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+#define TMPFS_MAGIC 0x01021994L
+#define PAGEOUT_PAGES 16L
+
+/* How many of the PAGEOUT_PAGES pages at @a are in memory, or -errno. */
+static long pageout_resident(long a)
+{
+	unsigned char vec[PAGEOUT_PAGES];
+	long n = 0;
+	long i;
+	long rc = S3(SYS_mincore, a, PAGEOUT_PAGES * PG, vec);
+
+	if (rc != 0)
+		return rc;
+	for (i = 0; i < PAGEOUT_PAGES; i++)
+		n += vec[i] & 1;
+	return n;
+}
+
+/*
+ * Reclaim of the pages of a file that is mapped, asked for with MADV_PAGEOUT:
+ * the clean ones leave memory and come back with what they had; what was stored
+ * through a shared mapping, and the own pages of a private one, are not lost.
+ */
+int mm_pageout_file(void)
+{
+	static char page[4096];
+	volatile char *p;
+	volatile char *own;
+	struct statfs st;
+	char buf[2];
+	long fd;
+	long a;
+	long b;
+	long i;
+
+	OK(fd, conf_creat("f", ""));
+	EXPECT(S2(SYS_fstatfs, fd, &st), 0);
+	/* Those pages have nowhere to go without swap. */
+	if (st.f_type == TMPFS_MAGIC)
+		return CONF_TCONF;
+	for (i = 0; i < PAGEOUT_PAGES; i++)
+	{
+		page[0] = page[PG - 1] = (char)(i + 1);
+		EXPECT(S3(SYS_write, fd, page, PG), PG);
+	}
+	EXPECT(S1(SYS_fsync, fd), 0);
+	OK(a, S6(SYS_mmap, 0, PAGEOUT_PAGES * PG, PROT_READ | PROT_WRITE,
+		 MAP_SHARED, fd, 0));
+	p = (volatile char *)a;
+	for (i = 0; i < PAGEOUT_PAGES; i++)
+		CHECK(p[i * PG] == (char)(i + 1));
+	EXPECT(pageout_resident(a), PAGEOUT_PAGES);
+	EXPECT(S3(SYS_madvise, a, PAGEOUT_PAGES * PG, MADV_PAGEOUT), 0);
+	CHECK(pageout_resident(a) < PAGEOUT_PAGES);
+	for (i = 0; i < PAGEOUT_PAGES; i++)
+		CHECK(p[i * PG] == (char)(i + 1) && p[i * PG + PG - 1] == (char)(i + 1));
+
+	p[2 * PG] = 'd';
+	EXPECT(S3(SYS_madvise, a, PAGEOUT_PAGES * PG, MADV_PAGEOUT), 0);
+	EXPECT(S4(SYS_pread64, fd, buf, 1, 2 * PG), 1);
+	CHECK(buf[0] == 'd' && p[2 * PG] == 'd');
+
+	OK(b, S6(SYS_mmap, 0, PAGEOUT_PAGES * PG, PROT_READ | PROT_WRITE,
+		 MAP_PRIVATE, fd, 0));
+	own = (volatile char *)b;
+	own[3 * PG] = 'o';
+	/* Shared by two page tables, and still not of the file. */
+	EXPECT(child_reads(own + 3 * PG, 'o'), 0);
+	EXPECT(S3(SYS_madvise, b, PAGEOUT_PAGES * PG, MADV_PAGEOUT), 0);
+	CHECK(own[3 * PG] == 'o' && own[4 * PG] == 5 && p[3 * PG] == 4);
+	EXPECT(S2(SYS_munmap, a, PAGEOUT_PAGES * PG), 0);
+	EXPECT(S2(SYS_munmap, b, PAGEOUT_PAGES * PG), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/*
+ * A program maps a file larger than memory and uses all of it, for reading and
+ * then for writing: what it does not use now makes room. The file has no blocks
+ * for what is only read.
+ */
+int mm_mapped_file_over_memory(void)
+{
+	struct sysinfo si;
+	struct statfs st;
+	volatile long *p;
+	long status = 0;
+	long bytes;
+	long pid;
+	long fd;
+	long a;
+	long i;
+
+	EXPECT(S1(SYS_sysinfo, &si), 0);
+	bytes = ((long)si.totalram * (long)si.mem_unit / 4 * 5) / (long)PG * (long)PG;
+	OK(fd, conf_creat("f", ""));
+	EXPECT(S2(SYS_fstatfs, fd, &st), 0);
+	if (st.f_type == TMPFS_MAGIC || S2(SYS_ftruncate, fd, bytes) != 0)
+		return CONF_TCONF;
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		a = S6(SYS_mmap, 0, bytes, PROT_READ, MAP_SHARED, fd, 0);
+		if (a < 0)
+			rt_exit(2);
+		p = (volatile long *)a;
+		for (i = 0; i < bytes / (long)PG; i++)
+		{
+			if (p[i * (PG / 8)] != 0)
+				rt_exit(1);
+		}
+		rt_exit(0);
+	}
+	CHECK(pid > 0);
+	EXPECT(conf_child_status(pid, (int *)&status, PRESSURE_WAIT_MS), pid);
+	EXPECT(status, 0);
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }

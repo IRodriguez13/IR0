@@ -47,6 +47,8 @@
 #define FM_DROP_BATCH 32U
 /* Pages, or files, looked at in one. */
 #define FM_SCAN_BATCH 256U
+/* Pages of mapped files that a pass of reclaim looks at. */
+#define FM_SCAN_MAPPED 8192U
 /* A read(2) whose page goes as often before its copy reads the file itself. */
 #define FM_FILL_TRIES 4
 /* Pages that a write changes at once. */
@@ -94,6 +96,8 @@ struct filemap
  * holds the inode's i_data_sem: write(2) and truncate change both under it.
  */
 static struct filemap *filemap_mapped;
+/* The one of these that reclaim looks at next, NULL for the first. */
+static struct filemap *filemap_scan_at;
 static struct filemap *filemap_dirty;
 static struct filemap *filemap_idle;
 /* Pages that can go at once: clean, and of files that nobody maps. */
@@ -143,6 +147,8 @@ static void fm_move(struct filemap *fm, struct filemap **list)
 	filemap_idle_pages -= fm_idle_pages(fm);
 	if (fm->list)
 	{
+		if (filemap_scan_at == fm)
+			filemap_scan_at = fm->next != fm ? fm->next : NULL;
 		if (*fm->list == fm)
 			*fm->list = fm->next != fm ? fm->next : NULL;
 		fm->next->prev = fm->prev;
@@ -630,10 +636,56 @@ uint64_t nr_idle_file_pages(void)
 	return READ_ONCE(filemap_idle_pages);
 }
 
+/* Clean pages of files that are mapped. */
+static uint64_t fm_mapped_pages(void)
+{
+	const uint64_t all = global_node_page_state(NR_FILE_PAGES);
+	const uint64_t other = nr_idle_file_pages() + nr_dirty_file_pages();
+
+	return all > other ? all - other : 0;
+}
+
 static uint64_t filemap_reclaim_count(void *ctx)
 {
 	(void)ctx;
-	return nr_idle_file_pages();
+	return nr_idle_file_pages() + fm_mapped_pages();
+}
+
+/* Drop page @index, @page, if it is clean and only the cache has it. filemap_lock held. */
+static bool fm_drop_unused(struct filemap *fm, uint64_t index, uintptr_t page)
+{
+	if (!page || (page & FM_FLAGS) || pmm_frame_refcount(page) != 1)
+		return false;
+	(void)page_tree_store(&fm->pages, index, 0);
+	fm_count_pages(fm, -1);
+	pmm_free_frame(page);
+	return true;
+}
+
+/*
+ * Of the next FM_SCAN_BATCH pages of @fm, where the last look ended, drop those
+ * that nobody uses, @most at the most: how many went. Whether that was the
+ * end of the file goes to *@end. filemap_lock held.
+ */
+static unsigned int fm_scan_some(struct filemap *fm, unsigned int most, bool *end)
+{
+	unsigned int n = 0;
+	unsigned int i;
+
+	*end = false;
+	for (i = 0; i < FM_SCAN_BATCH && n < most; i++, fm->scan++)
+	{
+		const uintptr_t page = page_tree_next(&fm->pages, &fm->scan);
+
+		if (!page)
+		{
+			fm->scan = 0;
+			*end = true;
+			break;
+		}
+		n += fm_drop_unused(fm, fm->scan, page);
+	}
+	return n;
 }
 
 /*
@@ -646,6 +698,7 @@ static unsigned int fm_drop_clean(unsigned int most)
 	struct filemap *fm = filemap_dirty;
 	unsigned int n = 0;
 	unsigned int i;
+	bool end;
 
 	for (i = 0; fm && fm_idle_pages(fm) == 0; i++, fm = fm->next)
 	{
@@ -654,30 +707,45 @@ static unsigned int fm_drop_clean(unsigned int most)
 		if (!fm)
 			break;
 	}
-	for (i = 0; fm && i < FM_SCAN_BATCH && n < most; i++, fm->scan++)
-	{
-		const uintptr_t page = page_tree_next(&fm->pages, &fm->scan);
-
-		if (!page)
-		{
-			fm->scan = 0;
-			break;
-		}
-		if (page & FM_FLAGS)
-			continue;
-		(void)page_tree_store(&fm->pages, fm->scan, 0);
-		fm_count_pages(fm, -1);
-		pmm_free_frame(page);
-		n++;
-	}
+	if (fm)
+		n = fm_scan_some(fm, most, &end);
 	ir0_spin_unlock_irqrestore(&filemap_lock, flags);
 	mod_node_page_state(NR_FILE_PAGES, -(long)n);
 	return n;
 }
 
+uint64_t filemap_reclaim_mapped(uint64_t target, uint64_t look)
+{
+	uint64_t done = 0;
+	uint64_t seen;
+
+	for (seen = 0; seen < look && done < target; seen += FM_SCAN_BATCH)
+	{
+		const uint64_t left = target - done;
+		unsigned long flags = ir0_spin_lock_irqsave(&filemap_lock);
+		struct filemap *fm = filemap_scan_at ? filemap_scan_at :
+						       filemap_mapped;
+		unsigned int n = 0;
+		bool end = false;
+
+		if (fm)
+			n = fm_scan_some(fm, left < FM_DROP_BATCH ?
+						     (unsigned int)left : FM_DROP_BATCH,
+					 &end);
+		if (end)
+			filemap_scan_at = fm->next;
+		ir0_spin_unlock_irqrestore(&filemap_lock, flags);
+		mod_node_page_state(NR_FILE_PAGES, -(long)n);
+		done += n;
+		if (!fm)
+			break;
+	}
+	return done;
+}
+
 /*
- * The pages of the file that was used first, then those of the next, and then
- * what files with changes can spare.
+ * The pages of the file that was used first, then those of the next, then what
+ * files with changes can spare, and what mapped ones have that is not mapped.
  */
 static int filemap_reclaim_scan(void *ctx, uint64_t target, uint64_t *reclaimed)
 {
@@ -711,6 +779,9 @@ static int filemap_reclaim_scan(void *ctx, uint64_t target, uint64_t *reclaimed)
 		*reclaimed += fm_drop_clean(left < FM_DROP_BATCH ?
 						    (unsigned int)left : FM_DROP_BATCH);
 	}
+	if (*reclaimed < target)
+		*reclaimed += filemap_reclaim_mapped(target - *reclaimed,
+						     FM_SCAN_MAPPED);
 	return 0;
 }
 
@@ -804,7 +875,7 @@ static int filemap_punch(struct mmap_region *vma, uint64_t pgoff, size_t npages)
 
 	vfs_pagecache_lock(fm_vma_inode(vma));
 	fm = fm_of(fm_vma_inode(vma));
-	for (; npages && pgoff < fm_pages(fm->size) && ret == 0; npages--, pgoff++)
+	while (npages && pgoff < fm_pages(READ_ONCE(fm->size)))
 	{
 		unsigned long flags;
 		uintptr_t page;
@@ -813,7 +884,6 @@ static int filemap_punch(struct mmap_region *vma, uint64_t pgoff, size_t npages)
 		if (ret != 0)
 			break;
 		flags = ir0_spin_lock_irqsave(&filemap_lock);
-		/* None: a truncate took it, and what it held. */
 		page = page_tree_load(&fm->pages, pgoff);
 		if (page)
 		{
@@ -823,9 +893,40 @@ static int filemap_punch(struct mmap_region *vma, uint64_t pgoff, size_t npages)
 			fm->stored = true;
 		}
 		ir0_spin_unlock_irqrestore(&filemap_lock, flags);
+		/* None: a truncate took it, and the size says so, or reclaim. */
+		if (!page)
+			continue;
+		npages--;
+		pgoff++;
 	}
 	vfs_pagecache_unlock(fm_vma_inode(vma));
 	return ret;
+}
+
+static bool filemap_can_unmap(struct mmap_region *vma, uint64_t pgoff,
+			      uintptr_t phys)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&filemap_lock);
+	/* A page with a mark waits for its write back. */
+	const bool ours = page_tree_load(&fm_of(fm_vma_inode(vma))->pages,
+					 pgoff) == phys;
+
+	ir0_spin_unlock_irqrestore(&filemap_lock, flags);
+	return ours;
+}
+
+static unsigned int filemap_vma_reclaim(struct mmap_region *vma, uint64_t pgoff,
+					unsigned int npages)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&filemap_lock);
+	struct filemap *fm = fm_of(fm_vma_inode(vma));
+	unsigned int n = 0;
+
+	for (; npages; npages--, pgoff++)
+		n += fm_drop_unused(fm, pgoff, page_tree_load(&fm->pages, pgoff));
+	ir0_spin_unlock_irqrestore(&filemap_lock, flags);
+	mod_node_page_state(NR_FILE_PAGES, -(long)n);
+	return n;
 }
 
 static const struct vm_operations filemap_vm_ops = {
@@ -834,6 +935,8 @@ static const struct vm_operations filemap_vm_ops = {
 	.fault = filemap_fault,
 	.page_mkwrite = filemap_page_mkwrite,
 	.punch = filemap_punch,
+	.can_unmap = filemap_can_unmap,
+	.reclaim = filemap_vma_reclaim,
 };
 
 /*

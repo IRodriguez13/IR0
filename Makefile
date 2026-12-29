@@ -703,6 +703,7 @@ MEMORY_OBJS = \
 	mm/reclaim/oom_kill.o \
 	mm/paging/page_table_pool.o \
 	mm/reclaim/reclaim.o \
+	mm/reclaim/vmscan.o \
 	mm/paging/paging.o \
 	mm/uaccess/paging_uaccess.o \
 	mm/paging/paging_fork.o \

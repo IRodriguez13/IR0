@@ -645,41 +645,10 @@ int ir0_swap_format_proc(char *buf, size_t count)
 	return (int)off;
 }
 
-static uint64_t swap_reclaim_count(void *ctx)
-{
-	struct ir0_swap_stats st;
-
-	(void)ctx;
-	ir0_swap_get_stats(&st);
-	return st.freeswap_pages;
-}
-
-static int swap_reclaim_scan(void *ctx, uint64_t target, uint64_t *reclaimed)
-{
-	(void)ctx;
-	if (!reclaimed)
-		return -EINVAL;
-	*reclaimed = 0;
-	if (target == 0)
-		return -EINVAL;
-	/* Linux SWAP_CLUSTER_MAX: one pass writes a batch, not a page per fault. */
-	return ir0_swap_try_reclaim(target < SWAP_CLUSTER_MAX ? SWAP_CLUSTER_MAX : target,
-				    reclaimed);
-}
-
-static const struct ir0_reclaimer g_swap_reclaimer = {
-	.name = "anon-swap",
-	.count = swap_reclaim_count,
-	.scan = swap_reclaim_scan,
-	.ctx = NULL,
-	.gfp = __GFP_IO,	/* it writes pages to the swap device */
-};
-
 void ir0_swap_init(void)
 {
 	if (g_inited)
 		return;
 	memset(g_areas, 0, sizeof(g_areas));
-	(void)mm_reclaimer_register(&g_swap_reclaimer);
 	g_inited = 1;
 }

@@ -22,6 +22,7 @@
 #include <string.h>
 #include <ir0/kmem.h>
 #include <ir0/pmm.h>
+#include <ir0/reclaim.h>
 #include <ir0/paging.h>
 #include <ir0/cpu.h>
 #include <ir0/irq.h>
@@ -400,6 +401,7 @@ static void handoff_init_loaded(void *context, long init_pid)
 	klog_smoke("INIT_EXEC_LOADED_OK");
 	buffer_init();
 	filemap_init();
+	vmscan_init();
 #if CONFIG_ENABLE_NETWORKING
 	net_rx_start();
 	ip_auto_config();

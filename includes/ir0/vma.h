@@ -14,6 +14,7 @@
 #include <ir0/paging.h>
 #include <ir0/rbtree.h>
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 struct file;
@@ -60,6 +61,15 @@ struct vm_operations
 	int (*page_mkwrite)(struct mmap_region *vma, uint64_t pgoff);
 	/* madvise(MADV_REMOVE): the pages read as zeros from now on. */
 	int (*punch)(struct mmap_region *vma, uint64_t pgoff, size_t npages);
+	/*
+	 * Reclaim. Whether page @pgoff of the object is the one in frame @phys and
+	 * the object can give it again: its entry can go. And then: free those of
+	 * the @npages from @pgoff on that nobody has, how many went. Neither
+	 * sleeps. An object without them keeps its pages.
+	 */
+	bool (*can_unmap)(struct mmap_region *vma, uint64_t pgoff, uintptr_t phys);
+	unsigned int (*reclaim)(struct mmap_region *vma, uint64_t pgoff,
+				unsigned int npages);
 	/* What /proc/<pid>/maps shows for a mapping without a file. */
 	const char *(*name)(const struct mmap_region *vma);
 };

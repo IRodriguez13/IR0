@@ -17,6 +17,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <ir0/types.h>
+#include <stdbool.h>
 
 struct file;
 struct inode;
@@ -89,6 +90,11 @@ void filemap_unmap_truncated(struct inode *inode, size_t length);
 void filemap_evict(struct inode *inode);
 /* Clean pages of files that nobody maps: memory that can be had at once. */
 uint64_t nr_idle_file_pages(void);
+/*
+ * Free up to @target clean pages of mapped files that no page table has, out of
+ * the next @look pages: how many went.
+ */
+uint64_t filemap_reclaim_mapped(uint64_t target, uint64_t look);
 /* Changed pages that the files do not have. */
 uint64_t nr_dirty_file_pages(void);
 /* At boot: the pages above are given back when memory is short. */

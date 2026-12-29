@@ -80,8 +80,8 @@ int ir0_swap_cluster_init(void)
 	return rc;
 }
 
-/* The entry of @va when its page may go to swap, else NULL. */
-static uint64_t *swap_candidate(mm_struct_t *mm, uintptr_t va)
+/* The entry of @va when its page may go to swap, only if @old, else NULL. */
+static uint64_t *swap_candidate(mm_struct_t *mm, uintptr_t va, bool old)
 {
 	uint64_t *pte = paging_get_pte(mm->page_directory, va);
 
@@ -89,6 +89,8 @@ static uint64_t *swap_candidate(mm_struct_t *mm, uintptr_t va)
 	if (!pte || !mm_pte_present(*pte) || !pte_user(*pte) || pte_protnone(*pte))
 		return NULL;
 	if (pmm_frame_refcount(mm_pte_phys(*pte)) != 1)
+		return NULL;
+	if (old && ptep_test_and_clear_young(pte))
 		return NULL;
 	return pte;
 }
@@ -100,29 +102,36 @@ static uint64_t *swap_candidate(mm_struct_t *mm, uintptr_t va)
  * *@advance says how many pages were looked at.
  */
 static int swap_out_cluster(mm_struct_t *mm, uintptr_t va, uintptr_t end,
-			    unsigned max, unsigned *advance)
+			    unsigned max, bool old, unsigned *advance)
 {
 	uint64_t *ptes[SWAP_CLUSTER];
 	uint64_t saved[SWAP_CLUSTER];
 	unsigned type;
 	uint64_t offset;
+	unsigned looked = 0;
 	unsigned n = 0;
 	unsigned i;
 	int rc;
 
 	if (max > SWAP_CLUSTER)
 		max = SWAP_CLUSTER;
-	while (n < max && va + (uintptr_t)n * PAGE_SIZE_4KB < end &&
-	       (ptes[n] = swap_candidate(mm, va + (uintptr_t)n * PAGE_SIZE_4KB)) != NULL)
+	while (n < max && va + (uintptr_t)n * PAGE_SIZE_4KB < end)
+	{
+		looked++;
+		ptes[n] = swap_candidate(mm, va + (uintptr_t)n * PAGE_SIZE_4KB, old);
+		if (!ptes[n])
+			break;
 		n++;
-	*advance = n ? n : 1;
+	}
+	*advance = looked;
 	if (n == 0)
 		return 0;
 	rc = ir0_swap_slot_alloc(&type, &offset, n);
 	if (rc < 0)
 		return rc;
+	if (n != (unsigned)rc)
+		*advance = (unsigned)rc;
 	n = (unsigned)rc;
-	*advance = n;
 	/*
 	 * Unmap on every CPU, then copy and write (Linux try_to_unmap()
 	 * before pageout()): a thread could otherwise still change a page
@@ -245,12 +254,8 @@ int ir0_swap_in_page(mm_struct_t *mm, uintptr_t va, uintptr_t end, uint64_t map_
 	return mm_pte_is_swap(*pte) ? (rc < 0 ? rc : -EIO) : 0;
 }
 
-/*
- * Up to @target private pages of [start, end) to swap. Where the walk
- * stopped goes to *@stop when it is given.
- */
-static uint64_t swap_out_walk(mm_struct_t *mm, uintptr_t start, uintptr_t end,
-			      uint64_t target, uintptr_t *stop)
+uint64_t ir0_swap_out_range(mm_struct_t *mm, uintptr_t start, uintptr_t end,
+			    uint64_t target, bool old, uintptr_t *stop)
 {
 	uint64_t done = 0;
 	uintptr_t va = start & PAGE_FRAME_MASK;
@@ -258,6 +263,7 @@ static uint64_t swap_out_walk(mm_struct_t *mm, uintptr_t start, uintptr_t end,
 	while (va < end && done < target)
 	{
 		uintptr_t next = paging_next_leaf_table(mm->page_directory, va);
+		unsigned advance;
 		int rc;
 
 		if (!next)
@@ -267,50 +273,16 @@ static uint64_t swap_out_walk(mm_struct_t *mm, uintptr_t start, uintptr_t end,
 			va = next;
 			continue;
 		}
-		unsigned advance;
-
 		rc = swap_out_cluster(mm, va, end,
 				      target - done < SWAP_CLUSTER ? (unsigned)(target - done) : SWAP_CLUSTER,
-				      &advance);
+				      old, &advance);
 		va += (uintptr_t)advance * PAGE_SIZE_4KB;
 		if (rc > 0)
 			done += (uint64_t)rc;
 		else if (rc == -ENOSPC)
 			break;
 	}
-	if (stop)
-		*stop = va;
-	return done;
-}
-
-uint64_t ir0_swap_out_range(mm_struct_t *mm, uintptr_t start, uintptr_t end,
-			    uint64_t target)
-{
-	return swap_out_walk(mm, start, end, target, NULL);
-}
-
-/*
- * Up to @target pages of the private memory of @mm from @from on; where the
- * walk stopped goes to *@stop.
- */
-static uint64_t swap_out_mm(mm_struct_t *mm, uintptr_t from, uint64_t target,
-			    uintptr_t *stop)
-{
-	uint64_t done = 0;
-	struct mmap_region *r;
-
-	*stop = from;
-	if (!mm->page_directory)
-		return 0;
-	for (r = mm->mmap_list; r && done < target; r = r->next)
-	{
-		uintptr_t start = (uintptr_t)r->addr;
-
-		if (!vma_is_anonymous(r) || (r->vm_flags & VMA_LOCKED) || vma_end(r) <= from)
-			continue;
-		done += swap_out_walk(mm, start < from ? from : start, vma_end(r),
-				      target - done, stop);
-	}
+	*stop = va;
 	return done;
 }
 
@@ -356,64 +328,6 @@ static int swap_in_mm(mm_struct_t *mm, unsigned type)
 					   prot_leaf_flags(r->prot));
 	}
 	return rc;
-}
-
-/*
- * Where the last pass stopped, the task and the address (Linux 2.4
- * swap_out()'s mm and swap_address): the next one goes on from there, so
- * passes under pressure do not walk the pages behind it again.
- */
-static pid_t swap_scan_pid;
-static uintptr_t swap_scan_va;
-
-/* Reclaim passes are serialised (mm_reclaim_run): the cursor needs no lock. */
-int ir0_swap_try_reclaim(uint64_t target, uint64_t *reclaimed)
-{
-	mm_struct_t *mm;
-	pid_t first = swap_scan_pid;
-	pid_t pid = first > 0 ? first - 1 : 0;
-	uintptr_t from = swap_scan_va;
-	uintptr_t stop;
-	int wrapped = 0;
-
-	if (!reclaimed)
-		return -EINVAL;
-	*reclaimed = 0;
-	if (ir0_swap_area_count() == 0)
-		return -ENOSPC;
-	while (*reclaimed < target)
-	{
-		mm = get_next_mm(&pid);
-		if (!mm)
-		{
-			/* Past the last task: once round from the first. */
-			if (wrapped)
-				break;
-			wrapped = 1;
-			pid = 0;
-			from = 0;
-			continue;
-		}
-		if (wrapped && pid > first)
-		{
-			mm_put(mm);
-			break;
-		}
-		if (pid != swap_scan_pid)
-			from = 0;
-		stop = 0;
-		/* Reclaim may run in a task that holds its own already. */
-		if (mmap_write_trylock(mm))
-		{
-			*reclaimed += swap_out_mm(mm, from, target - *reclaimed, &stop);
-			mmap_write_unlock(mm);
-		}
-		mm_put(mm);
-		swap_scan_pid = pid;
-		swap_scan_va = *reclaimed < target ? UINTPTR_MAX : stop;
-		from = 0;
-	}
-	return *reclaimed > 0 ? 0 : -ENOSPC;
 }
 
 /* Bring back what area @type holds of every task there is now. */
@@ -486,14 +400,6 @@ int ir0_swap_in_page(mm_struct_t *mm, uintptr_t va, uintptr_t end, uint64_t map_
 	(void)end;
 	(void)map_flags;
 	return -ENOSYS;
-}
-
-int ir0_swap_try_reclaim(uint64_t target, uint64_t *reclaimed)
-{
-	(void)target;
-	if (reclaimed)
-		*reclaimed = 0;
-	return -ENOSPC;
 }
 
 int ir0_swap_drain_area(unsigned type)
