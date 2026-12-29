@@ -21,6 +21,7 @@
 #include <ir0/sched.h>
 #include <ir0/task_ops.h>
 #include <ir0/timekeeping.h>
+#include <ir0/user_namespace.h>
 
 /*
  * spawn() creates a new process with an explicit mode (kernel vs user).
@@ -147,6 +148,7 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 
 	/* Inherit permissions from current process or default to root */
 	if (creator) {
+		proc->user_ns = get_user_ns(creator->user_ns);
 		proc->uid = creator->uid;
 		proc->gid = creator->gid;
 		proc->euid = creator->euid;
@@ -167,6 +169,7 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 		proc->at_secure = creator->at_secure;
 		proc->umask = creator->umask;
 	} else {
+		proc->user_ns = get_user_ns(&init_user_ns);
 		proc->uid = ROOT_UID;
 		proc->gid = ROOT_GID;
 		proc->euid = ROOT_UID;

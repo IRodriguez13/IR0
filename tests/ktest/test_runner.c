@@ -95,6 +95,7 @@ static const struct ktest_case ktest_cases[] = {
 	/* After the lifetime tests: its peer ends off-CPU. */
 	{ ktest_sched_cond_resched_before_start,
 	  "sched_cond_resched_before_start", 1 },
+	{ ktest_user_ns_capable, "user_ns_capable", 1 },
 	{ ktest_proc_blockdevices_contract, "proc_blockdevices_contract", 1 },
 	{ ktest_proc_cpuinfo_contract, "proc_cpuinfo_contract", 1 },
 	{ ktest_proc_version_contract, "proc_version_contract", 1 },

@@ -20,6 +20,7 @@
 #include <ir0/signal_irq.h>
 #include <ir0/signals.h>
 #include <ir0/task_access.h>
+#include <ir0/user_namespace.h>
 #include <linux/ptrace.h>
 #include <linux/sched.h>
 #include <string.h>
@@ -573,11 +574,11 @@ bool ptrace_may_access(const process_t *t, unsigned int mode)
 		return true;
 	if (!(uid == t->uid && uid == t->euid && uid == t->suid &&
 	      gid == t->gid && gid == t->egid && gid == t->sgid &&
-	      !(t->cap_permitted & ~caps)) &&
-	    !capable(CAP_SYS_PTRACE))
+	      t->user_ns == self->user_ns && !(t->cap_permitted & ~caps)) &&
+	    !ns_capable(t->user_ns, CAP_SYS_PTRACE))
 		return false;
 	/* Linux task_still_dumpable(): dumpable, or CAP_SYS_PTRACE. */
-	return t->dumpable || capable(CAP_SYS_PTRACE);
+	return t->dumpable || ns_capable(t->user_ns, CAP_SYS_PTRACE);
 }
 
 bool ptracer_capable(const process_t *t)
@@ -592,14 +593,15 @@ static bool ptrace_parent_capable(const process_t *self)
 {
 	const process_t *parent = find_task_by_pid(self->ppid);
 
-	return parent && (parent->cap_effective & (1ULL << CAP_SYS_PTRACE));
+	return parent && task_ns_capable(parent, self->user_ns, CAP_SYS_PTRACE);
 }
 
 /* Linux cap_ptrace_traceme(): @parent has what @self has, or CAP_SYS_PTRACE. */
 static bool ptrace_traceme_allowed(const process_t *self, const process_t *parent)
 {
-	return !(self->cap_permitted & ~parent->cap_permitted) ||
-	       (parent->cap_effective & (1ULL << CAP_SYS_PTRACE));
+	return (self->user_ns == parent->user_ns &&
+		!(self->cap_permitted & ~parent->cap_permitted)) ||
+	       task_ns_capable(parent, self->user_ns, CAP_SYS_PTRACE);
 }
 
 /*
@@ -626,7 +628,7 @@ static int ptrace_link(process_t *t, pid_t tracer, int seized,
 	 * counts is the parent's. PTRACE_ATTACH: the caller is the tracer.
 	 */
 	ps->tracer_capable = process_get_current()->tgid == tracer ?
-		capable(CAP_SYS_PTRACE) : ptrace_parent_capable(t);
+		ns_capable(t->user_ns, CAP_SYS_PTRACE) : ptrace_parent_capable(t);
 	ps->seized = seized;
 	ps->options = options;
 	ps->resume = PTRACE_RESUME_CONT;

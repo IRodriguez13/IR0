@@ -17,6 +17,7 @@
 #include <ir0/process_exit.h>
 #include <ir0/sysv_sem.h>
 #include <ir0/ptrace.h>
+#include <ir0/user_namespace.h>
 
 static struct process_exit_services g_exit_ops;
 
@@ -83,6 +84,8 @@ void process_destroy(process_t *process)
 	exit_ptrace(process);
 	exit_files(process);
 	exit_fs(process);
+	put_user_ns(process->user_ns);
+	process->user_ns = NULL;
 	exit_task_namespaces(process);
 	detach_pid_ns(process);
 	process_signals_drop(process);

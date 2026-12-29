@@ -244,7 +244,11 @@ typedef struct process
 	uint8_t task_dead;
 	struct process *dead_next;
 
-	/* User and permissions */
+	/*
+	 * User and permissions. The ids are those of the initial user namespace;
+	 * the capabilities are over @user_ns, referenced (Linux cred->user_ns).
+	 */
+	struct user_namespace *user_ns;
 	uint32_t uid;
 	uint32_t gid;
 	uint32_t euid;

@@ -25,7 +25,10 @@ struct process;
 /* Every capability this kernel knows (Linux CAP_VALID_MASK). */
 #define CAP_VALID_MASK ((1ULL << (CAP_LAST_CAP + 1)) - 1)
 
-/* Linux capable(): @cap is in the current task's effective set. */
+/*
+ * Linux capable(): the caller has @cap over the whole system, the initial
+ * user namespace. ns_capable() (<ir0/user_namespace.h>) asks about another.
+ */
 bool capable(int cap);
 
 /*

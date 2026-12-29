@@ -61,6 +61,7 @@ void ktest_sched_finish_switch(void);
 void ktest_sched_wake_before_schedule(void);
 void ktest_sched_idle_pending_wakeup(void);
 void ktest_sched_cond_resched_before_start(void);
+void ktest_user_ns_capable(void);
 void ktest_task_reap_before_finish(void);
 void ktest_kthread_runs_on_guarded_stack(void);
 void ktest_task_exit_wait_loop(void);

@@ -737,6 +737,7 @@ LIB_OBJS = \
     kernel/sys/utsname.o \
     kernel/sys/sys.o \
     kernel/nsproxy/nsproxy.o \
+    kernel/nsproxy/user_namespace.o \
     kernel/boot/version_stamp.o \
     drivers/tty/console.o \
     drivers/tty/tty_mirror.o \

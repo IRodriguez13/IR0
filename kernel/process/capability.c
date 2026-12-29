@@ -11,7 +11,7 @@
  * Description: POSIX capability sets of a task: capget(2), capset(2) and
  *              their exec and setuid transformations (Linux
  *              kernel/capability.c, security/commoncap.c). IR0 has no file
- *              capabilities and no user namespaces.
+ *              capabilities.
  */
 
 #include "process_syscalls.h"
@@ -19,6 +19,7 @@
 #include <ir0/copy_user.h>
 #include <ir0/cred.h>
 #include <ir0/ptrace.h>
+#include <ir0/user_namespace.h>
 #include <linux/prctl.h>
 #include <linux/securebits.h>
 #include <string.h>
@@ -30,12 +31,7 @@ static bool issecure(const process_t *p, int bit)
 
 bool capable(int cap)
 {
-	const process_t *p = process_get_current();
-
-	if (!cap_valid(cap))
-		return false;
-	/* Boot code before the first task runs with every capability. */
-	return !p || (p->cap_effective & (1ULL << cap)) != 0;
+	return ns_capable(&init_user_ns, cap);
 }
 
 bool cap_safe_nice(const process_t *p)
@@ -45,8 +41,9 @@ bool cap_safe_nice(const process_t *p)
 	/* Boot code before the first task runs with every capability. */
 	if (!self)
 		return true;
-	return !(p->cap_permitted & ~self->cap_permitted) ||
-	       capable(CAP_SYS_NICE);
+	return (p->user_ns == self->user_ns &&
+		!(p->cap_permitted & ~self->cap_permitted)) ||
+	       ns_capable(p->user_ns, CAP_SYS_NICE);
 }
 
 void cap_init_full(process_t *p)

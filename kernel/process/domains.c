@@ -17,6 +17,7 @@
 #include <ir0/clone.h>
 #include <ir0/errno.h>
 #include <ir0/ktm/fault.h>
+#include <ir0/user_namespace.h>
 #include <string.h>
 
 static struct sighand_struct *sighand_alloc_default(void)
@@ -147,6 +148,7 @@ int process_cred_clone(process_t *dst, const process_t *src)
 	if (!dst || !src)
 		return -EINVAL;
 
+	dst->user_ns = get_user_ns(src->user_ns);
 	dst->uid = src->uid;
 	dst->gid = src->gid;
 	dst->euid = src->euid;

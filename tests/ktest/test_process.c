@@ -21,6 +21,8 @@
 #include <ir0/signals.h>
 #include <ir0/wait_status.h>
 #include <ir0/clone.h>
+#include <ir0/capability.h>
+#include <ir0/user_namespace.h>
 #include <string.h>
 
 #define KTEST_ARCH_SET_FS 0x1002
@@ -427,5 +429,53 @@ void ktest_vfork_complete_clears_link(void)
 	KASSERT_EQ(process_vfork_link(parent, &dummy), 0);
 	process_mm_release_on_exit(&dummy);
 	KASSERT_EQ(process_vfork_parent_blocked(parent), 0);
+	KTEST_END();
+}
+
+/*
+ * Capabilities reach the task's user namespace and those below, never the one
+ * above nor a sibling; who made a namespace has them all in it, from its
+ * parent only (Linux cap_capable()).
+ */
+void ktest_user_ns_capable(void)
+{
+	static struct user_namespace child;
+	static struct user_namespace sibling;
+	static struct user_namespace grandchild;
+	static process_t p;
+
+	KTEST_BEGIN("user_ns_capable");
+	child.parent = &init_user_ns;
+	child.level = 1;
+	child.owner = 1000;
+	sibling = child;
+	grandchild.parent = &child;
+	grandchild.level = 2;
+	grandchild.owner = 2000;
+
+	/* Root of a namespace of its own. */
+	p.user_ns = &child;
+	p.euid = 1000;
+	p.cap_effective = CAP_VALID_MASK;
+	KASSERT(!task_ns_capable(&p, &init_user_ns, CAP_SYS_ADMIN));
+	KASSERT(!task_ns_capable(&p, &sibling, CAP_SYS_ADMIN));
+	KASSERT(task_ns_capable(&p, &child, CAP_SYS_ADMIN));
+	KASSERT(task_ns_capable(&p, &grandchild, CAP_SYS_ADMIN));
+	KASSERT(!task_ns_capable(&p, &child, CAP_LAST_CAP + 1));
+
+	/* No capability: what it made, and only from the parent. */
+	p.user_ns = &init_user_ns;
+	p.cap_effective = 0;
+	KASSERT(!task_ns_capable(&p, &init_user_ns, CAP_KILL));
+	KASSERT(task_ns_capable(&p, &child, CAP_KILL));
+	KASSERT(task_ns_capable(&p, &grandchild, CAP_KILL));
+	p.euid = 2000;
+	KASSERT(!task_ns_capable(&p, &child, CAP_KILL));
+	KASSERT(!task_ns_capable(&p, &grandchild, CAP_KILL));
+
+	/* One capability of the system is over all of them. */
+	p.cap_effective = 1ULL << CAP_KILL;
+	KASSERT(task_ns_capable(&p, &grandchild, CAP_KILL));
+	KASSERT(!task_ns_capable(&p, &grandchild, CAP_SYS_ADMIN));
 	KTEST_END();
 }
