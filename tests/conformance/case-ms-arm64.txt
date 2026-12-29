@@ -937,3 +937,4 @@ core_dump_all_threads 60
 core_dump_relro 20
 mm_swapoff_after_kill 1500
 mm_swapoff_signal 500
+sock_filter_checks 60

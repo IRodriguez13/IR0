@@ -70,6 +70,8 @@ const SKF_AD_PROTOCOL: i32 = 0;
 const SKF_AD_PKTTYPE: i32 = 4;
 const SKF_AD_IFINDEX: i32 = 8;
 const SKF_AD_HATYPE: i32 = 28;
+/// Linux has a word at each 4 bytes up to this one (SKF_AD_VLAN_TPID).
+const SKF_AD_LAST: i32 = 60;
 /// Offsets from the network header and from the link header.
 const SKF_NET_OFF: i32 = -0x10_0000;
 const SKF_LL_OFF: i32 = -0x20_0000;
@@ -141,10 +143,17 @@ fn valid_code(code: u16) -> bool {
                 && (op == BPF_JA && code & 0x08 == 0
                     || matches!(op, BPF_JEQ | BPF_JGT | BPF_JGE | BPF_JSET))
         }
-        BPF_RET => matches!(code & !0x07, BPF_K | BPF_X | BPF_A),
+        BPF_RET => matches!(code & !0x07, BPF_K | BPF_A),
         BPF_MISC => matches!(code & !0x07, BPF_TAX | BPF_TXA),
         _ => false,
     }
+}
+
+/// The absolute load at `off` is in the packet, or an ancillary value that
+/// Linux knows (bpf_anc_helper()). One that this kernel has not ends the
+/// program with 0 when it gets there.
+fn valid_ancillary(off: i32) -> bool {
+    !(SKF_AD_OFF..0).contains(&off) || (off - SKF_AD_OFF <= SKF_AD_LAST && off & 3 == 0)
 }
 
 impl Filter {
@@ -196,13 +205,24 @@ impl Filter {
             {
                 return Err(EINVAL);
             }
+            if class == BPF_ALU
+                && i.code & 0x08 == BPF_K
+                && matches!(i.code & 0xf0, BPF_LSH | BPF_RSH)
+                && i.k >= u32::BITS
+            {
+                return Err(EINVAL);
+            }
+            if class == BPF_LD && i.code & 0xe0 == BPF_ABS && !valid_ancillary(i.k as i32) {
+                return Err(EINVAL);
+            }
             if class == BPF_JMP {
                 let (t, f) = if i.code & 0xf0 == BPF_JA {
                     (i.k as usize, i.k as usize)
                 } else {
                     (usize::from(i.jt), usize::from(i.jf))
                 };
-                if pc + 1 + t.max(f) >= len {
+                // Not pc + 1 + k: that wraps where usize has 32 bits.
+                if t.max(f) >= len - pc - 1 {
                     return Err(EINVAL);
                 }
             }
@@ -262,8 +282,8 @@ impl Filter {
                         BPF_MOD => a % src,
                         BPF_OR => a | src,
                         BPF_AND => a & src,
-                        BPF_LSH => a.checked_shl(src).unwrap_or(0),
-                        BPF_RSH => a.checked_shr(src).unwrap_or(0),
+                        BPF_LSH => a.wrapping_shl(src),
+                        BPF_RSH => a.wrapping_shr(src),
                         BPF_XOR => a ^ src,
                         _ => a.wrapping_neg(),
                     }
@@ -283,11 +303,7 @@ impl Filter {
                     pc += usize::from(if taken { i.jt } else { i.jf });
                 }
                 BPF_RET => {
-                    return match i.code & 0x18 {
-                        BPF_X => x,
-                        BPF_A => a,
-                        _ => k,
-                    };
+                    return if i.code & 0x18 == BPF_A { a } else { k };
                 }
                 _ => {
                     if i.code & 0xf8 == BPF_TXA {
@@ -354,7 +370,6 @@ fn check_mem(insns: &[Insn]) -> Result {
             }
         };
         match class {
-            BPF_RET => {}
             BPF_JMP if i.code & 0xf0 == BPF_JA => next(&mut valid, pc + 1 + i.k as usize),
             BPF_JMP => {
                 next(&mut valid, pc + 1 + usize::from(i.jt));

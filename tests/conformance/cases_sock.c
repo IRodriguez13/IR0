@@ -2373,6 +2373,71 @@ int sock_packet_filter(void)
 	return CONF_PASS;
 }
 
+/* setsockopt(2) of the program of @len instructions at @insns, by @fd. */
+static long attach_filter(long fd, struct sock_filter_ *insns, uint16_t len)
+{
+	struct sock_fprog_ prog = { len, insns };
+
+	return S5(SYS_setsockopt, fd, SOL_SOCKET, SO_ATTACH_FILTER_, &prog,
+		  sizeof(prog));
+}
+
+/*
+ * What bpf_check_classic() refuses besides jumps and scratch memory, and a
+ * shift by X, of which the low 5 bits count.
+ */
+int sock_filter_checks(void)
+{
+	struct sock_filter_ ret_x[] = { { 0x0e, 0, 0, 0 } };
+	struct sock_filter_ lsh_32[] = { { 0x64, 0, 0, 32 }, { 0x06, 0, 0, 0 } };
+	struct sock_filter_ rsh_32[] = { { 0x74, 0, 0, 32 }, { 0x06, 0, 0, 0 } };
+	struct sock_filter_ lsh_31[] = { { 0x64, 0, 0, 31 }, { 0x06, 0, 0, 0 } };
+	struct sock_filter_ anc_none[] = {
+		{ 0x20, 0, 0, 0xfffff000U + 64 }, { 0x06, 0, 0, 0 },
+	};
+	struct sock_filter_ anc_cpu[] = {
+		{ 0x20, 0, 0, 0xfffff000U + 36 }, { 0x06, 0, 0, 0 },
+	};
+	struct sock_filter_ ja_last[] = { { 0x05, 0, 0, 0 }, { 0x06, 0, 0, 0 } };
+	struct sock_filter_ ja_out[] = { { 0x05, 0, 0, 1 }, { 0x06, 0, 0, 0 } };
+	struct sock_filter_ ja_back[] = {
+		{ 0x05, 0, 0, 0xffffffffU }, { 0x06, 0, 0, 0 },
+	};
+	struct sock_filter_ ja_back_2[] = {
+		{ 0x00, 0, 0, 0 }, { 0x05, 0, 0, 0xfffffffeU }, { 0x06, 0, 0, 0 },
+	};
+	struct sock_filter_ lsh_x[] = {
+		{ 0x00, 0, 0, 5 },		/* ld #5 */
+		{ 0x01, 0, 0, 33 },		/* ldx #33 */
+		{ 0x6c, 0, 0, 0 },		/* lsh x */
+		{ 0x16, 0, 0, 0 },		/* ret a: 10 */
+	};
+	uint8_t buf[128];
+	long tx;
+	long rx;
+
+	OK(tx, packet_on_lo(SOCK_RAW, ETH_P_TEST));
+	OK(rx, packet_on_lo(SOCK_RAW, ETH_P_TEST));
+	EXPECT_ERR(attach_filter(rx, ret_x, 1), EINVAL);
+	EXPECT_ERR(attach_filter(rx, lsh_32, 2), EINVAL);
+	EXPECT_ERR(attach_filter(rx, rsh_32, 2), EINVAL);
+	EXPECT(attach_filter(rx, lsh_31, 2), 0);
+	EXPECT_ERR(attach_filter(rx, anc_none, 2), EINVAL);
+	EXPECT(attach_filter(rx, anc_cpu, 2), 0);
+	/* Jumps go forward, and end inside: none wraps to go back. */
+	EXPECT(attach_filter(rx, ja_last, 2), 0);
+	EXPECT_ERR(attach_filter(rx, ja_out, 2), EINVAL);
+	EXPECT_ERR(attach_filter(rx, ja_back, 2), EINVAL);
+	EXPECT_ERR(attach_filter(rx, ja_back_2, 3), EINVAL);
+	EXPECT(attach_filter(rx, lsh_x, 4), 0);
+	EXPECT(packet_send_test(tx, 1), 60);
+	rt_sleep_ms(50);
+	EXPECT(S6(SYS_recvfrom, rx, buf, sizeof(buf), 0, 0, 0), 10);
+	EXPECT(S1(SYS_close, tx), 0);
+	EXPECT(S1(SYS_close, rx), 0);
+	return CONF_PASS;
+}
+
 #define SIOCGIFNAME_	0x8910
 #define SIOCGIFFLAGS_	0x8913
 #define SIOCSIFFLAGS_	0x8914
