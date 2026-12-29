@@ -1319,7 +1319,7 @@ static bool prlimit_allowed(const process_t *p)
 	       (self->uid == p->euid && self->uid == p->suid &&
 		self->uid == p->uid && self->gid == p->egid &&
 		self->gid == p->sgid && self->gid == p->gid) ||
-	       capable(CAP_SYS_RESOURCE);
+	       ns_capable(p->user_ns, CAP_SYS_RESOURCE);
 }
 
 /*

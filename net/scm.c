@@ -20,6 +20,7 @@
 #include <ir0/fcntl.h>
 #include <ir0/file.h>
 #include <ir0/kmem.h>
+#include <ir0/pid_namespace.h>
 #include <ir0/process.h>
 #include <ir0/user_namespace.h>
 #include <string.h>
@@ -59,7 +60,8 @@ static int scm_creds_check(const struct cmsghdr *cmsg, struct ucred *out)
 	memcpy(&uc, IR0_CMSG_DATA(cmsg), sizeof(uc));
 	uc.uid = make_kuid(p->user_ns, uc.uid);
 	uc.gid = make_kgid(p->user_ns, uc.gid);
-	if (uc.pid != p->tgid && !capable(CAP_SYS_ADMIN))
+	if (uc.pid != p->tgid &&
+	    !ns_capable(task_active_pid_ns(p)->ns.user_ns, CAP_SYS_ADMIN))
 		return -EPERM;
 	if (uc.uid != p->uid && uc.uid != p->euid && uc.uid != p->suid &&
 	    !ns_capable(p->user_ns, CAP_SETUID))

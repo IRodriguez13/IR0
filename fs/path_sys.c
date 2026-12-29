@@ -26,6 +26,7 @@
 #include <ir0/procfs.h>
 #include <ir0/cred.h>
 #include <ir0/stat.h>
+#include <ir0/user_namespace.h>
 #include <ir0/utimens.h>
 #include <ir0/vfs.h>
 #include <ir0/statfs.h>
@@ -743,7 +744,7 @@ int64_t sys_chroot(const char *path)
   ret = dir_path_get(resolved, &root);
   if (ret != 0)
     return ret;
-  if (!capable(CAP_SYS_CHROOT))
+  if (!ns_capable(current_user_ns(), CAP_SYS_CHROOT))
   {
     path_put(&root);
     return -EPERM;

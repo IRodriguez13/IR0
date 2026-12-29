@@ -360,7 +360,7 @@ static bool kill_permitted(const process_t *target, int sig)
 	       self->euid == target->suid || self->euid == target->uid ||
 	       self->uid == target->suid || self->uid == target->uid ||
 	       (sig == SIGCONT && self->sid == target->sid) ||
-	       capable(CAP_KILL);
+	       ns_capable(target->user_ns, CAP_KILL);
 }
 
 /* The siginfo kill() and tkill() report: the sender's pid and real uid. */

@@ -71,7 +71,7 @@ static bool sched_change_allowed(const process_t *p)
 	const process_t *self = process_get_current();
 
 	return self->euid == p->euid || self->euid == p->uid ||
-	       capable(CAP_SYS_NICE);
+	       ns_capable(p->user_ns, CAP_SYS_NICE);
 }
 
 /* Linux is_nice_reduction(): RLIMIT_NICE of @p lets it have @nice. */

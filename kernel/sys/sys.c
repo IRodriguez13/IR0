@@ -88,12 +88,13 @@ int64_t sys_uname(struct utsname *buf)
   return 0;
 }
 
-/* Linux sethostname(2) and setdomainname(2): one name of init_uts_ns. */
+/* Linux sethostname(2) and setdomainname(2): one name of the
+ * caller's UTS namespace. */
 static int64_t uts_set_user(enum uts_field field, const char *uname, int len)
 {
   char name[_UTSNAME_LENGTH];
 
-  if (!capable(CAP_SYS_ADMIN))
+  if (!uts_may_set())
     return -EPERM;
   if (len < 0 || len >= _UTSNAME_LENGTH)
     return -EINVAL;

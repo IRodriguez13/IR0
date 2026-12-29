@@ -652,6 +652,7 @@ CONF_CASE(userns_map_opener)
 CONF_CASE(userns_setns)
 CONF_CASE(userns_refused)
 CONF_CASE(userns_setid_exec)
+CONF_CASE(userns_own)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.

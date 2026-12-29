@@ -13,6 +13,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/capability.h>
 #include <ir0/utsname.h>
 #include <ir0/kmem.h>
 #include <ir0/nsproxy.h>
@@ -109,8 +110,7 @@ void put_uts_ns(struct uts_namespace *ns)
 }
 
 int copy_utsname(unsigned long flags, struct user_namespace *user_ns,
-		struct uts_namespace *old,
-		 struct uts_namespace **out)
+		 struct uts_namespace *old, struct uts_namespace **out)
 {
 	struct uts_namespace *ns;
 	unsigned long irqf;
@@ -192,6 +192,11 @@ void uts_get(enum uts_field field, char *dst, size_t n)
 	flags = ir0_spin_lock_irqsave(&uts_lock);
 	snprintf(dst, n, "%s", uts_field_store(field));
 	ir0_spin_unlock_irqrestore(&uts_lock, flags);
+}
+
+bool uts_may_set(void)
+{
+	return ns_capable(current_nsproxy()->uts_ns->ns.user_ns, CAP_SYS_ADMIN);
 }
 
 int uts_set(enum uts_field field, const char *name, size_t len)

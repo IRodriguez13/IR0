@@ -16,6 +16,7 @@
 #ifndef _IR0_UTSNAME_H
 #define _IR0_UTSNAME_H
 
+#include <stdbool.h>
 #include <stddef.h>
 
 #define _UTSNAME_LENGTH 65
@@ -79,6 +80,8 @@ enum uts_field
 
 /* Copy @field, NUL-terminated and cut to @n bytes. */
 void uts_get(enum uts_field field, char *dst, size_t n);
+/* CAP_SYS_ADMIN over the user namespace of the caller's names. */
+bool uts_may_set(void);
 /* Store @len bytes of @name (Linux sethostname()): -EINVAL past 64. */
 int uts_set(enum uts_field field, const char *name, size_t len);
 /*

@@ -67,7 +67,8 @@ int ipc_permission(const struct ipc_object *obj, unsigned int want)
 		granted >>= 6;
 	else if (cred_in_group(cred, perm->cgid) || cred_in_group(cred, perm->gid))
 		granted >>= 3;
-	return !(want & ~granted & 07) || capable(CAP_IPC_OWNER) ? 0 : -EACCES;
+	return !(want & ~granted & 07) ||
+	       ns_capable(current_ipc_ns()->ns.user_ns, CAP_IPC_OWNER) ? 0 : -EACCES;
 }
 
 int ipc_owner(const struct ipc_object *obj)
@@ -75,7 +76,7 @@ int ipc_owner(const struct ipc_object *obj)
 	uid_t euid = ir0_current_cred()->euid;
 
 	return euid == obj->perm.cuid || euid == obj->perm.uid ||
-	       capable(CAP_SYS_ADMIN) ? 0 : -EPERM;
+	       ns_capable(current_ipc_ns()->ns.user_ns, CAP_SYS_ADMIN) ? 0 : -EPERM;
 }
 
 int ipc_add(struct ipc_ids *ids, struct ipc_object *obj, int key, int flg)

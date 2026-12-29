@@ -10,6 +10,8 @@
 
 #include "conf.h"
 #include <signal.h>
+#include <sys/ipc.h>
+#include <sys/msg.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -22,6 +24,7 @@
 #define OTHER_ID 1001
 #define NOBODY 65534
 #define USERNS_BUF 512
+#define MSG_KEY 0x75736e73
 /* include/uapi/linux/sched.h */
 #define CONF_CLONE_VM 0x00000100UL
 #define CONF_CLONE_FS 0x00000200UL
@@ -214,6 +217,7 @@ static int confined_child(void)
 	STEP(25, S3(SYS_setpriority, 0, 0, -5) == -EACCES);
 	STEP(26, S4(SYS_openat, AT_FDCWD, "/proc/sys/kernel/pid_max", O_WRONLY,
 		    0) == -EACCES);
+	STEP(30, S2(SYS_msgget, MSG_KEY, 0600) == -EACCES);
 	STEP(27, S1(SYS_unshare, CONF_CLONE_NEWUSER) == 0);
 	STEP(28, S4(SYS_openat, AT_FDCWD, "secret", O_RDONLY, 0) == -EACCES);
 	fd = S4(SYS_openat, AT_FDCWD, proc_file(S0(SYS_getppid), "environ"),
@@ -227,28 +231,33 @@ int userns_confined(void)
 {
 	struct utsname before;
 	struct utsname after;
+	long code;
 	long fd;
+	long q;
 
+	OK(q, S2(SYS_msgget, MSG_KEY, IPC_CREAT | 0600));
 	OK(fd, conf_creat("secret", "x"));
 	EXPECT(S1(SYS_close, fd), 0);
 	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "secret", 0600), 0);
 	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "dir", 0777), 0);
 	EXPECT(S1(SYS_uname, &before), 0);
-	EXPECT(run_child(confined_child), CHILD_OK);
+	code = run_child(confined_child);
+	EXPECT(S3(SYS_msgctl, q, IPC_RMID, 0), 0);
+	EXPECT(code, CHILD_OK);
 	EXPECT(S1(SYS_uname, &after), 0);
 	CHECK(rt_streq(before.nodename, after.nodename));
 	return CONF_PASS;
 }
 
-/* A child in a new namespace, which waits for its maps and then runs @fn. */
-static long held_child(int go[2], int (*fn)(void))
+/* A child in a new namespace, and those of @flags, which waits for its maps and then runs @fn. */
+static long held_child(unsigned long flags, int go[2], int (*fn)(void))
 {
 	long pid;
 	char c;
 
 	if (S2(SYS_pipe2, go, 0) != 0)
 		return -1;
-	pid = S5(SYS_clone, CONF_CLONE_NEWUSER | SIGCHLD, 0, 0, 0, 0);
+	pid = S5(SYS_clone, CONF_CLONE_NEWUSER | flags | SIGCHLD, 0, 0, 0, 0);
 	if (pid == 0)
 	{
 		S1(SYS_close, go[1]);
@@ -286,7 +295,7 @@ int userns_map_range(void)
 
 	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "shared", 0777), 0);
 	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "shared", 0777), 0);
-	OK(pid, held_child(go, mapped_child));
+	OK(pid, held_child(0, go, mapped_child));
 	EXPECT(put(proc_file(pid, "uid_map"), "0 100000 65536"), 0);
 	EXPECT(put(proc_file(pid, "gid_map"), "0 200000 65536"), 0);
 	EXPECT_ERR(put(proc_file(pid, "setgroups"), "deny"), EPERM);
@@ -319,7 +328,7 @@ static int opener_child(void)
 	{
 		if (!become(USER_ID))
 			rt_exit(20);
-		target = held_child(go, mapped_child);
+		target = held_child(0, go, mapped_child);
 		if (target < 0)
 			rt_exit(21);
 		fd = S4(SYS_openat, AT_FDCWD, proc_file(target, "uid_map"),
@@ -391,7 +400,7 @@ int userns_setns(void)
 		 sizeof(link) - 1));
 	link[n] = '\0';
 	CHECK(rt_streq(link, PROC_USER_INIT_LINK));
-	OK(userns_target, held_child(go, setns_target));
+	OK(userns_target, held_child(0, go, setns_target));
 	EXPECT(put(proc_file(userns_target, "uid_map"), "0 100000 10"), 0);
 	EXPECT(run_child(setns_join), CHILD_OK);
 	EXPECT(run_child(setns_other), CHILD_OK);
@@ -495,5 +504,78 @@ int userns_setid_exec(void)
 	EXPECT(S1(SYS_close, out), 0);
 	EXPECT(S1(SYS_close, in), 0);
 	EXPECT(run_child(setid_child), 0);
+	return CONF_PASS;
+}
+
+/* A user of the namespace, with a queue and nothing for the others. */
+static long own_user(void)
+{
+	long pid = rt_fork();
+
+	if (pid != 0)
+		return pid;
+	if (S3(SYS_setresuid, 5, 5, 5) != 0 ||
+	    S2(SYS_msgget, MSG_KEY, IPC_CREAT | 0600) < 0)
+		rt_exit(1);
+	rt_sleep_ms(WAIT_MS);
+	rt_exit(CHILD_OK);
+}
+
+static int own_child(void)
+{
+	struct rlimit lim = { 16, 16 };
+	struct utsname u;
+	long parent = S0(SYS_getppid);
+	long pid;
+	long q = -ENOENT;
+	int i;
+
+	STEP(10, S3(SYS_setresgid, 0, 0, 0) == 0 &&
+		 S3(SYS_setresuid, 0, 0, 0) == 0);
+	STEP(11, S2(SYS_sethostname, "inside", 6) == 0);
+	STEP(12, S1(SYS_uname, &u) == 0 && rt_streq(u.nodename, "inside"));
+
+	/* What its other users have. */
+	pid = own_user();
+	STEP(13, pid > 0);
+	for (i = 0; i < 1000 && q == -ENOENT; i++)
+	{
+		q = S2(SYS_msgget, MSG_KEY, 0600);
+		if (q == -ENOENT)
+			rt_sleep_ms(2);
+	}
+	STEP(14, q >= 0);
+	STEP(15, S3(SYS_msgctl, q, IPC_RMID, 0) == 0);
+	STEP(16, S4(SYS_prlimit64, pid, RLIMIT_NOFILE, &lim, 0) == 0);
+	STEP(17, S3(SYS_setpriority, 0, pid, 5) == 0);
+	STEP(18, S2(SYS_kill, pid, SIGKILL) == 0);
+	STEP(19, child_code(pid) == -SIGKILL);
+
+	/* And not what is above. */
+	STEP(20, S2(SYS_kill, parent, 0) == -EPERM);
+	STEP(21, S3(SYS_setpriority, 0, parent, 5) == -EPERM);
+	STEP(22, S4(SYS_prlimit64, parent, RLIMIT_NOFILE, &lim, 0) == -EPERM);
+	STEP(23, S1(SYS_chroot, "jail") == 0);
+	return CHILD_OK;
+}
+
+/* Root of a namespace over what is of it: names, queues, tasks, its root. */
+int userns_own(void)
+{
+	struct utsname before;
+	struct utsname after;
+	int go[2];
+	long pid;
+
+	EXPECT(S1(SYS_uname, &before), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "jail", 0755), 0);
+	OK(pid, held_child(CONF_CLONE_NEWUTS | CONF_CLONE_NEWIPC, go, own_child));
+	EXPECT(put(proc_file(pid, "uid_map"), "0 100000 65536"), 0);
+	EXPECT(put(proc_file(pid, "gid_map"), "0 100000 65536"), 0);
+	EXPECT(S1(SYS_close, go[1]), 0);
+	EXPECT(child_code(pid), CHILD_OK);
+	EXPECT(S1(SYS_uname, &after), 0);
+	CHECK(rt_streq(before.nodename, after.nodename));
+	EXPECT_ERR(S2(SYS_msgget, MSG_KEY, 0600), ENOENT);
 	return CONF_PASS;
 }
