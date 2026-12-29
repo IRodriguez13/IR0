@@ -14,6 +14,7 @@
 #include <ir0/stat.h>
 #include <ir0/mutex.h>
 #include <ir0/rcupdate.h>
+#include <ir0/refcount.h>
 #include <ir0/rwsem.h>
 #include <ir0/types.h>
 #include <ir0/vfs_backend.h>
@@ -77,7 +78,8 @@ struct super_block
  * One file of one filesystem with inode operations, named
  * by (i_sb, i_ino). The backend stays the owner of the metadata.
  *
- * icache_lock (fs/inode.c) guards i_count, i_state and the hash; the fs-op
+ * icache_lock (fs/inode.c) guards i_state and the hash, and the last reference
+ * goes under it: what the hash holds has one. The fs-op
  * lock guards the backend data and i_private; i_mapping belongs to
  * mm/filemap, which holds one reference while it is set.
  */
@@ -86,9 +88,9 @@ struct inode
 	struct super_block *i_sb;
 	ino_t i_ino;
 	mode_t i_mode; /* file type, fixed for the inode's life */
-	int i_count;
+	refcount_t i_count;
 	atomic64_t i_version; /* a directory: how often its names changed */
-	int i_writecount; /* > 0: open for writing; < 0: running (icache_lock) */
+	atomic_t i_writecount; /* > 0: open for writing; < 0: running */
 	unsigned int i_state;
 	struct filemap *i_mapping;
 	void *i_private; /* backend per-file state (s_op->open_inode) */

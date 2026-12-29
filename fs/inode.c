@@ -31,7 +31,8 @@
 #define NAME_INO_PRIME 16777619U
 
 /*
- * The cached inodes. icache_lock guards the chains, i_count and i_state;
+ * The cached inodes. icache_lock guards the chains, i_state and the drop of a
+ * last reference, so an inode found in a chain has one;
  * it is never held across backend I/O or together with filemap_lock.
  */
 static struct inode *icache[ICACHE_BUCKETS];
@@ -123,7 +124,7 @@ struct inode *iget(struct super_block *sb, struct inode *dir, const char *name,
 	fresh->i_sb = sb;
 	fresh->i_ino = st->st_ino;
 	fresh->i_mode = st->st_mode & S_IFMT;
-	fresh->i_count = 1;
+	refcount_set(&fresh->i_count, 1);
 	mutex_init(&fresh->i_mutex);
 	init_rwsem(&fresh->i_data_sem);
 	if (st->st_ino == 0)
@@ -145,7 +146,7 @@ struct inode *iget(struct super_block *sb, struct inode *dir, const char *name,
 	flags = ir0_spin_lock_irqsave(&icache_lock);
 	inode = icache_find_type(sb, st->st_ino, st->st_mode);
 	if (inode)
-		inode->i_count++;
+		ihold(inode);
 	ir0_spin_unlock_irqrestore(&icache_lock, flags);
 	if (inode)
 	{
@@ -164,7 +165,7 @@ struct inode *iget(struct super_block *sb, struct inode *dir, const char *name,
 	inode = icache_find_type(sb, st->st_ino, st->st_mode);
 	if (inode)
 	{
-		inode->i_count++;
+		ihold(inode);
 	}
 	else
 	{
@@ -192,22 +193,13 @@ struct inode *iget_root(struct super_block *sb)
 
 void ihold(struct inode *inode)
 {
-	unsigned long flags;
-
-	if (!inode)
-		return;
-	flags = ir0_spin_lock_irqsave(&icache_lock);
-	inode->i_count++;
-	ir0_spin_unlock_irqrestore(&icache_lock, flags);
+	if (inode)
+		refcount_inc(&inode->i_count);
 }
 
 int inode_users(const struct inode *inode)
 {
-	unsigned long flags = ir0_spin_lock_irqsave(&icache_lock);
-	int users = inode->i_count;
-
-	ir0_spin_unlock_irqrestore(&icache_lock, flags);
-	return users;
+	return refcount_read(&inode->i_count);
 }
 
 void sb_ops_begin(const struct super_block *sb)
@@ -258,10 +250,10 @@ void iput(struct inode *inode)
 	unsigned long flags;
 	int last;
 
-	if (!inode)
+	if (!inode || refcount_dec_not_one(&inode->i_count))
 		return;
 	flags = ir0_spin_lock_irqsave(&icache_lock);
-	last = --inode->i_count == 0;
+	last = refcount_dec_and_test(&inode->i_count);
 	if (last)
 		icache_unhash(inode);
 	ir0_spin_unlock_irqrestore(&icache_lock, flags);
@@ -271,31 +263,29 @@ void iput(struct inode *inode)
 	kfree_rcu(inode, i_rcu);
 }
 
+/* Linux get_write_access() and deny_write_access(): one sign at a time. */
 int inode_write_access(struct inode *inode, int who)
 {
-	unsigned long flags;
-	int ret = 0;
+	int count;
+	int seen;
 
 	if (!inode)
 		return 0;
-	flags = ir0_spin_lock_irqsave(&icache_lock);
-	if (who > 0 ? inode->i_writecount < 0 : inode->i_writecount > 0)
-		ret = -ETXTBSY;
-	else
-		inode->i_writecount += who;
-	ir0_spin_unlock_irqrestore(&icache_lock, flags);
-	return ret;
+	count = atomic_read(&inode->i_writecount);
+	while (who > 0 ? count >= 0 : count <= 0)
+	{
+		seen = atomic_cmpxchg(&inode->i_writecount, count, count + who);
+		if (seen == count)
+			return 0;
+		count = seen;
+	}
+	return -ETXTBSY;
 }
 
 void inode_write_access_put(struct inode *inode, int who)
 {
-	unsigned long flags;
-
-	if (!inode)
-		return;
-	flags = ir0_spin_lock_irqsave(&icache_lock);
-	inode->i_writecount -= who;
-	ir0_spin_unlock_irqrestore(&icache_lock, flags);
+	if (inode)
+		atomic_add(-who, &inode->i_writecount);
 }
 
 /* icache_lock held. Files without a name keep their filesystem writable. */
@@ -327,7 +317,7 @@ int inode_sb_busy(struct super_block *sb)
 	for (i = 0; i < ICACHE_BUCKETS && !busy; i++)
 	{
 		for (inode = icache[i]; inode && !busy; inode = inode->i_next)
-			busy = inode->i_sb == sb && inode->i_writecount > 0;
+			busy = inode->i_sb == sb && atomic_read(&inode->i_writecount) > 0;
 	}
 	ir0_spin_unlock_irqrestore(&icache_lock, flags);
 	return busy;
@@ -335,15 +325,7 @@ int inode_sb_busy(struct super_block *sb)
 
 int inode_text_busy(struct inode *inode)
 {
-	unsigned long flags;
-	int busy;
-
-	if (!inode)
-		return 0;
-	flags = ir0_spin_lock_irqsave(&icache_lock);
-	busy = inode->i_writecount < 0;
-	ir0_spin_unlock_irqrestore(&icache_lock, flags);
-	return busy;
+	return inode && atomic_read(&inode->i_writecount) < 0;
 }
 
 struct inode *inode_orphan(struct super_block *sb, ino_t ino)

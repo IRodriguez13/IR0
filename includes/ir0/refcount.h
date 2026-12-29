@@ -74,6 +74,25 @@ static inline bool refcount_dec_if_one(refcount_t *r)
 	return atomic_cmpxchg(&r->refs, 1, 0) == 1;
 }
 
+/*
+ * Drop a reference that is not the last one (Linux refcount_dec_not_one()):
+ * false, and nothing dropped, when it is.
+ */
+static inline bool refcount_dec_not_one(refcount_t *r)
+{
+	int refs = atomic_read(&r->refs);
+
+	while (refs > 1)
+	{
+		int seen = atomic_cmpxchg(&r->refs, refs, refs - 1);
+
+		if (seen == refs)
+			return true;
+		refs = seen;
+	}
+	return false;
+}
+
 /* Fully ordered; true when this call dropped the last reference. */
 static inline bool refcount_dec_and_test(refcount_t *r)
 {
