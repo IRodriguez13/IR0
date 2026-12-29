@@ -43,15 +43,14 @@ VFS moves to it.
 
 1. `iget(fs, ino)` returns the cached inode with one more reference, or a
    new one. `iput()` drops a reference.
-2. `vfs_open()` resolves the name and takes the inode reference inside one
-   fs-op critical section, so no unlink can free the file in between.
+2. A looked-up name is a referenced dentry, which holds its inode, so no
+   unlink frees the file between the walk of `vfs_open()` and its `ihold()`.
 3. Unlink and rename-over drop a name. When the backend's link count
    reaches 0 it calls `inode_orphan(fs, ino)`: if the VFS holds the inode,
    the inode is marked orphan and the backend keeps its blocks; otherwise
    the backend frees them at once, as before.
-4. The last `iput()` of an orphan calls `s_op->evict_inode(ino)`, under the
-   fs-op lock, which frees the on-disk inode and its blocks (Linux
-   `evict()` with `i_nlink == 0`). No orphan list is written to disk: a
+4. The last `iput()` of an orphan calls `s_op->evict_inode(ino)`, which frees
+   the on-disk inode and its blocks (Linux `evict()` with `i_nlink == 0`). No orphan list is written to disk: a
    crash with an open unlinked file leaks the inode until fsck, as on
    ext2 without the orphan feature.
 5. The page cache of an inode holds a reference, so a mapped file outlives
@@ -59,8 +58,9 @@ VFS moves to it.
 
 ## Path walk (`fs/vfs_namei.c`)
 
-`vfs_path_walk()` resolves an absolute path component by component under
-the fs-op lock (Linux `link_path_walk()`):
+`vfs_path_walk()` resolves an absolute path component by component (Linux
+`link_path_walk()`). It holds the dentry and the mount it is at, and takes the
+lock of a directory only for a name that is not cached:
 
 - a name comes from the dentry cache, else from `i_op->lookup` and is
   cached, positive or negative; at most `DCACHE_MAX` hashed dentries
@@ -103,14 +103,23 @@ reached, never a lexical cut of the name.
 | Structure | Guard |
 |-----------|-------|
 | inode hash, `i_count`, `i_state` | `icache_lock` (spinlock, IRQ-safe, never held across I/O) |
-| backend data reached through an inode | the fs-op lock (`vfs_fs_op_acquire`) |
+| data and size of a file | its `i_data_sem`: shared to read, exclusive to change |
+| names of a directory | its `i_data_sem`: shared for `lookup` and `readdir`, exclusive to make, remove or move one |
+| attributes, and the check before their change | `i_mutex` (`inode_lock()`) |
+| what the files of a filesystem share | the filesystem's own locks, or the fs-op lock around each call without `inode_operations.own_locks` |
+| read-only or writable | `mnt_want_write()` counts writers in the mount and the superblock; a remount holds them off |
 | dentry hash, LRU, `d_count`, `d_flags` | `dcache_lock` (spinlock, IRQ-safe, never held across backend calls, `iput()` or `kmalloc()`) |
-| walk, mount table read, backend lookup | the fs-op lock (mount, bind and umount take it too) |
+| mount tables | `mount_lock` to read; a change also has the fs-op lock |
 | page cache list and frames | `filemap_lock`, plus the fs-op lock across backend I/O |
 | `inode->i_pipe`, pipe end counts | `pipe_lock` (spinlock; `ihold`/`iput` outside it) |
 
-Order: fs-op lock, then `icache_lock`, `dcache_lock` or `filemap_lock`;
-the spinlocks are never nested. `evict` runs with only the fs-op lock held. The new
+Order: `i_mutex` of a file, `mmap_lock`, the fs-op lock, `i_data_sem` (a
+directory before those below it), the filesystem's own, then `icache_lock`,
+`dcache_lock` or `filemap_lock`; the spinlocks are never nested. A rename
+between two directories takes `s_vfs_rename_mutex` first, then the ancestor
+before the other. With a directory locked nothing takes the fs-op lock, drops
+the last reference to an inode or a mount, or tells inotify: that waits for
+the unlock (`vfs_name_unlock()`). `evict` runs with no directory locked. The new
 globals are rows of `tests/tools/smp_entry_gate/global_state.tsv` (SMP-0).
 
 ## Migration

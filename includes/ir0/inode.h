@@ -108,8 +108,9 @@ struct inode
  * The inode of the file @st describes on @sb, which has inode operations,
  * with one more reference, or NULL. A new inode gets its backend state
  * from s_op->open_inode, for name @name of directory @dir (NULL: the root
- * of @sb), whose names are locked since @st was resolved. st_ino 0 is a file with no number (Linux new_inode()
- * for proc's pid entries): every call makes a new inode, never cached.
+ * of @sb), whose names are locked since @st was resolved. st_ino 0 is a file
+ * with no number (Linux new_inode() for proc's pid entries): every call makes
+ * a new inode, never cached.
  */
 struct inode *iget(struct super_block *sb, struct inode *dir, const char *name,
 		   const stat_t *st);
@@ -165,8 +166,9 @@ int inode_text_busy(struct inode *inode);
  * Backend unlink: the link count of file @ino of @sb reached 0. Returns the
  * inode when the VFS still holds it: it leaves the cache, and the backend
  * keeps the file and its blocks until s_op->evict_inode(inode). Returns NULL when
- * the backend frees it now. Called under the fs-op lock, which keeps the
- * returned inode alive until it is released.
+ * the backend frees it now. The fs-op lock keeps the returned inode alive
+ * until it is released; without that lock (inode_operations.own_locks) only
+ * whether it is NULL counts.
  */
 struct inode *inode_orphan(struct super_block *sb, ino_t ino);
 /* Set then clear i_state bits of @inode (I_ORPHAN, I_LINKABLE). */
@@ -195,9 +197,9 @@ int inode_truncate(struct inode *inode, size_t length);
  * the cached pages of its mappings see the new size or the punched zeros.
  */
 int inode_fallocate(struct inode *inode, int mode, uint64_t offset, uint64_t len);
-/* i_op->setattr under the fs-op lock; -ENOSYS when the backend has none. */
+/* i_op->setattr; -ENOSYS when the backend has none. inode_lock() held. */
 int inode_setattr(struct inode *inode, const struct iattr *ia);
-/* The xattr hooks under the fs-op lock; -EOPNOTSUPP without them. */
+/* The xattr hooks; -EOPNOTSUPP without them. To change one, inode_lock(). */
 int inode_setxattr(struct inode *inode, const char *name, const void *value,
 		   size_t size, int flags);
 ssize_t inode_getxattr(struct inode *inode, const char *name, void *value,

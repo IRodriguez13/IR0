@@ -150,7 +150,7 @@ struct inode *iget(struct super_block *sb, struct inode *dir, const char *name,
 		kfree(fresh);
 		return inode;
 	}
-	/* Backend per-file state; the fs-op lock keeps the key unclaimed. */
+	/* Backend per-file state: the names of @dir are locked, the file stays. */
 	if (sb->s_op->open_inode &&
 	    sb->s_op->open_inode(fresh, dir, name) != 0)
 	{

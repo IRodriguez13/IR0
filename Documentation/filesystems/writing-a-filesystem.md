@@ -99,9 +99,13 @@ by path with the helpers of `<ir0/libfs.h>`: `simple_name_lookup`,
 - Disk: `<ir0/blockdev.h>` through the buffer cache, `<ir0/buffer.h>`.
 - Memory: `kmalloc()` for structures; `mm_alloc_frame(GFP_NOFS)` for pages, so
   that reclaim does not come back into a filesystem.
-- Locks: the VFS holds the fs-op lock over a call unless the contract says
-  otherwise. That lock is going to be one of each inode, so do not rely on it
-  to protect state that several files share: give that state its own lock.
+- Locks: set `own_locks` in the inode operations and in the I/O operations. The
+  VFS then holds only the `i_data_sem` of the directory whose names change, or
+  of the file whose data does, so give what several files share a lock of its
+  own: free space, link counts, an index in memory. Two calls can be about the
+  same file under two names. Without `own_locks` each call also has the global
+  fs-op lock, which is slow and on its way out. `smp_link_storm`,
+  `smp_tree_storm` and `smp_fs_scale` are the cases to pass.
 - Not syscalls, `copy_to_user()`, the current process, nor another filesystem.
   `make arch-guard` fails on a reference to another one.
 
