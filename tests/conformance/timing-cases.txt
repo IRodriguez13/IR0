@@ -1,11 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Cases that check a duration against a bound. A full gate run that misses
-# only such bounds runs them once more alone on a fresh guest
-# (tests/tools/ir0_conformance.py retry_timing_cases): a busy host slows a guest
-# without the kernel being slow. A case that fails alone too is a regression.
+# Cases that check a duration, or how much was done in one, against a bound. A
+# busy host slows a guest without the kernel being slow, so the gate leaves them
+# out of its suites (CONF_TIMING=skip) and runs them after all else, alone
+# (CONF_TIMING=only, flag "last" of scripts/integrate/gates.tsv), with the same
+# bounds. A run by hand has them all, and gives those that miss their bound one
+# more try on a fresh guest. A case that looks for a race does not belong here:
+# load helps it. Give that one an end that does not depend on the host's speed.
 poll_pipe_latency
 socket_read_latency
 epoll_latency
 time_short_sleep_precision
 time_short_sleep_every_cpu
 smp_user_code_in_parallel
+time_posix_timer
+sched_fifo_before_others
+sched_rt_sysctl_obeyed
+sched_rttime_since_sleep

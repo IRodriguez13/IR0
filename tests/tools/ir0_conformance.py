@@ -564,11 +564,12 @@ def select_cases(patterns: str, cases_h: Path, ltp_dir: Path | None) -> list[str
 def judge_conformance(log: Path, baseline: Path | None, arch: str,
                       summary_path: Path | None, strict: bool,
                       cases_h: Path = DEFAULT_CASES, cpus: int = 1,
-                      only: list[str] | None = None) -> int:
+                      only: list[str] | None = None, timing: str = "all") -> int:
     parsed = parse_conformance(log)
     expected = read_baseline(baseline, cpus)
     cases = parsed["cases"]
-    # A filtered run answers for its selection only, and says so.
+    # A filtered run answers for its selection only, and says so (@timing: a half
+    # of the gate, not a selection by hand).
     ignored = [n for n in parsed["order"] if only is not None and n not in only]
     unmarked = only is not None and not log_says(log, CONF_FILTERED)
     wanted = only if only is not None else known_cases(cases_h)
@@ -600,7 +601,7 @@ def judge_conformance(log: Path, baseline: Path | None, arch: str,
     # A baseline line is stale when its case exists nowhere: a run of a subset
     # (--cases) leaves the others out without making them stale.
     universe = set(cases) | set(known_cases()) | {f"ksft_{n}" for n in ksft_names()}
-    stale = [] if only is not None else sorted(n for n in expected if n not in universe)
+    stale = sorted(n for n in expected if n not in universe)
     result = {
         "arch": arch,
         "log": str(log),
@@ -645,7 +646,9 @@ def judge_conformance(log: Path, baseline: Path | None, arch: str,
         print(f"  OUTSIDE FILTER {name}: the guest ran a case it was not given")
     if unmarked:
         print("ir0-conformance: the guest did not take the filter", file=sys.stderr)
-    if only is not None:
+    if timing != "all":
+        print(f"ir0-conformance: timing cases: {timing} ({len(only)} cases)")
+    elif only is not None:
         print(f"ir0-conformance: FILTERED run, {len(only)} of {len(known_cases(cases_h))} "
               "cases: not a gate result")
     if summary_path:
@@ -672,6 +675,16 @@ def read_timing_cases() -> set[str]:
         if body:
             names.add(body)
     return names
+
+
+def split_timing_cases(names: list[str], which: str) -> list[str]:
+    """What of @names is left with --timing @which."""
+    timing = read_timing_cases()
+    unknown = sorted(timing - set(names))
+    if unknown:
+        raise SystemExit(f"ir0-conformance: {TIMING_CASES.name}: no such case: "
+                         f"{', '.join(unknown)}")
+    return [n for n in names if (n in timing) == (which == "only")]
 
 
 def retry_timing_cases(args, log: Path, baseline: Path | None,
@@ -892,11 +905,14 @@ def shard_cases(names: list[str], arch: str, shards: int) -> list[list[str]]:
     return [[n for n in names if owner[n] == k] for k in range(shards)]
 
 
-def run_shards(args: argparse.Namespace, log: Path) -> int:
-    """The whole suite in args.shards guests at once, one shard each, its
-    log log.shard<k>; the logs end up one after the other in @log."""
-    ltp = Path(args.ltp_dir) if args.ltp_dir else None
-    names = select_cases("*", Path(args.cases), ltp)
+def run_shards(args: argparse.Namespace, log: Path,
+               names: list[str] | None) -> int:
+    """The whole suite, or @names of it, in args.shards guests at once, one
+    shard each, its log log.shard<k>; the logs end up one after the other in
+    @log."""
+    if names is None:
+        ltp = Path(args.ltp_dir) if args.ltp_dir else None
+        names = select_cases("*", Path(args.cases), ltp)
     jobs = []
     for k, part in enumerate(shard_cases(names, args.arch, args.shards)):
         fd, name = tempfile.mkstemp(prefix="ir0-conf-shard.", dir=os.environ.get("TMPDIR"))
@@ -977,6 +993,9 @@ def main() -> int:
             # The whole suite on N guests at once (a run without --only or
             # --done); the verdict is the one of a single run.
             p.add_argument("--shards", type=int, default=1)
+            # The cases of timing-cases.txt: with the rest, left out, or alone.
+            p.add_argument("--timing", choices=("all", "skip", "only"),
+                           default="all")
     p = sub.add_parser("ltp-build")
     p.add_argument("--ltp-src", required=True)
     p.add_argument("--cases", required=True)
@@ -992,9 +1011,16 @@ def main() -> int:
     summary = Path(args.summary) if args.summary else None
     only = None
     args.only_file = None
-    if args.only:
+    timing = getattr(args, "timing", "all")
+    if args.only and timing != "all":
+        raise SystemExit("ir0-conformance: --only or --timing, not both")
+    if args.only or timing != "all":
         ltp = Path(args.ltp_dir) if getattr(args, "ltp_dir", "") else None
-        only = select_cases(args.only, Path(args.cases), ltp)
+        only = select_cases(args.only or "*", Path(args.cases), ltp)
+        if timing != "all":
+            only = split_timing_cases(only, timing)
+            if not getattr(args, "ksft_dir", ""):
+                only = [n for n in only if not n.startswith("ksft_")]
         if args.cmd == "run":
             fd, name = tempfile.mkstemp(prefix="ir0-conf-only.", dir=os.environ.get("TMPDIR"))
             with os.fdopen(fd, "w") as fp:
@@ -1005,8 +1031,8 @@ def main() -> int:
         print(f"ir0-conformance: smoke until {args.done!r} rc={rc} log={log}")
         return rc
     if (args.cmd == "run" and args.mode == "conformance" and args.shards > 1 and
-            only is None):
-        rc = run_shards(args, log)
+            not args.only and timing != "only"):
+        rc = run_shards(args, log, only)
         if rc != 0 or not log.is_file():
             return 1
     elif args.cmd == "run":
@@ -1028,7 +1054,7 @@ def main() -> int:
         return judge_workload(log, args.arch, summary)
     baseline = Path(args.baseline) if args.baseline else None
     rc = judge_conformance(log, baseline, args.arch, summary, args.strict,
-                           Path(args.cases), args.smp, only)
+                           Path(args.cases), args.smp, only, timing)
     if rc != 0 and args.cmd == "run" and only is None and summary:
         rc = retry_timing_cases(args, log, baseline, summary)
     return rc

@@ -2936,6 +2936,7 @@ int smp_fs_scale(void)
 
 #define STORM_MS 600
 #define STORM_DETACH 2 /* MNT_DETACH */
+#define STORM_MOUNTS 11
 
 /* One look at the mounts from the side: the errors a mount or umount explains. */
 static int mount_storm_look(int turn, long fd)
@@ -3014,7 +3015,9 @@ int smp_mount_storm(void)
 		}
 	}
 	end = rt_now_ms() + STORM_MS;
-	while (rt_now_ms() < end)
+	/* A slow host does the same turns, in more time. */
+	while (rt_now_ms() < end ||
+	       (mounts < STORM_MOUNTS && rt_now_ms() < end + WAIT_MS))
 	{
 		long ret;
 
@@ -3034,7 +3037,7 @@ int smp_mount_storm(void)
 		EXPECT(conf_child_status(pids[i], &status, WAIT_MS), pids[i]);
 		EXPECT(status, 0);
 	}
-	CHECK(mounts > 10);
+	CHECK(mounts >= STORM_MOUNTS);
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }

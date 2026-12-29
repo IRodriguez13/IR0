@@ -33,8 +33,12 @@ CONF_ONLY ?=
 # cases on a shared host, so arm64 stays on one.
 CONF_SHARDS ?= 2
 CONF_SHARDS_ARM64 ?= 1
-CONF_ONLY_ARG := $(if $(strip $(CONF_ONLY)),--only "$(CONF_ONLY)")
-CONF_DONE_NOTE = $(if $(strip $(CONF_ONLY)),FILTERED to $(CONF_ONLY): not a gate result,no regressions against the baseline)
+# CONF_TIMING=skip|only: without the cases of tests/conformance/timing-cases.txt,
+# or only those. The gate does both, the second when nothing else runs.
+CONF_ONLY_ARG := $(if $(strip $(CONF_ONLY)),--only "$(CONF_ONLY)")$(if $(strip $(CONF_TIMING)), --timing $(CONF_TIMING))
+# What the tty cases left on the serial line, in a run that has them.
+CONF_ONLCR_CHECK = $(if $(strip $(CONF_ONLY))$(filter only,$(CONF_TIMING)),true,python3 $(KERNEL_ROOT)/scripts/tty_serial_onlcr.py)
+CONF_DONE_NOTE = $(if $(strip $(CONF_ONLY)),FILTERED to $(CONF_ONLY): not a gate result,no regressions against the baseline$(if $(strip $(CONF_TIMING)),; timing cases: $(CONF_TIMING)))
 LTP_CC_X86 ?= x86_64-linux-musl-gcc
 
 .PHONY: ir0-conformance-x86 ir0-conformance-hosted ir0-conformance-x86-minix-root \
@@ -86,7 +90,7 @@ ir0-conformance-x86: kernel-x64-conformance.iso ksft-suite-x86 \
 		--shards $(CONF_SHARDS) \
 		--cpu "$(QEMU_CPU)" $${ltp:+--ltp-dir "$$ltp"} \
 		--ksft-dir $(KERNEL_ROOT)/build/selftests/x86_64
-	@python3 $(KERNEL_ROOT)/scripts/tty_serial_onlcr.py $(HOST_TMP)/ir0-conformance-x86.log
+	@$(CONF_ONLCR_CHECK) $(HOST_TMP)/ir0-conformance-x86.log
 	@echo "✓ ir0-conformance-x86 ($(CONF_DONE_NOTE))"
 
 # virtio-vga-gl with a headless EGL display: GETPARAM 3D_FEATURES is 1.
@@ -137,7 +141,7 @@ ir0-conformance-arm64: kernel-arm64-product.bin ksft-suite-arm64 \
 		--summary $(HOST_TMP)/ir0-conformance-arm64.json --smp $(QEMU_SMP) \
 		--shards $(CONF_SHARDS_ARM64) \
 		--ksft-dir $(KERNEL_ROOT)/build/selftests/arm64
-	@python3 $(KERNEL_ROOT)/scripts/tty_serial_onlcr.py $(HOST_TMP)/ir0-conformance-arm64.log
+	@$(CONF_ONLCR_CHECK) $(HOST_TMP)/ir0-conformance-arm64.log
 	@echo "✓ ir0-conformance-arm64 ($(CONF_DONE_NOTE))"
 
 ir0-conformance: ir0-conformance-x86 ir0-conformance-arm64

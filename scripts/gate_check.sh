@@ -80,7 +80,7 @@ touch "$PASSED"
 # (PARALLEL_JOBS, IR0_JOB_RAM_MB).
 unset MAKEFLAGS MFLAGS MAKELEVEL
 # A gate is the whole suite: a filter left in the environment never applies.
-unset CONF_ONLY
+unset CONF_ONLY CONF_TIMING
 
 LANES=$(git -C "$REPO" show "$TIP:scripts/integrate/gates.tsv" |
 	awk -F'\t' '!/^#/ && NF >= 5 {print $2}' | awk '!seen[$0]++')
@@ -135,6 +135,24 @@ run_gate() {
 # TMPDIR (QEMU lock and disks) and summary. Stops at its first failure, or
 # when another lane failed. A gate flagged par starts in the background and
 # the lane goes on with the next gate; the lane ends when its par gates end.
+# The gates flagged "last", in order, when the lanes have ended.
+run_last() {
+	local name lane tiers flags args key wt ht sum
+	while IFS=$'\t' read -r name lane tiers flags args; do
+		case "$name" in ''|'#'*) continue ;; esac
+		case ",$flags," in *,last,*) ;; *) continue ;; esac
+		case ",$tiers," in *",$GATES,"*) ;; *) continue ;; esac
+		wt=$OUT/wt-$lane ht=$OUT/tmp-$lane sum=$OUT/summary-$lane.txt
+		key="$TREE $GATES $name $args"
+		if grep -qxF "$key" "$PASSED"; then
+			echo "$name rc=0 secs=0 cached(same tree)" >> "$sum"
+			continue
+		fi
+		run_gate "$lane" "$wt" "$ht" "$sum" "$name" "$flags" \
+			"${args//\{J\}/$NPROC}" "$key" || return 1
+	done < <(git -C "$REPO" show "$TIP:scripts/integrate/gates.tsv")
+}
+
 run_lane() {
 	local lane=$1 wt=$OUT/wt-$lane ht=$OUT/tmp-$lane sum=$OUT/summary-$lane.txt
 	local name lanecol tiers flags args key cmd par="" pid rc=0
@@ -146,6 +164,7 @@ run_lane() {
 		case "$name" in ''|'#'*) continue ;; esac
 		[ "$lanecol" = "$lane" ] || continue
 		case ",$tiers," in *",$GATES,"*) ;; *) continue ;; esac
+		case ",$flags," in *,last,*) continue ;; esac
 		[ ! -e "$FAILED" ] || break
 		key="$TREE $GATES $name $args"
 		if grep -qxF "$key" "$PASSED"; then
@@ -193,6 +212,7 @@ done
 for pid in $pids; do
 	wait "$pid"
 done
+[ -e "$FAILED" ] || run_last
 for lane in $LANES; do
 	sed "s/^/$lane: /" "$OUT/summary-$lane.txt" >> "$SUMMARY"
 done

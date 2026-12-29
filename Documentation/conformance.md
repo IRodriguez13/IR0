@@ -44,6 +44,12 @@ case, a guest that ignores the selection or runs a case outside it fails the
 run. `scripts/gate_check.sh` clears `CONF_ONLY`: a gate is always the whole
 suite.
 
+The cases of `tests/conformance/timing-cases.txt` check a duration against a
+bound, which a busy host misses without the kernel being slow. The gate runs
+the suite without them (`CONF_TIMING=skip`) and then, when all its lanes have
+ended, those alone (`CONF_TIMING=only`), with the same bounds. A run by hand
+has them all. A case that looks for a race stays in the suite: load helps it.
+
 | Output | Where |
 |--------|-------|
 | Serial log | `$(HOST_TMP)/ir0-conformance-<isa>.log`, `ir0-fuzz-<isa>-s<seed>.log` |
