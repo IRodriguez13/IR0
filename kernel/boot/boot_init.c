@@ -402,6 +402,7 @@ static void handoff_init_loaded(void *context, long init_pid)
 	buffer_init();
 	filemap_init();
 	vmscan_init();
+	kswapd_init();
 #if CONFIG_ENABLE_NETWORKING
 	net_rx_start();
 	ip_auto_config();

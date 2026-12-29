@@ -1262,9 +1262,20 @@ int filemap_read(struct inode *inode, struct iov_iter *to, off_t offset,
 	return 0;
 }
 
+/* Files lack so much that who adds to it waits for the disk. */
+static bool fm_too_dirty(void)
+{
+	return nr_dirty_file_pages() > pmm_total_frames() / FM_DIRTY_SHARE;
+}
+
+void filemap_balance_dirty(void)
+{
+	if (fm_too_dirty())
+		filemap_writeback_all();
+}
+
 bool filemap_write_begin(struct inode *inode)
 {
-	const uint64_t most = pmm_total_frames() / FM_DIRTY_SHARE;
 	struct filemap *fm;
 	int ret;
 
@@ -1272,10 +1283,9 @@ bool filemap_write_begin(struct inode *inode)
 	    (inode->i_sb->s_flags & SB_NOCACHE))
 		return false;
 	/* Who dirties them waits for the disk: its file first. */
-	if (nr_dirty_file_pages() > most)
+	if (fm_too_dirty())
 		(void)filemap_writeback(inode);
-	if (nr_dirty_file_pages() > most)
-		filemap_writeback_all();
+	filemap_balance_dirty();
 	if (!mm_cache_may_grow())
 		return false;
 	mutex_lock(&inode->i_map_mutex);

@@ -93,6 +93,7 @@ int mm_cache_may_grow(void)
 	size_t total;
 	size_t free;
 
+	wakeup_kswapd();
 	pmm_stats(&total, NULL, &free);
 	return free > total / MM_CACHE_FREE_SHARE;
 }
@@ -123,6 +124,7 @@ uintptr_t mm_alloc_frame(gfp_t gfp)
 	process_t *cur = process_get_current();
 	uintptr_t frame = 0;
 
+	wakeup_kswapd();
 	if ((gfp & __GFP_HIGH) || !mm_frames_at_reserve())
 		frame = pmm_alloc_frame();
 	if (frame != 0 || !(gfp & __GFP_DIRECT_RECLAIM))

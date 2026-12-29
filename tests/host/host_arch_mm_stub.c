@@ -97,6 +97,11 @@ int fatal_signal_pending(struct process *p)
 	return 0;
 }
 
+/* No thread frees memory here. */
+void wakeup_kswapd(void)
+{
+}
+
 /* Nobody to kill: an allocation fails once reclaim frees nothing. */
 int oom_handle_alloc_failure(struct process *current, const char *site)
 {

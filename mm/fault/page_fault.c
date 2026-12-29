@@ -12,6 +12,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/filemap.h>
 #include <ir0/cpu.h>
 #include <ir0/oom.h>
 #include <ir0/oops.h>
@@ -131,6 +132,8 @@ void mm_page_fault_handle(const struct page_fault_info *info, void *irq_frame)
 		result = pf_user_resolve(info, current, fault_addr);
 		mapped = find_vma(current, (uintptr_t)fault_addr) != NULL;
 		mmap_read_unlock(current->mm);
+		if (info->write && result == PF_DONE)
+			filemap_balance_dirty();
 	}
 	/*
 	 * Linux __alloc_pages_slowpath: reclaim, then at most one kill. 0 means

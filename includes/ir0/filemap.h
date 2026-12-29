@@ -53,6 +53,11 @@ int filemap_read(struct inode *inode, struct iov_iter *to, off_t offset,
  */
 int filemap_writeback(struct inode *inode);
 void filemap_writeback_all(void);
+/*
+ * After a store through a mapping: wait for the disk when files lack too much
+ * (Linux balance_dirty_pages()). No lock held.
+ */
+void filemap_balance_dirty(void);
 
 /*
  * write(2) to the cache: the file gets its blocks, size and times now, and the

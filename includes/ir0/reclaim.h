@@ -59,5 +59,9 @@ void mm_page_out_range(struct mm_struct *mm, struct mmap_region *vma,
 /* Register the reclaim of memory that programs have mapped: after the caches. */
 void vmscan_init(void);
 
+/* The thread that frees memory when little is left, and its wake if so. */
+void kswapd_init(void);
+void wakeup_kswapd(void);
+
 /* Give back all of every cache whose drop bit is in @mask: the pages freed. */
 uint64_t mm_drop_caches(unsigned int mask);
