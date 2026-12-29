@@ -29,3 +29,37 @@ static inline void __clear_bit(unsigned long nr, unsigned long *addr)
 {
 	addr[BIT_WORD(nr)] &= ~BIT_MASK(nr);
 }
+
+/* The first bit of @size at @from or after of @addr ^ @invert; @size: none. */
+static inline unsigned long __find_next_bit(const unsigned long *addr, unsigned long size,
+					    unsigned long from, unsigned long invert)
+{
+	unsigned long word;
+	unsigned long i;
+
+	if (from >= size)
+		return size;
+	i = BIT_WORD(from);
+	word = (addr[i] ^ invert) & (~0UL << (from % BITS_PER_LONG));
+	while (!word)
+	{
+		if (++i * BITS_PER_LONG >= size)
+			return size;
+		word = addr[i] ^ invert;
+	}
+	from = i * BITS_PER_LONG + (unsigned long)__builtin_ctzl(word);
+	return from < size ? from : size;
+}
+
+/* The first bit set, or clear, of @size at @from or after; @size: none. */
+static inline unsigned long find_next_bit(const unsigned long *addr, unsigned long size,
+					  unsigned long from)
+{
+	return __find_next_bit(addr, size, from, 0);
+}
+
+static inline unsigned long find_next_zero_bit(const unsigned long *addr, unsigned long size,
+					       unsigned long from)
+{
+	return __find_next_bit(addr, size, from, ~0UL);
+}

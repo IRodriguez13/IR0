@@ -20,6 +20,7 @@
 #include <ir0/kmem.h>
 #include <ir0/process.h>
 #include <ir0/tty.h>
+#include <ir0/vmalloc.h>
 #include <string.h>
 
 /*
@@ -35,65 +36,124 @@ int files_struct_live(const files_struct_t *f)
 	return 1;
 }
 
+unsigned int sysctl_nr_open = 1024 * 1024;
+
+/* An empty table of @nr slots, a power of two of at least a long of bits. */
+static struct fdtable *alloc_fdtable(unsigned int nr)
+{
+	size_t words = nr / BITS_PER_LONG;
+	size_t full = BITS_TO_LONGS(words);
+	struct fdtable *fdt = kvzalloc(sizeof(*fdt) + nr * sizeof(*fdt->fd) +
+				       (2 * words + full) * sizeof(long));
+
+	if (!fdt)
+		return NULL;
+	fdt->max_fds = nr;
+	fdt->fd = (struct file **)(fdt + 1);
+	fdt->open_fds = (unsigned long *)(fdt->fd + nr);
+	fdt->close_on_exec = fdt->open_fds + words;
+	fdt->full_fds_bits = fdt->close_on_exec + words;
+	return fdt;
+}
+
+/* The slots of a table that has @fd (Linux alloc_fdtable()). */
+static unsigned int fdtable_size(unsigned int fd)
+{
+	unsigned int nr = BITS_PER_LONG;
+
+	while (nr <= fd)
+		nr *= 2;
+	return nr;
+}
+
 files_struct_t *files_create(void)
 {
 	files_struct_t *f = kmalloc(sizeof(*f));
-	fd_entry_t *table;
 
 	if (!f)
 		return NULL;
-	table = kcalloc((size_t)IR0_FD_INITIAL, sizeof(*table));
-	if (!table)
+	memset(f, 0, sizeof(*f));
+	f->fdt = alloc_fdtable(BITS_PER_LONG);
+	if (!f->fdt)
 	{
 		kfree(f);
 		return NULL;
 	}
-	memset(f, 0, sizeof(*f));
 	f->magic = IR0_FILES_MAGIC;
 	refcount_set(&f->refcount, 1);
 	f->lock = (ir0_spinlock_t)IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
-	f->max_fds = IR0_FD_INITIAL;
-	f->fd_table = table;
 	return f;
 }
 
-int files_grow(files_struct_t *f, int min_span, int limit)
+/* Free @fdt, which fget() may still be reading. */
+static void retire_fdtable(struct fdtable *fdt)
 {
-	int n;
-	fd_entry_t *neu;
-	fd_entry_t *stale;
+	if (!is_vmalloc_addr(fdt))
+	{
+		kfree_rcu(fdt, rcu);
+		return;
+	}
+	/* What RCU calls back cannot unmap. So large a table seldom grows. */
+	synchronize_rcu();
+	kvfree(fdt);
+}
+
+/* Linux copy_fdtable(), with the lock of the table that has @from. */
+static void copy_fdtable(struct fdtable *to, const struct fdtable *from)
+{
+	size_t words = from->max_fds / BITS_PER_LONG;
+
+	memcpy(to->fd, from->fd, from->max_fds * sizeof(*to->fd));
+	memcpy(to->open_fds, from->open_fds, words * sizeof(long));
+	memcpy(to->close_on_exec, from->close_on_exec, words * sizeof(long));
+	memcpy(to->full_fds_bits, from->full_fds_bits, BITS_TO_LONGS(words) * sizeof(long));
+}
+
+int expand_files(files_struct_t *f, unsigned int fd)
+{
+	unsigned int limit = READ_ONCE(sysctl_nr_open);
+	struct fdtable *neu;
+	struct fdtable *stale;
 	unsigned long flags;
+	unsigned int nr;
 
-	if (limit > IR0_NOFILE_CEILING)
-		limit = IR0_NOFILE_CEILING;
-	if (min_span > limit)
-		return -EMFILE;
-	if (f->max_fds >= min_span)
+	/* Only grows: what is seen without the lock holds. */
+	if (fd < files_max_fds(f))
 		return 0;
-
-	for (n = IR0_FD_INITIAL; n < min_span; n *= 2)
-		;
-	if (n > limit)
-		n = limit;
-	neu = kcalloc((size_t)n, sizeof(*neu));
+	if (fd >= limit)
+		return -EMFILE;
+	nr = fdtable_size(fd);
+	if (nr > limit)
+		nr = limit & -(unsigned int)BITS_PER_LONG;
+	if (fd >= nr)
+		return -EMFILE;
+	neu = alloc_fdtable(nr);
 	if (!neu)
 		return -ENOMEM;
 	flags = ir0_spin_lock_irqsave(&f->lock);
-	if (f->max_fds >= n)
+	stale = f->fdt;
+	if (stale->max_fds >= nr)
 	{
 		/* Another thread grew it meanwhile. */
-		stale = neu;
+		ir0_spin_unlock_irqrestore(&f->lock, flags);
+		kvfree(neu);
+		return 0;
 	}
-	else
-	{
-		stale = f->fd_table;
-		memcpy(neu, stale, sizeof(*neu) * (size_t)f->max_fds);
-		f->fd_table = neu;
-		f->max_fds = n;
-	}
+	copy_fdtable(neu, stale);
+	rcu_assign_pointer(f->fdt, neu);
 	ir0_spin_unlock_irqrestore(&f->lock, flags);
-	kfree(stale);
+	retire_fdtable(stale);
 	return 0;
+}
+
+unsigned int files_max_fds(files_struct_t *f)
+{
+	unsigned int nr;
+
+	rcu_read_lock();
+	nr = rcu_dereference(f->fdt)->max_fds;
+	rcu_read_unlock();
+	return nr;
 }
 
 files_struct_t *files_get(files_struct_t *f)
@@ -115,8 +175,9 @@ void files_put(files_struct_t *f)
 	for (fd = files_next_fd(f, 0); fd >= 0; fd = files_next_fd(f, fd + 1))
 		(void)files_close_fd(f, fd);
 	f->magic = IR0_FILES_MAGIC_DEAD;
-	kfree(f->fd_table);
-	f->fd_table = NULL;
+	/* A reader of the table has a reference to @f. */
+	kvfree(f->fdt);
+	f->fdt = NULL;
 	kfree(f);
 }
 
@@ -160,40 +221,50 @@ void process_init_fd_table(process_t *p)
 	console = console_file_open();
 	if (console)
 	{
-		f->fd_table[0].file = console;
-		f->fd_table[1].file = get_file(console);
-		f->fd_table[2].file = get_file(console);
+		f->fdt->fd[0] = console;
+		f->fdt->fd[1] = get_file(console);
+		f->fdt->fd[2] = get_file(console);
+		f->fdt->open_fds[0] = 7;
+		f->next_fd = 3;
 	}
 	process_files_bind(p, f);
+}
+
+/* With the lock: the first of @fdt with a file at @fd or after, or max_fds. */
+static unsigned int next_open(const struct fdtable *fdt, unsigned int fd)
+{
+	do
+		fd = (unsigned int)find_next_bit(fdt->open_fds, fdt->max_fds, fd);
+	while (fd < fdt->max_fds && !fdt->fd[fd] && ++fd);
+	return fd;
 }
 
 int files_next_fd(files_struct_t *f, int from)
 {
 	unsigned long flags = ir0_spin_lock_irqsave(&f->lock);
-	int fd;
+	unsigned int fd = next_open(f->fdt, (unsigned int)from);
+	int ret = fd < f->fdt->max_fds ? (int)fd : -1;
 
-	for (fd = from; fd < f->max_fds && !f->fd_table[fd].file; fd++)
-		;
-	if (fd >= f->max_fds)
-		fd = -1;
 	ir0_spin_unlock_irqrestore(&f->lock, flags);
-	return fd;
+	return ret;
 }
 
 void files_count(process_t *p, uint64_t *open, uint64_t *pipes)
 {
 	unsigned long task_flags = task_lock(p);
 	files_struct_t *f = p->files;
+	const struct fdtable *fdt;
 	unsigned long flags;
-	int fd;
+	unsigned int fd;
 
 	if (files_struct_live(f))
 	{
 		flags = ir0_spin_lock_irqsave(&f->lock);
-		for (fd = 0; fd < f->max_fds; fd++)
+		fdt = f->fdt;
+		for (fd = next_open(fdt, 0); fd < fdt->max_fds; fd = next_open(fdt, fd + 1))
 		{
-			*open += f->fd_table[fd].file != NULL;
-			*pipes += file_is(f->fd_table[fd].file, FILE_PIPE);
+			*open += 1;
+			*pipes += file_is(fdt->fd[fd], FILE_PIPE);
 		}
 		ir0_spin_unlock_irqrestore(&f->lock, flags);
 	}
@@ -204,16 +275,19 @@ int32_t files_async_owner(process_t *p, uint32_t device_id)
 {
 	unsigned long task_flags = task_lock(p);
 	files_struct_t *files = p->files;
+	const struct fdtable *fdt;
 	unsigned long flags;
 	int32_t owner = 0;
-	int fd;
+	unsigned int fd;
 
 	if (files)
 	{
 		flags = ir0_spin_lock_irqsave(&files->lock);
-		for (fd = 0; fd < files->max_fds && !owner; fd++)
+		fdt = files->fdt;
+		for (fd = next_open(fdt, 0); fd < fdt->max_fds && !owner;
+		     fd = next_open(fdt, fd + 1))
 		{
-			const struct file *f = files->fd_table[fd].file;
+			const struct file *f = fdt->fd[fd];
 
 			if (file_is(f, FILE_DEVFS) && (f->flags & O_ASYNC) &&
 			    f->dev_node->entry.device_id == device_id)
@@ -225,6 +299,16 @@ int32_t files_async_owner(process_t *p, uint32_t device_id)
 	return owner;
 }
 
+/* The slots that a copy of @fdt needs (Linux sane_fdtable_size()). */
+static unsigned int used_fdtable_size(const struct fdtable *fdt)
+{
+	size_t word = fdt->max_fds / BITS_PER_LONG;
+
+	while (word > 1 && !fdt->open_fds[word - 1])
+		word--;
+	return fdtable_size((unsigned int)word * BITS_PER_LONG - 1);
+}
+
 /*
  * Linux dup_fd(): a table that names the same open files. One reserved by a
  * thread that is still opening it is closed in the copy.
@@ -232,29 +316,38 @@ int32_t files_async_owner(process_t *p, uint32_t device_id)
 static files_struct_t *dup_fd(files_struct_t *old)
 {
 	files_struct_t *f = files_create();
+	const struct fdtable *from;
+	struct fdtable *to;
 	unsigned long flags;
-	int fd;
+	unsigned int nr;
+	unsigned int fd;
 
 	if (!f)
 		return NULL;
 	for (;;)
 	{
-		if (files_grow(f, old->max_fds, IR0_NOFILE_CEILING) != 0)
-		{
-			files_put(f);
-			return NULL;
-		}
 		flags = ir0_spin_lock_irqsave(&old->lock);
-		if (old->max_fds <= f->max_fds)
+		nr = used_fdtable_size(old->fdt);
+		if (nr <= f->fdt->max_fds)
 			break;
 		ir0_spin_unlock_irqrestore(&old->lock, flags);
+		/* Nobody else has seen it. */
+		kvfree(f->fdt);
+		f->fdt = alloc_fdtable(nr);
+		if (!f->fdt)
+		{
+			kfree(f);
+			return NULL;
+		}
 	}
-	for (fd = 0; fd < old->max_fds; fd++)
+	from = old->fdt;
+	to = f->fdt;
+	for (fd = next_open(from, 0); fd < from->max_fds; fd = next_open(from, fd + 1))
 	{
-		if (!old->fd_table[fd].file)
-			continue;
-		f->fd_table[fd].file = get_file(old->fd_table[fd].file);
-		f->fd_table[fd].cloexec = old->fd_table[fd].cloexec;
+		to->fd[fd] = get_file(from->fd[fd]);
+		fdtable_set_open(to, fd);
+		if (test_bit(fd, from->close_on_exec))
+			__set_bit(fd, to->close_on_exec);
 	}
 	ir0_spin_unlock_irqrestore(&old->lock, flags);
 	return f;

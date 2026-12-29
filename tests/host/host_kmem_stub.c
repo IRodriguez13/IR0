@@ -8,6 +8,11 @@
 #include <stdlib.h>
 #include <stddef.h>
 #include <string.h>
+#include <stdint.h>
+#include <ir0/rcupdate.h>
+
+/* Below this a callback is an offset: kfree_rcu(), as kernel/rcu/update.c. */
+#define RCU_KFREE_OFFSET 4096UL
 
 static long g_allocations_before_failure = -1;
 
@@ -32,6 +37,15 @@ void __kfree_checked(void *ptr, const char *file, int line, const char *caller)
 	(void)line;
 	(void)caller;
 	free(ptr);
+}
+
+/* No reader runs beside a host test: now is after all of them. */
+void call_rcu(struct rcu_head *head, void (*func)(struct rcu_head *head))
+{
+	if ((uintptr_t)func < RCU_KFREE_OFFSET)
+		free((char *)head - (uintptr_t)func);
+	else
+		func(head);
 }
 
 /* Mirrors the kernel contract: zero-filled memory, NULL for a zero size. */

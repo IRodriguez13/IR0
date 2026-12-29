@@ -209,7 +209,7 @@ static int frb_world_setup(struct frb_world *w)
 	w->fd = (int)sys_open("/proc/uptime", 0, 0);
 	if (w->fd < 0)
 		return -1;
-	w->file = w->parent->files->fd_table[w->fd].file;
+	w->file = w->parent->files->fdt->fd[w->fd];
 	if (!w->file)
 		return -1;
 

@@ -1363,9 +1363,7 @@ int64_t do_prlimit(pid_t pid, unsigned int resource, const uint64_t lim[2],
 	{
 		if (lim[0] > lim[1])
 			return -EINVAL;
-		/* Same ceiling as Linux sysctl_nr_open: nobody may exceed it. */
-		if (resource == IR0_RLIMIT_NOFILE &&
-		    lim[1] > (uint64_t)IR0_NOFILE_CEILING)
+		if (resource == IR0_RLIMIT_NOFILE && lim[1] > sysctl_nr_open)
 			return -EPERM;
 	}
 

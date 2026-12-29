@@ -59,7 +59,8 @@ void fput(struct file *f)
 	{
 		f->op->release(f);
 	}
-	kfree(f);
+	/* fget() may have seen it in a table just before. */
+	kfree_rcu(f, rcu);
 }
 
 const char *file_path(const struct file *f)

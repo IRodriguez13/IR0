@@ -640,6 +640,7 @@ smp_credentials_are_private 3037
 smp_exec_from_every_thread 355
 smp_exec_setid_swap 3142
 smp_fd_storm 85
+smp_fd_table_grows 85
 smp_first_touch_race 1195
 smp_flock_excludes 651
 smp_fork_affinity_storm 492
@@ -752,6 +753,7 @@ sysfs_input_devices 228
 sysfs_input_mousedev 226
 sysfs_uevent_seqnum 1
 procfs_comm_write 2
+procfs_nr_open 20
 sysfs_links_walk 95
 sysfs_pci_devices 82
 time_clock_errors 23

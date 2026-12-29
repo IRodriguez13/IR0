@@ -30,7 +30,6 @@
 #include <ir0/timer.h>
 #include <ir0/mm.h>
 #include <ir0/page.h>
-#include <ir0/fd_types.h>
 #include <ir0/files_struct.h>
 #include <ir0/errno.h>
 
@@ -597,8 +596,9 @@ static inline int process_nofile_limit(const process_t *p)
 	if (!p)
 		return 0;
 	cur = p->rlimits[IR0_RLIMIT_NOFILE].rlim_cur;
-	if (cur > (uint64_t)IR0_NOFILE_CEILING)
-		return IR0_NOFILE_CEILING;
+	/* What a descriptor can be, whatever the limit says. */
+	if (cur > INT32_MAX)
+		return INT32_MAX;
 	return (int)cur;
 }
 

@@ -17,7 +17,6 @@
 #include <ir0/pseudo_fs.h>
 #include <ir0/procfs.h>
 #include <ir0/process.h>
-#include <ir0/fd_types.h>
 #include <config.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
@@ -99,6 +98,10 @@ static const pseudo_fs_ops_t proc_sysctl_ops = {
     .read = proc_sysctl_read,
     .write = proc_sysctl_write,
     .stat = proc_sysctl_stat,
+};
+
+static const struct proc_sysctl proc_sys_fs_nr_open = {
+    proc_sys_fs_nr_open_read, proc_sys_fs_nr_open_write,
 };
 
 static const struct proc_sysctl proc_sys_fs_pipe[] = {
@@ -380,8 +383,8 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)(uintptr_t)proc_sys_kernel_random_boot_id_read);
     pseudo_fs_register("/proc", "sys/kernel/random/uuid", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_sys_kernel_random_uuid_read);
-    pseudo_fs_register("/proc", "sys/fs/nr_open", &proc_static_read_ops,
-                       (void *)(uintptr_t)proc_sys_fs_nr_open_read);
+    pseudo_fs_register("/proc", "sys/fs/nr_open", &proc_sysctl_ops,
+                       (void *)&proc_sys_fs_nr_open);
     pseudo_fs_register("/proc", "sys/fs/pipe-max-size", &proc_sysctl_ops,
                        (void *)&proc_sys_fs_pipe[0]);
     pseudo_fs_register("/proc", "sys/fs/pipe-user-pages-soft", &proc_sysctl_ops,

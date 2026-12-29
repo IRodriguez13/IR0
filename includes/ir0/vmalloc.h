@@ -37,5 +37,13 @@ void vunmap(const void *addr);
 /* @size bytes of new frames, mapped contiguously; vzalloc() zeroes them. */
 void *vmalloc(size_t size);
 void *vzalloc(size_t size);
+/*
+ * @size zeroed bytes from kmalloc(), or from vzalloc() when that is much to
+ * ask for in one piece (Linux kvzalloc()). For what grows with its user.
+ */
+void *kvzalloc(size_t size);
+/* Free what kvzalloc() returned. May sleep if is_vmalloc_addr(). */
+void kvfree(const void *addr);
+int is_vmalloc_addr(const void *addr);
 /* Free what vmalloc() or vzalloc() returned. NULL does nothing. */
 void vfree(const void *addr);

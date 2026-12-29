@@ -4,7 +4,7 @@
 > **Source of truth:** `kernel/process/exit.c`, `kernel/process/wait.c`,
 > `kernel/process/syscalls.c`, `kernel/signals/signals.c`,
 > `kernel/signals/syscalls.c`, `kernel/process/domains.c`,
-> `includes/ir0/files_struct.h`, `includes/ir0/fd_types.h`,
+> `includes/ir0/files_struct.h`,
 > [`uaccess.md`](uaccess.md),
 > [`releases/PROCESS_LIFECYCLE_SPEC.md`](releases/PROCESS_LIFECYCLE_SPEC.md)
 
@@ -22,10 +22,12 @@ Unix credential semantics.
 
 - PID/PPID and process list linkage.
 - Address-space and task/context metadata.
-- File descriptor table and working directory. The table starts small and
-  `files_grow()` doubles it up to `RLIMIT_NOFILE`, which itself cannot exceed
-  `IR0_NOFILE_CEILING` (4096). The soft default is `IR0_NOFILE_SOFT_DEFAULT`
-  (1024). One allocator installs a descriptor: `fd_alloc_lowest()`.
+- File descriptor table and working directory. The table has 64
+  slots and `expand_files()` doubles it, up to `RLIMIT_NOFILE` (1024, and 4096
+  at most for who may not raise it) and `/proc/sys/fs/nr_open` (1048576).
+  `get_unused_fd_flags()` reserves the lowest free descriptor and
+  `fd_install()` gives it its file. `fget()` takes no lock: the table and the
+  open files are freed after an RCU grace period.
 - Credentials: `uid/gid/euid/egid` and `umask`.
 - Pending signal state and termination metadata. The handler table is a
   `sighand_struct`. `clone(CLONE_SIGHAND)` shares it; without the flag the

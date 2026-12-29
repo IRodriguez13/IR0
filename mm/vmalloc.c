@@ -28,6 +28,8 @@
 
 #define VM_PAGE		4096UL
 #define VM_ALLOC	0x00000002UL	/* Linux VM_ALLOC: vmalloc() made the frames */
+/* Up to here kvzalloc() asks for frames that follow each other. */
+#define KVMALLOC_DIRECT	(8 * VM_PAGE)
 
 struct vm_struct
 {
@@ -221,4 +223,27 @@ void *vzalloc(size_t size)
 void vfree(const void *addr)
 {
 	vunmap(addr);
+}
+
+int is_vmalloc_addr(const void *addr)
+{
+	uintptr_t at = (uintptr_t)addr;
+
+	return at - IR0_VMALLOC_START < IR0_VMALLOC_SIZE;
+}
+
+void *kvzalloc(size_t size)
+{
+	void *p = size > KVMALLOC_DIRECT ? vzalloc(size) : NULL;
+
+	/* A platform without the window has only this. */
+	return p ? p : kmalloc(size);
+}
+
+void kvfree(const void *addr)
+{
+	if (is_vmalloc_addr(addr))
+		vfree(addr);
+	else
+		kfree((void *)addr);
 }

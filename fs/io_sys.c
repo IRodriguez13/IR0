@@ -15,6 +15,7 @@
 #include "io_syscalls.h"
 #include "syscalls_glue.h"
 #include <ir0/kmem.h>
+#include <ir0/vmalloc.h>
 #include <ir0/poll.h>
 #include <ir0/wait.h>
 #include <ir0/console.h>
@@ -355,21 +356,21 @@ int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
   if (!user_fds)
     return -EFAULT;
 
-  struct pollfd *kfds = (struct pollfd *)kcalloc(nfds, sizeof(struct pollfd));
+  struct pollfd *kfds = kvzalloc((size_t)nfds * sizeof(struct pollfd));
   if (!kfds)
     return -ENOMEM;
   if (copy_from_user(kfds, user_fds, nfds * sizeof(struct pollfd)) != 0) {
-    kfree(kfds);
+    kvfree(kfds);
     return -EFAULT;
   }
 
   int ready = poll_check_ready(kfds, nfds, 0, NULL);
   if (ready > 0 || timeout_ms == 0) {
     if (copy_to_user(user_fds, kfds, nfds * sizeof(struct pollfd)) != 0) {
-      kfree(kfds);
+      kvfree(kfds);
       return -EFAULT;
     }
-    kfree(kfds);
+    kvfree(kfds);
     return ready;
   }
 
@@ -381,7 +382,7 @@ int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
   if (ready >= 0 &&
       copy_to_user(user_fds, kfds, nfds * sizeof(struct pollfd)) != 0)
     ready = -EFAULT;
-  kfree(kfds);
+  kvfree(kfds);
   return (int64_t)ready;
 }
 

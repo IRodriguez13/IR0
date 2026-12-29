@@ -61,9 +61,9 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 		proc->rlimits[ri].rlim_cur = (uint64_t)-1;
 		proc->rlimits[ri].rlim_max = (uint64_t)-1;
 	}
-	/* Soft NOFILE is Linux INR_OPEN; the table grows up to the hard cap. */
-	proc->rlimits[IR0_RLIMIT_NOFILE].rlim_cur = IR0_NOFILE_SOFT_DEFAULT;
-	proc->rlimits[IR0_RLIMIT_NOFILE].rlim_max = IR0_NOFILE_CEILING;
+	/* The table grows with what is open, not with the limit. */
+	proc->rlimits[IR0_RLIMIT_NOFILE].rlim_cur = INR_OPEN_CUR;
+	proc->rlimits[IR0_RLIMIT_NOFILE].rlim_max = INR_OPEN_MAX;
 	/* RLIMIT_STACK soft 8 MiB (Linux-like default). */
 	proc->rlimits[3].rlim_cur = 8ULL * 1024ULL * 1024ULL;
 	proc->rlimits[3].rlim_max = (uint64_t)-1;

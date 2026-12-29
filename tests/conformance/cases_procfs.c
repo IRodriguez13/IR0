@@ -22,6 +22,7 @@
 
 #include <sched.h>
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/file.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
@@ -1527,6 +1528,130 @@ int procfs_pids_ascending(void)
 	return CONF_PASS;
 }
 
+/* readlink(2) of /proc/self/fd/@fd, terminated, into @out. */
+static long fd_link(long fd, char *out, size_t cap)
+{
+	char path[48];
+	long n;
+
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), "/proc/self/fd/");
+	rt_catn(path, sizeof(path), fd);
+	n = S4(SYS_readlinkat, AT_FDCWD, path, out, cap - 1);
+	out[n > 0 ? n : 0] = '\0';
+	return n;
+}
+
+#define NR_OPEN_FILE "/proc/sys/fs/nr_open"
+
+static long nofile(unsigned long most)
+{
+	struct rlimit rl = { most, most };
+
+	return S4(SYS_prlimit64, 0, RLIMIT_NOFILE, &rl, 0);
+}
+
+static long write_file(const char *path, const char *text)
+{
+	long fd = S4(SYS_openat, AT_FDCWD, path, O_WRONLY, 0);
+	long n;
+
+	if (fd < 0)
+		return fd;
+	n = S3(SYS_write, fd, text, (long)rt_strlen(text));
+	(void)S1(SYS_close, fd);
+	return n;
+}
+
+/* In a child, for its limits and its table: 0 when all holds. */
+static int many_descriptors(void)
+{
+	static struct pollfd set[5000];
+	struct timespec now = { 0 };
+	uint64_t v = 7;
+	char name[32];
+	int status = 0;
+	long pid;
+	long fd;
+	long i;
+
+	/* CAP_SYS_RESOURCE raises the limit up to nr_open and not past it. */
+	if (nofile(1048577) != -EPERM || nofile(1048576) != 0)
+		return 2;
+	fd = S2(SYS_eventfd2, 7, EFD_CLOEXEC);
+	if (fd < 0 || S3(SYS_dup3, fd, 60000, 0) != 60000)
+		return 3;
+	if (S3(SYS_dup3, fd, 1048575, O_CLOEXEC) != 1048575 ||
+	    S3(SYS_dup3, fd, 1048576, 0) != -EBADF)
+		return 4;
+	/* The lowest free one, with holes of any size. */
+	if (S3(SYS_fcntl, fd, F_DUPFD, 60000) != 60001 ||
+	    S3(SYS_fcntl, fd, F_DUPFD, 1048575) != -EMFILE ||
+	    S1(SYS_dup, fd) != fd + 1 || S1(SYS_close, 60000) != 0 ||
+	    S3(SYS_fcntl, fd, F_DUPFD, 59999) != 59999 ||
+	    S3(SYS_fcntl, fd, F_DUPFD, 59999) != 60000)
+		return 5;
+	/* All the words of a stretch full: the next is after them. */
+	for (i = fd + 2; i < 700; i++)
+	{
+		if (S1(SYS_dup, fd) != i)
+			return 6;
+	}
+	if (S1(SYS_close, 300) != 0 || S1(SYS_dup, fd) != 300 || S1(SYS_dup, fd) != 700)
+		return 7;
+	if (S3(SYS_fcntl, 1048575, F_GETFD, 0) != FD_CLOEXEC ||
+	    S3(SYS_fcntl, 60000, F_GETFD, 0) != 0)
+		return 8;
+	if (fd_link(1048575, name, sizeof(name)) <= 0)
+		return 9;
+	pid = rt_fork();
+	if (pid == 0)
+		rt_exit(S3(SYS_read, 1048575, &v, 8) == 8 && v == 7 &&
+			S3(SYS_fcntl, 1048575, F_GETFD, 0) == FD_CLOEXEC ? 0 : 1);
+	if (rt_wait(pid, &status, 0) != pid || status != 0)
+		return 10;
+	for (i = 0; i < 5000; i++)
+	{
+		set[i].fd = -1;
+		set[i].events = POLLOUT;
+	}
+	set[4999].fd = 60001;
+	if (S5(SYS_ppoll, set, 5000, &now, 0, 0) != 1 || set[4999].revents != POLLOUT)
+		return 11;
+	/* A lower nr_open bounds what grows from there on. */
+	if (write_file(NR_OPEN_FILE, "2048") != 4 || nofile(4096) != -EPERM)
+		return 12;
+	pid = rt_fork();
+	if (pid == 0)
+		rt_exit(S1(SYS_close, 1048575) == 0 ? 0 : 1);
+	if (rt_wait(pid, &status, 0) != pid || status != 0)
+		return 13;
+	return S3(SYS_close_range, 3, ~0U, 0) == 0 && fd_link(60001, name, sizeof(name)) < 0 ? 0 : 14;
+}
+
+/*
+ * proc(5) nr_open: a table of descriptors grows up to it, for who has the
+ * RLIMIT_NOFILE, and a larger limit is EPERM also for root.
+ */
+int procfs_nr_open(void)
+{
+	int status = 0;
+	long pid;
+
+	ensure_proc();
+	CHECK(slurp(NR_OPEN_FILE) > 0);
+	EXPECT(parse_num(g_buf, 0), 1048576);
+	EXPECT_ERR(write_file(NR_OPEN_FILE, "63"), EINVAL);
+	EXPECT_ERR(write_file(NR_OPEN_FILE, "268435456"), EINVAL);
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(many_descriptors());
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT(write_file(NR_OPEN_FILE, "1048576"), 7);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
 /* Write @name to /proc/<pid>/task/<tid>/comm: what write(2) or open(2) say. */
 static long comm_write(long pid, long tid, const char *name)
 {
@@ -2565,20 +2690,6 @@ int procfs_ended_thread_usage(void)
 	EXPECT(S2(SYS_getrusage, RUSAGE_CHILDREN, &ru), 0);
 	CHECK(rusage_ms(&ru) >= 200 && rusage_ms(&ru) < 5000);
 	return CONF_PASS;
-}
-
-/* readlink(2) of /proc/self/fd/@fd, terminated, into @out. */
-static long fd_link(long fd, char *out, size_t cap)
-{
-	char path[48];
-	long n;
-
-	path[0] = '\0';
-	rt_cat(path, sizeof(path), "/proc/self/fd/");
-	rt_catn(path, sizeof(path), fd);
-	n = S4(SYS_readlinkat, AT_FDCWD, path, out, cap - 1);
-	out[n > 0 ? n : 0] = '\0';
-	return n;
 }
 
 /* "@kind:[ino]" with the inode fstat(2) gives for @fd. */

@@ -721,6 +721,44 @@ int smp_fd_storm(void)
 }
 
 /*
+ * One table that doubles again and again under threads that use it: no
+ * descriptor is lost, and none names another's file.
+ */
+static int fd_grow_round(int worker, int round)
+{
+	uint64_t v = (uint64_t)worker + 1;
+	int high = 64 + round * round * MAP_WORKERS + worker;
+	uint64_t got = 0;
+	long e = S2(SYS_eventfd2, 0, O_NONBLOCK);
+	int i;
+
+	if (e < 0 || S3(SYS_dup3, e, high, 0) != high)
+		return 30;
+	for (i = 0; i < 20; i++)
+	{
+		if (S3(SYS_write, i & 1 ? e : high, &v, sizeof(v)) != sizeof(v) ||
+		    S3(SYS_read, i & 1 ? high : e, &got, sizeof(got)) != sizeof(got) ||
+		    got != v)
+			return 31;
+	}
+	if (S1(SYS_close, e) != 0)
+		return 32;
+	return round % 3 || S1(SYS_close, high) == 0 ? 0 : 33;
+}
+
+int smp_fd_table_grows(void)
+{
+	struct rlimit rl = { 1048576, 1048576 };
+	struct rlimit old;
+	int ret;
+
+	EXPECT(S4(SYS_prlimit64, 0, RLIMIT_NOFILE, &rl, &old), 0);
+	ret = storm_run(fd_grow_round);
+	EXPECT(S4(SYS_prlimit64, 0, RLIMIT_NOFILE, &old, 0), 0);
+	return ret;
+}
+
+/*
  * A pipe between CPUs: a byte that goes back and forth loses no wakeup, and
  * a stream arrives whole and in order, then ends.
  */

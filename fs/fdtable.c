@@ -32,19 +32,67 @@ static files_struct_t *current_files(void)
 	return p && files_struct_live(p->files) ? p->files : NULL;
 }
 
-/* With the table lock held: the slot @fd of @files, or NULL. */
-static fd_entry_t *fd_slot(files_struct_t *files, int fd)
+/* With the table lock held: the file at @fd of @files, or NULL. */
+static struct file *files_lookup(files_struct_t *files, unsigned int fd)
 {
-	return fd >= 0 && fd < files->max_fds ? &files->fd_table[fd] : NULL;
+	return fd < files->fdt->max_fds ? files->fdt->fd[fd] : NULL;
 }
 
+/* With the table lock held: @fd is free (Linux __put_unused_fd()). */
+static void release_fd(files_struct_t *files, unsigned int fd)
+{
+	struct fdtable *fdt = files->fdt;
+
+	__clear_bit(fd, fdt->open_fds);
+	__clear_bit(fd / BITS_PER_LONG, fdt->full_fds_bits);
+	__clear_bit(fd, fdt->close_on_exec);
+	if (fd < files->next_fd)
+		files->next_fd = fd;
+}
+
+static void set_close_on_exec(struct fdtable *fdt, unsigned int fd, bool set)
+{
+	if (set)
+		__set_bit(fd, fdt->close_on_exec);
+	else
+		__clear_bit(fd, fdt->close_on_exec);
+}
+
+/* The first free one of @fdt at @fd or after, or max_fds. */
+static unsigned int next_free(const struct fdtable *fdt, unsigned int fd)
+{
+	unsigned int words = fdt->max_fds / BITS_PER_LONG;
+	unsigned int word = fd / BITS_PER_LONG;
+
+	if (word >= words)
+		return fd;
+	/* This word, then only those that have one. */
+	fd = (unsigned int)find_next_zero_bit(fdt->open_fds,
+					      (word + 1UL) * BITS_PER_LONG, fd);
+	if (fd < (word + 1) * BITS_PER_LONG)
+		return fd;
+	word = (unsigned int)find_next_zero_bit(fdt->full_fds_bits, words, word + 1);
+	return (unsigned int)find_next_zero_bit(fdt->open_fds, fdt->max_fds,
+						(unsigned long)word * BITS_PER_LONG);
+}
+
+/*
+ * No lock: another thread may close @fd, or grow the table, at any moment.
+ * The file seen in the slot stays allocated until rcu_read_unlock(); when its
+ * last reference is gone the slot has another by now, or none.
+ */
 static struct file *files_fget(files_struct_t *files, int fd)
 {
-	unsigned long flags = ir0_spin_lock_irqsave(&files->lock);
-	fd_entry_t *e = fd_slot(files, fd);
-	struct file *f = e && e->file ? get_file(e->file) : NULL;
+	const struct fdtable *fdt;
+	struct file *f;
 
-	ir0_spin_unlock_irqrestore(&files->lock, flags);
+	rcu_read_lock();
+	do
+	{
+		fdt = rcu_dereference(files->fdt);
+		f = (unsigned int)fd < fdt->max_fds ? rcu_dereference(fdt->fd[fd]) : NULL;
+	} while (f && !get_file_active(f));
+	rcu_read_unlock();
 	return f;
 }
 
@@ -72,33 +120,36 @@ int get_unused_fd_flags(int from, int flags)
 	process_t *p = process_get_current();
 	files_struct_t *files = current_files();
 	unsigned long irqf;
-	int limit;
+	unsigned int limit;
+	unsigned int fd;
 	int rc;
-	int fd;
 
 	if (!files)
 		return -ESRCH;
-	limit = process_nofile_limit(p);
+	limit = (unsigned int)process_nofile_limit(p);
 	for (;;)
 	{
 		irqf = ir0_spin_lock_irqsave(&files->lock);
-		for (fd = from; fd < files->max_fds && fd < limit; fd++)
+		fd = (unsigned int)from;
+		if (fd < files->next_fd)
+			fd = files->next_fd;
+		fd = next_free(files->fdt, fd);
+		if (fd >= limit || fd >= files->fdt->max_fds)
 		{
-			fd_entry_t *e = &files->fd_table[fd];
-
-			if (e->file || e->reserved)
-				continue;
-			e->reserved = true;
-			e->cloexec = (flags & O_CLOEXEC) != 0;
 			ir0_spin_unlock_irqrestore(&files->lock, irqf);
-			return fd;
+			if (fd >= limit)
+				return -EMFILE;
+			rc = expand_files(files, fd);
+			if (rc < 0)
+				return rc;
+			continue;
 		}
+		if ((unsigned int)from <= files->next_fd)
+			files->next_fd = fd + 1;
+		fdtable_set_open(files->fdt, fd);
+		set_close_on_exec(files->fdt, fd, (flags & O_CLOEXEC) != 0);
 		ir0_spin_unlock_irqrestore(&files->lock, irqf);
-		if (fd >= limit)
-			return -EMFILE;
-		rc = files_grow(files, fd + 1, limit);
-		if (rc < 0)
-			return rc;
+		return (int)fd;
 	}
 }
 
@@ -107,8 +158,7 @@ void put_unused_fd(int fd)
 	files_struct_t *files = current_files();
 	unsigned long flags = ir0_spin_lock_irqsave(&files->lock);
 
-	files->fd_table[fd].reserved = false;
-	files->fd_table[fd].cloexec = false;
+	release_fd(files, (unsigned int)fd);
 	ir0_spin_unlock_irqrestore(&files->lock, flags);
 }
 
@@ -117,8 +167,7 @@ void fd_install(int fd, struct file *f)
 	files_struct_t *files = current_files();
 	unsigned long flags = ir0_spin_lock_irqsave(&files->lock);
 
-	files->fd_table[fd].file = f;
-	files->fd_table[fd].reserved = false;
+	rcu_assign_pointer(files->fdt->fd[fd], f);
 	ir0_spin_unlock_irqrestore(&files->lock, flags);
 }
 
@@ -165,13 +214,12 @@ static void filp_close(struct file *f, files_struct_t *files)
 int files_close_fd(files_struct_t *files, int fd)
 {
 	unsigned long flags = ir0_spin_lock_irqsave(&files->lock);
-	fd_entry_t *e = fd_slot(files, fd);
-	struct file *f = e ? e->file : NULL;
+	struct file *f = files_lookup(files, (unsigned int)fd);
 
 	if (f)
 	{
-		e->file = NULL;
-		e->cloexec = false;
+		rcu_assign_pointer(files->fdt->fd[fd], NULL);
+		release_fd(files, (unsigned int)fd);
 	}
 	ir0_spin_unlock_irqrestore(&files->lock, flags);
 	if (!f)
@@ -182,32 +230,34 @@ int files_close_fd(files_struct_t *files, int fd)
 
 void do_close_on_exec(files_struct_t *files)
 {
+	const struct fdtable *fdt;
 	unsigned long flags;
-	bool cloexec;
-	int fd;
+	unsigned int fd = 0;
+	bool more;
 
-	for (fd = files_next_fd(files, 0); fd >= 0;
-	     fd = files_next_fd(files, fd + 1))
+	for (;; fd++)
 	{
 		flags = ir0_spin_lock_irqsave(&files->lock);
-		cloexec = files->fd_table[fd].cloexec;
+		fdt = files->fdt;
+		fd = (unsigned int)find_next_bit(fdt->close_on_exec, fdt->max_fds, fd);
+		more = fd < fdt->max_fds;
 		ir0_spin_unlock_irqrestore(&files->lock, flags);
-		if (cloexec)
-			(void)files_close_fd(files, fd);
+		if (!more)
+			return;
+		(void)files_close_fd(files, (int)fd);
 	}
 }
 
 int files_fd_cloexec(files_struct_t *files, int fd)
 {
 	unsigned long flags;
-	fd_entry_t *e;
-	int ret;
+	int ret = -EBADF;
 
 	if (!files)
 		return -EBADF;
 	flags = ir0_spin_lock_irqsave(&files->lock);
-	e = fd_slot(files, fd);
-	ret = e && e->file ? e->cloexec : -EBADF;
+	if (files_lookup(files, (unsigned int)fd))
+		ret = test_bit((unsigned int)fd, files->fdt->close_on_exec) != 0;
 	ir0_spin_unlock_irqrestore(&files->lock, flags);
 	return ret;
 }
@@ -221,16 +271,14 @@ int fd_set_cloexec(int fd, int cloexec)
 {
 	files_struct_t *files = current_files();
 	unsigned long flags;
-	fd_entry_t *e;
 	int ret = -EBADF;
 
 	if (!files)
 		return -EBADF;
 	flags = ir0_spin_lock_irqsave(&files->lock);
-	e = fd_slot(files, fd);
-	if (e && e->file)
+	if (files_lookup(files, (unsigned int)fd))
 	{
-		e->cloexec = cloexec != 0;
+		set_close_on_exec(files->fdt, (unsigned int)fd, cloexec != 0);
 		ret = 0;
 	}
 	ir0_spin_unlock_irqrestore(&files->lock, flags);
@@ -269,32 +317,30 @@ static int64_t do_dup2(int oldfd, int newfd, int flags)
 	files_struct_t *files = current_files();
 	struct file *old;
 	struct file *f;
+	struct fdtable *fdt;
 	unsigned long irqf;
-	fd_entry_t *e;
-	int limit;
 	int rc;
 
 	if (!files)
 		return -ESRCH;
-	limit = process_nofile_limit(p);
-	if (newfd < 0 || newfd >= limit)
+	if (newfd < 0 || newfd >= process_nofile_limit(p))
 		return -EBADF;
-	rc = files_grow(files, newfd + 1, limit);
+	rc = expand_files(files, (unsigned int)newfd);
 	if (rc < 0)
-		return rc;
+		return rc == -EMFILE ? -EBADF : rc;
 
 	irqf = ir0_spin_lock_irqsave(&files->lock);
-	e = fd_slot(files, oldfd);
-	f = e ? e->file : NULL;
-	e = &files->fd_table[newfd];
-	if (!f || e->reserved)
+	fdt = files->fdt;
+	f = files_lookup(files, (unsigned int)oldfd);
+	old = fdt->fd[newfd];
+	if (!f || (!old && test_bit((unsigned int)newfd, fdt->open_fds)))
 	{
 		ir0_spin_unlock_irqrestore(&files->lock, irqf);
 		return f ? -EBUSY : -EBADF;
 	}
-	old = e->file;
-	e->file = get_file(f);
-	e->cloexec = (flags & O_CLOEXEC) != 0;
+	rcu_assign_pointer(fdt->fd[newfd], get_file(f));
+	fdtable_set_open(fdt, (unsigned int)newfd);
+	set_close_on_exec(fdt, (unsigned int)newfd, (flags & O_CLOEXEC) != 0);
 	ir0_spin_unlock_irqrestore(&files->lock, irqf);
 	if (old)
 		filp_close(old, files);

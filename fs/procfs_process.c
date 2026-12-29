@@ -226,7 +226,7 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 	files = get_files_struct(proc);
 	if (files)
 	{
-		snap->fd_size = files->max_fds;
+		snap->fd_size = (int)files_max_fds(files);
 		files_put(files);
 	}
 	snap->cmdline_copy = process_saved_cmdline_dup(proc, &snap->cmdline_len);
@@ -1510,7 +1510,7 @@ const struct proc_pid_entry *proc_fd_parse(const char *path, pid_t *pid_out,
 	if (!e || !e->read_fd)
 		return NULL;
 	fd = atoi(strrchr(path, '/') + 1);
-	if (fd < 0 || fd >= IR0_NOFILE_CEILING)
+	if (fd < 0)
 		return NULL;
 	*fd_out = fd;
 	return e;

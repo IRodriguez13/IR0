@@ -2,7 +2,7 @@
 
 > **Última verificación:** 2026-11-20
 > **Fuente de verdad:** `kernel/process/domains.c`, `kernel/process/syscalls.c`,
-> `includes/ir0/fd_types.h`, [`PROCESSES.md`](../PROCESSES.md) (canónico en inglés)
+> `includes/ir0/files_struct.h`, [`PROCESSES.md`](../PROCESSES.md) (canónico en inglés)
 
 El manejo de procesos en IR0 prioriza ciclo de vida claro y semántica Unix de
 credenciales en forma incremental.

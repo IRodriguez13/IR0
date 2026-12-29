@@ -11,7 +11,7 @@ that is green only on its feature branch is not enough.
 
 | Behavior | Commit | Contract |
 |---|---|---|
-| Growable fd table | `9d3ceb58` | Slots grow by `files_grow()` up to `RLIMIT_NOFILE`, capped at `IR0_NOFILE_CEILING` (4096). Soft default 1024. One installer: `fd_alloc_lowest()` (`includes/ir0/files_struct.h`, `includes/ir0/fd_types.h`). Selftest `nofile`. |
+| Growable fd table | `9d3ceb58` | `expand_files()` doubles the table up to `RLIMIT_NOFILE` and `/proc/sys/fs/nr_open` (1048576). Default limits 1024 and 4096. `fget()` takes no lock (RCU); `get_unused_fd_flags()` finds the lowest free one in bitmaps (`includes/ir0/files_struct.h`). Selftest `nofile`, cases `procfs_nr_open`, `smp_fd_table_grows`. |
 | Lazy anonymous commit | `de8cafef` | Anonymous `PROT_NONE` and `MAP_NORESERVE` (`0x4000`) do not populate PTEs (`mm/mm_sys.c`). A read-write anonymous mapping without `MAP_NORESERVE` is populated immediately. Selftest `vm_commit`. |
 | Linux `ucontext` | `921a2121` | The handler edits the `ucontext` inside the existing sigframe. `rt_sigreturn` imports it. arm64 stores one `mcontext` (the `sigcontext`); x86-64 keeps a private `sigcontext` plus the 936-byte `ucontext`. Selftest `ucontext`. |
 | Hypervisor kind | `bf4fbb05` | `hypervisor_kind()` is the probe (`includes/ir0/cpu_info.h`). It returns `-1` when the probe did not run; that is not bare metal. x86 uses CPUID leaf `0x40000000`. arm64 uses the SMCCC UID for KVM and an FDT `xen,xen` node for Xen. `/proc/cpuinfo` prints `hypervisor_kind`. `hypervisor_present()` is the portable predicate on top of that probe. Selftest `hypervisor_kind`. |

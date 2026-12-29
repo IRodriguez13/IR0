@@ -22,6 +22,7 @@
 #include <ir0/percpu.h>
 #include <ir0/pmm.h>
 #include <ir0/process.h>
+#include <ir0/rcupdate.h>
 #include <ir0/refcount.h>
 #include <ir0/sched.h>
 #include <ir0/signals.h>
@@ -239,9 +240,15 @@ void ktest_task_exit_wait_loop(void)
 		KTEST_END();
 		return;
 	}
-	/* One warm-up round: lazily grown pools settle first. */
-	KASSERT(life_spawn_exit_wait());
+	/*
+	 * The same rounds once before: the pools settle at what waits for RCU
+	 * in them, and only a leak grows any further.
+	 */
+	for (round = 0; round < LIFE_LOOP_ROUNDS && ok; round++)
+		ok = life_spawn_exit_wait();
 	stack_before = life_next_kernel_stack();
+	/* What was closed before this may still wait for its readers. */
+	rcu_barrier();
 	pmm_stats(&total, &used[0], &free_frames);
 	pmm_owner_audit(&orphan[0], &double_free[0], &owner_missing[0]);
 
@@ -250,6 +257,7 @@ void ktest_task_exit_wait_loop(void)
 	KASSERT(ok);
 	KASSERT_EQ(round, LIFE_LOOP_ROUNDS);
 
+	rcu_barrier();
 	pmm_stats(&total, &used[1], &free_frames);
 	pmm_owner_audit(&orphan[1], &double_free[1], &owner_missing[1]);
 	KASSERT_EQ((long)used[1], (long)used[0]);

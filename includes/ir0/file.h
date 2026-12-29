@@ -18,6 +18,7 @@
 #include <ir0/fcntl.h>
 #include <ir0/mutex.h>
 #include <ir0/poll.h>
+#include <ir0/rcupdate.h>
 #include <ir0/refcount.h>
 #include <ir0/types.h>
 #include <stdbool.h>
@@ -118,7 +119,11 @@ struct file
 	const struct file_operations *op;
 	void *private_data;
 	uint64_t offset;	/* FILE_VFS keeps it in its vfs_file */
-	struct mutex f_pos_lock; /* one read, write, lseek or getdents at a time */
+	union
+	{
+		struct mutex f_pos_lock; /* one read, write, lseek or getdents at a time */
+		struct rcu_head rcu;	/* once it is closed */
+	};
 	int32_t async_owner;	/* F_SETOWN, for O_ASYNC */
 	struct devfs_node *dev_node; /* FILE_DEVFS */
 	struct epitem *f_ep;	/* its epoll watches (Linux f_ep), fs/epoll_sys.c */
@@ -136,7 +141,7 @@ struct file *get_file(struct file *f);
 /*
  * A reference to @f unless its last one is gone (Linux get_file_active()):
  * NULL for a file whose release is pending. The caller keeps @f's memory
- * alive, by a lock its release takes.
+ * alive, by rcu_read_lock() or by a lock its release takes.
  */
 struct file *get_file_active(struct file *f);
 /* Drop a reference; the last one releases the object. May sleep. */

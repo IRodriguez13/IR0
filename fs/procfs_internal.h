@@ -46,7 +46,6 @@
 #include <ir0/copy_user.h>
 #include <ir0/resource_registry.h>
 #include <ir0/pseudo_fs.h>
-#include <ir0/fd_types.h>
 #include <ir0/files_struct.h>
 #include <ir0/sock_proc.h>
 
@@ -183,6 +182,7 @@ int proc_sys_kernel_threads_max_read(char *buf, size_t count);
 int proc_sys_kernel_random_boot_id_read(char *buf, size_t count);
 int proc_sys_kernel_random_uuid_read(char *buf, size_t count);
 int proc_sys_fs_nr_open_read(char *buf, size_t count);
+int proc_sys_fs_nr_open_write(const char *buf, size_t count);
 int proc_sys_vm_drop_caches_read(char *buf, size_t count);
 int proc_sys_vm_drop_caches_write(const char *buf, size_t count);
 int proc_sys_fs_pipe_max_size_read(char *buf, size_t count);

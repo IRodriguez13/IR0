@@ -1051,7 +1051,20 @@ int proc_sys_kernel_threads_max_read(char *buf, size_t count)
 
 int proc_sys_fs_nr_open_read(char *buf, size_t count)
 {
-	return proc_sys_print_ulong(buf, count, IR0_NOFILE_CEILING);
+	return proc_sys_print_ulong(buf, count, sysctl_nr_open);
+}
+
+int proc_sys_fs_nr_open_write(const char *buf, size_t count)
+{
+	unsigned long v;
+	int err = proc_sys_parse_ulong(buf, count, &v);
+
+	if (err)
+		return err;
+	if (v < NR_OPEN_MIN || v > NR_OPEN_MAX)
+		return -EINVAL;
+	WRITE_ONCE(sysctl_nr_open, (unsigned int)v);
+	return (int)count;
 }
 
 /* RFC 4122 version 4, as text. */
