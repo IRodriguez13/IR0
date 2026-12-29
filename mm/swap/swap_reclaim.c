@@ -358,23 +358,6 @@ static int swap_in_mm(mm_struct_t *mm, unsigned type)
 	return rc;
 }
 
-/* The address space of the task with the lowest pid above *@pid, or NULL. */
-static mm_struct_t *swap_next_mm(pid_t *pid)
-{
-	mm_struct_t *mm;
-	process_t *p;
-
-	while ((p = find_get_next_task(*pid)) != NULL)
-	{
-		*pid = p->task.pid;
-		mm = get_task_mm(p);
-		put_task_struct(p);
-		if (mm)
-			return mm;
-	}
-	return NULL;
-}
-
 /*
  * Where the last pass stopped, the task and the address (Linux 2.4
  * swap_out()'s mm and swap_address): the next one goes on from there, so
@@ -400,7 +383,7 @@ int ir0_swap_try_reclaim(uint64_t target, uint64_t *reclaimed)
 		return -ENOSPC;
 	while (*reclaimed < target)
 	{
-		mm = swap_next_mm(&pid);
+		mm = get_next_mm(&pid);
 		if (!mm)
 		{
 			/* Past the last task: once round from the first. */
@@ -441,7 +424,7 @@ static int swap_drain_pass(unsigned type)
 	int rc = 0;
 
 	while (rc == 0 && ir0_swap_slot_busy(type) &&
-	       (mm = swap_next_mm(&pid)) != NULL)
+	       (mm = get_next_mm(&pid)) != NULL)
 	{
 		mmap_write_lock(mm);
 		rc = swap_in_mm(mm, type);

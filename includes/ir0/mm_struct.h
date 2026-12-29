@@ -107,6 +107,12 @@ size_t mm_auxv(const mm_struct_t *mm, void *to);
 mm_struct_t *mm_create(void);
 
 /*
+ * The address space of the task with the lowest pid above *@pid, which moves
+ * on to it: referenced, or NULL after the last. Threads have the same one.
+ */
+mm_struct_t *get_next_mm(pid_t *pid);
+
+/*
  * The VMA list and tree, the user page tables and the cursors below change
  * under mmap_lock held for writing (Linux mmap_write_lock()). Who only looks
  * at the regions may hold it for reading. The page fault handler and the

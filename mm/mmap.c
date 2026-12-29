@@ -386,6 +386,22 @@ int remap_pfn_range(struct mmap_region *vma, uintptr_t phys, uint64_t prot)
 	return 0;
 }
 
+mm_struct_t *get_next_mm(pid_t *pid)
+{
+	mm_struct_t *mm;
+	process_t *p;
+
+	while ((p = find_get_next_task(*pid)) != NULL)
+	{
+		*pid = p->task.pid;
+		mm = get_task_mm(p);
+		put_task_struct(p);
+		if (mm)
+			return mm;
+	}
+	return NULL;
+}
+
 /* Unmap the pages of @mapping from @first on out of @mm. mmap_lock held. */
 static void mm_unmap_mapping(mm_struct_t *mm, const void *mapping,
 			     uint64_t first)
@@ -408,17 +424,11 @@ static void mm_unmap_mapping(mm_struct_t *mm, const void *mapping,
 
 void unmap_mapping_range(const void *mapping, uint64_t first)
 {
-	process_t *p;
+	mm_struct_t *mm;
 	pid_t pid = 0;
 
-	while ((p = find_get_next_task(pid)) != NULL)
+	while ((mm = get_next_mm(&pid)) != NULL)
 	{
-		mm_struct_t *mm = get_task_mm(p);
-
-		pid = p->task.pid;
-		put_task_struct(p);
-		if (!mm)
-			continue;
 		mmap_write_lock(mm);
 		if (mm->page_directory)
 			mm_unmap_mapping(mm, mapping, first);
@@ -461,17 +471,11 @@ static void mm_wrprotect_mapping(mm_struct_t *mm, const void *mapping,
 
 void mapping_wrprotect_range(const void *mapping, uint64_t first, uint64_t count)
 {
-	process_t *p;
+	mm_struct_t *mm;
 	pid_t pid = 0;
 
-	while ((p = find_get_next_task(pid)) != NULL)
+	while ((mm = get_next_mm(&pid)) != NULL)
 	{
-		mm_struct_t *mm = get_task_mm(p);
-
-		pid = p->task.pid;
-		put_task_struct(p);
-		if (!mm)
-			continue;
 		mmap_write_lock(mm);
 		if (mm->page_directory)
 			mm_wrprotect_mapping(mm, mapping, first, count);
