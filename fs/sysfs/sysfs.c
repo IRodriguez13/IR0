@@ -18,7 +18,6 @@
 #include <ir0/libfs.h>
 #include <ir0/poll.h>
 #include <ir0/net_namespace.h>
-#include <ir0/nsproxy.h>
 #include <ir0/open_flags.h>
 #include <ir0/stat.h>
 #include <ir0/statfs.h>
@@ -207,7 +206,7 @@ static const struct super_operations sysfs_super_ops = {
 
 static struct user_namespace *sysfs_mount_user_ns(void)
 {
-	return current_nsproxy()->net_ns->ns.user_ns;
+	return current_net()->ns.user_ns;
 }
 
 struct file_system_type sysfs_fs_type = {

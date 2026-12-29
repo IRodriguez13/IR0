@@ -229,7 +229,7 @@ const IPPROTO_MAX: i32 = 263;
 /// protocol), and its number. Protocol 0 picks the type's own; a raw
 /// socket takes any protocol that fits its header's byte, and none by
 /// default.
-pub fn lookup(v6: bool, sock_type: i32, protocol: i32) -> Result<(Kind, i32)> {
+pub fn lookup(net: &Net, v6: bool, sock_type: i32, protocol: i32) -> Result<(Kind, i32)> {
     if !(0..IPPROTO_MAX).contains(&protocol) {
         return Err(EINVAL);
     }
@@ -245,7 +245,7 @@ pub fn lookup(v6: bool, sock_type: i32, protocol: i32) -> Result<(Kind, i32)> {
         if !hit || (p.raw && protocol > 255) {
             continue;
         }
-        if p.raw && !socket::capable_net_raw() {
+        if p.raw && !net.may_raw() {
             return Err(EPERM);
         }
         return Ok((p.kind, if protocol == IPPROTO_IP { p.protocol } else { protocol }));
@@ -268,12 +268,12 @@ pub fn bind_check(net: &Net, e: Endpoint, v6: bool, v6only: bool) -> Result<Endp
     if !local {
         return Err(EADDRNOTAVAIL);
     }
-    bind_port_check(e)
+    bind_port_check(net, e)
 }
 
 /// A privileged port only with CAP_NET_BIND_SERVICE.
-pub fn bind_port_check(e: Endpoint) -> Result<Endpoint> {
-    if e.port != 0 && e.port < PROT_SOCK && !socket::capable_net_bind_service() {
+pub fn bind_port_check(net: &Net, e: Endpoint) -> Result<Endpoint> {
+    if e.port != 0 && e.port < PROT_SOCK && !net.may_bind_service() {
         return Err(EACCES);
     }
     Ok(e)

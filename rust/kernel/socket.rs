@@ -502,17 +502,6 @@ pub struct InetSnap {
     pub ino: u64,
 }
 
-/// The current task may do this (Linux capable()).
-pub fn capable_net_raw() -> bool {
-    // SAFETY: reads the current task's credentials.
-    unsafe { bindings::capable(bindings::CAP_NET_RAW as c_int) }
-}
-
-pub fn capable_net_bind_service() -> bool {
-    // SAFETY: as above.
-    unsafe { bindings::capable(bindings::CAP_NET_BIND_SERVICE as c_int) }
-}
-
 /// The current task's effective group, or one of its supplementary ones,
 /// is within `low..=high` (Linux ping_init_sock()).
 pub fn current_in_groups(low: u32, high: u32) -> bool {
@@ -932,7 +921,7 @@ pub static packet_family_ops: bindings::net_proto_family = bindings::net_proto_f
 /// Linux inet_create(): socket(AF_INET, type, protocol).
 extern "C" fn inet_create(kind: c_int, protocol: c_int, res: *mut *mut bindings::socket) -> c_int {
     use crate::inet::Kind;
-    match crate::inet::lookup(false, kind, protocol) {
+    match crate::inet::lookup(&Net::current(), false, kind, protocol) {
         Ok((Kind::Tcp, p)) => create(&TCP_OPS, kind, p, crate::tcp_sock::create::<crate::inet::V4>, res),
         Ok((Kind::Udp, p)) => create(&UDP_OPS, kind, p, crate::udp_sock::create::<crate::inet::V4>, res),
         Ok((Kind::Ping, p)) => create(&PING_OPS, kind, p, crate::ping::create::<crate::inet::V4>, res),
@@ -951,7 +940,7 @@ pub static inet_family_ops: bindings::net_proto_family = bindings::net_proto_fam
 /// Linux inet6_create(): socket(AF_INET6, type, protocol).
 extern "C" fn inet6_create(kind: c_int, protocol: c_int, res: *mut *mut bindings::socket) -> c_int {
     use crate::inet::Kind;
-    match crate::inet::lookup(true, kind, protocol) {
+    match crate::inet::lookup(&Net::current(), true, kind, protocol) {
         Ok((Kind::Tcp, p)) => create(&TCP6_OPS, kind, p, crate::tcp_sock::create::<crate::inet::V6>, res),
         Ok((Kind::Udp, p)) => create(&UDP6_OPS, kind, p, crate::udp_sock::create::<crate::inet::V6>, res),
         Ok((Kind::Ping, p)) => create(&PING6_OPS, kind, p, crate::ping::create::<crate::inet::V6>, res),

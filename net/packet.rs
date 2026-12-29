@@ -14,7 +14,7 @@ use crate::heap::KVec;
 use crate::inet::{opt_int, slot_insert};
 use crate::net::{Dev, Net, NetId, PacketBuf, ETH_ALEN};
 use crate::socket::{
-    capable_net_raw, Addr, Msg, Proto, SockName, Socket, Waker, POLL_READABLE, POLL_WRITABLE, SOCK_DGRAM,
+    Addr, Msg, Proto, SockName, Socket, Waker, POLL_READABLE, POLL_WRITABLE, SOCK_DGRAM,
     SOCK_RAW, SOL_SOCKET, SO_ATTACH_FILTER, SO_DETACH_FILTER, SO_LOCK_FILTER,
 };
 use crate::sync::SpinLock;
@@ -120,7 +120,7 @@ pub fn create(net: &Net, kind: i32, protocol: i32, waker: Waker) -> Result<Packe
     if kind != SOCK_RAW && kind != SOCK_DGRAM {
         return Err(ESOCKTNOSUPPORT);
     }
-    if !capable_net_raw() {
+    if !net.may_raw() {
         return Err(EPERM);
     }
     let pkt = Pkt {

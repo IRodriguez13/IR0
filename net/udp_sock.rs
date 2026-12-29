@@ -253,7 +253,7 @@ impl<F: Family> Proto for UdpSock<F> {
         // Bound to a group: it hears only that, and sends from an address of
         // the interface.
         let e = if e.ip.is_multicast() && !(v6only && e.ip.is_v4mapped()) {
-            inet::bind_port_check(e)?
+            inet::bind_port_check(sock.net(), e)?
         } else {
             inet::bind_check(sock.net(), e, F::V6, v6only)?
         };

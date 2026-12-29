@@ -54,6 +54,8 @@ struct net *maybe_get_net(struct net *net);
 void put_net(struct net *net);
 /* The caller's namespace. */
 struct net *current_net(void);
+/* Has the caller @cap over the user namespace of @net (Linux sk_net_capable())? */
+bool net_capable(const struct net *net, int cap);
 /* @task's, referenced, or NULL once it left its namespaces. */
 struct net *task_get_net(struct process *task);
 

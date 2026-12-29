@@ -66,6 +66,13 @@ bool capable(int cap)
 	return 1;
 }
 
+bool net_capable(const struct net *net, int cap)
+{
+	(void)net;
+	(void)cap;
+	return 1;
+}
+
 /* Root's credentials, for the group checks of ping sockets. */
 const struct ir0_task_cred *ir0_current_cred(void)
 {

@@ -349,14 +349,16 @@ impl<'a> LinkReq<'a> {
     }
 
     /// Linux rtnl_link_get_net(): the namespace IFLA_NET_NS_PID or
-    /// IFLA_NET_NS_FD names, if either does.
+    /// IFLA_NET_NS_FD names, if either does. The caller must be able to
+    /// change that one too.
     fn target(&self) -> Result<Option<NetRef>> {
-        match (self.word(IFLA_NET_NS_PID), self.word(IFLA_NET_NS_FD)) {
-            (None, None) => Ok(None),
-            (Some(pid), None) => Net::by_pid(pid as i32).map(Some),
-            (None, Some(fd)) => Net::by_fd(fd as i32).map(Some),
-            _ => Err(EINVAL),
-        }
+        let target = match (self.word(IFLA_NET_NS_PID), self.word(IFLA_NET_NS_FD)) {
+            (None, None) => return Ok(None),
+            (Some(pid), None) => Net::by_pid(pid as i32)?,
+            (None, Some(fd)) => Net::by_fd(fd as i32)?,
+            _ => return Err(EINVAL),
+        };
+        if target.may_admin() { Ok(Some(target)) } else { Err(EPERM) }
     }
 
     /// The interface it is about, by index, else by name.
@@ -698,7 +700,7 @@ fn handle(net: &Net, w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
     }
     // Linux rtnetlink_rcv_msg(): changes need CAP_NET_ADMIN.
     let change = !matches!(h.kind, RTM_GETLINK | RTM_GETADDR | RTM_GETROUTE);
-    if change && !netlink::capable_net_admin() {
+    if change && !net.may_admin() {
         return Err(EPERM);
     }
     let _rtnl = net::Rtnl::lock();

@@ -67,6 +67,26 @@ impl Net {
         self.0.get()
     }
 
+    /// The caller may change its configuration (CAP_NET_ADMIN).
+    pub fn may_admin(&self) -> bool {
+        self.capable(bindings::CAP_NET_ADMIN)
+    }
+
+    /// The caller may send and hear whole packets in it (CAP_NET_RAW).
+    pub fn may_raw(&self) -> bool {
+        self.capable(bindings::CAP_NET_RAW)
+    }
+
+    /// The caller may take a privileged port of it (CAP_NET_BIND_SERVICE).
+    pub fn may_bind_service(&self) -> bool {
+        self.capable(bindings::CAP_NET_BIND_SERVICE)
+    }
+
+    fn capable(&self, cap: u32) -> bool {
+        // SAFETY: reads the current task's credentials; self is live.
+        unsafe { bindings::net_capable(self.raw(), cap as core::ffi::c_int) }
+    }
+
     /// The initial namespace.
     pub fn init() -> &'static Net {
         // SAFETY: a static of C, never freed.

@@ -437,7 +437,7 @@ static ssize_t netlink_sendmsg(struct socket *sock, struct sock_msg *msg)
 		from.group = nl_first_group(dst->nl_groups);
 	}
 	/* No protocol here lets any user send to a group (NL_CFG_F_NONROOT_SEND). */
-	if (from.group && !capable(CAP_NET_ADMIN))
+	if (from.group && !net_capable(sock->net, CAP_NET_ADMIN))
 		return -EPERM;
 	if (len > NETLINK_REQ_MAX)
 		return -EMSGSIZE;

@@ -102,12 +102,6 @@ pub fn broadcast(net: &Net, group: u32, msg: &[u8]) {
     unsafe { bindings::netlink_broadcast(net.raw(), NETLINK_ROUTE, group, msg.as_ptr(), msg.len()) }
 }
 
-/// The caller may change the network configuration (CAP_NET_ADMIN).
-pub fn capable_net_admin() -> bool {
-    // SAFETY: reads the current task's credentials.
-    unsafe { bindings::capable(bindings::CAP_NET_ADMIN as core::ffi::c_int) }
-}
-
 type Rcv = fn(&Net, &[u8], u32, &mut [u8], &Sink);
 
 /// One request of a netlink socket of C, handed to its protocol's handler.

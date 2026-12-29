@@ -62,6 +62,11 @@ struct net *current_net(void)
 	return current_nsproxy()->net_ns;
 }
 
+bool net_capable(const struct net *net, int cap)
+{
+	return ns_capable(net->ns.user_ns, cap);
+}
+
 struct net *task_get_net(struct process *task)
 {
 	struct nsproxy *nsproxy = task_get_nsproxy(task);

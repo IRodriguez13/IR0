@@ -13,6 +13,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/net_namespace.h>
 #include <ir0/sock_inet_ioctl.h>
 #include <config.h>
 #include <ir0/capability.h>
@@ -446,7 +447,7 @@ int64_t sock_inet_ioctl(struct net *net, uint64_t request, void *arg)
 {
 	int64_t ret;
 
-	if (sock_ioctl_changes(request) && !capable(CAP_NET_ADMIN))
+	if (sock_ioctl_changes(request) && !net_capable(net, CAP_NET_ADMIN))
 		return -EPERM;
 	rtnl_lock();
 	ret = sock_inet_ioctl_locked(net, request, arg);

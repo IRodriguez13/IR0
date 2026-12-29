@@ -9,11 +9,13 @@
  */
 
 #include "conf.h"
+#include <netinet/in.h>
 #include <signal.h>
 #include <sys/ipc.h>
 #include <sys/mount.h>
 #include <sys/msg.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/time.h>
@@ -35,10 +37,15 @@
 #define CONF_CLONE_NEWIPC 0x08000000UL
 #define CONF_CLONE_NEWUSER 0x10000000UL
 #define CONF_CLONE_NEWPID 0x20000000UL
+#define CONF_CLONE_NEWNET 0x40000000UL
 /* include/uapi/linux/reboot.h */
 #define REBOOT_MAGIC1 0xfee1deadL
 #define REBOOT_MAGIC2 672274793L
 #define REBOOT_CAD_ON 0x89abcdefL
+/* include/uapi/linux/sockios.h, if.h, netlink.h */
+#define CONF_SIOCSIFFLAGS 0x8914
+#define CONF_IFF_UP 1
+#define CONF_IFNAMSIZ 16
 #define PROC_USER_INIT_LINK "user:[4026531837]"
 
 /* The step a child reached, as its exit code, when @cond does not hold. */
@@ -759,5 +766,81 @@ int userns_proc_visible(void)
 {
 	EXPECT(run_child(proc_mounter), 0);
 	EXPECT(run_child(proc_covered), EPERM);
+	return CONF_PASS;
+}
+
+struct userns_ifreq
+{
+	char name[CONF_IFNAMSIZ];
+	short flags;
+	char pad[22];
+};
+
+/* What each of the network's capabilities allows: 0 or -errno. */
+static long lo_up(void)
+{
+	struct userns_ifreq r = { "lo", CONF_IFF_UP, { 0 } };
+	long s = S3(SYS_socket, AF_INET, SOCK_DGRAM, 0);
+	long ret = s < 0 ? s : S3(SYS_ioctl, s, CONF_SIOCSIFFLAGS, &r);
+
+	S1(SYS_close, s);
+	return ret;
+}
+
+static long bind_low_port(void)
+{
+	struct sockaddr_in a = { .sin_family = AF_INET,
+				 .sin_port = __builtin_bswap16(81) };
+	long s = S3(SYS_socket, AF_INET, SOCK_STREAM, 0);
+	long ret = s < 0 ? s : S3(SYS_bind, s, &a, sizeof(a));
+
+	S1(SYS_close, s);
+	return ret;
+}
+
+static long raw_socket(int family)
+{
+	long s = S3(SYS_socket, family, SOCK_RAW,
+		    family == AF_INET ? IPPROTO_ICMP : 0);
+
+	return s < 0 ? s : S1(SYS_close, s);
+}
+
+static int net_child(void)
+{
+	long old;
+
+	STEP(10, root_inside(0));
+	old = S3(SYS_socket, AF_INET, SOCK_DGRAM, 0);
+	STEP(11, old >= 0);
+	/* That of the system, whoever root is here. */
+	STEP(12, lo_up() == -EPERM);
+	STEP(13, bind_low_port() == -EACCES);
+	STEP(14, raw_socket(AF_INET) == -EPERM);
+	STEP(15, raw_socket(AF_PACKET) == -EPERM);
+
+	/* Its own. */
+	STEP(20, S1(SYS_unshare, CONF_CLONE_NEWNET | CONF_CLONE_NEWNS) == 0);
+	STEP(21, lo_up() == 0);
+	STEP(22, bind_low_port() == 0);
+	STEP(23, raw_socket(AF_INET) == 0);
+	STEP(24, raw_socket(AF_PACKET) == 0);
+	STEP(25, MOUNT("none", "sysfs", "sysfs", 0) == 0);
+	STEP(26, S2(SYS_umount2, "sysfs", 0) == 0);
+
+	/* A socket from before is still of the system's network. */
+	{
+		struct userns_ifreq r = { "lo", 0, { 0 } };
+
+		STEP(30, S3(SYS_ioctl, old, CONF_SIOCSIFFLAGS, &r) == -EPERM);
+	}
+	return CHILD_OK;
+}
+
+/* The capabilities of the network are over the namespace of the socket. */
+int userns_net(void)
+{
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "sysfs", 0755), 0);
+	EXPECT(run_child(net_child), CHILD_OK);
 	return CONF_PASS;
 }
