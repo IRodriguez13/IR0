@@ -950,3 +950,4 @@ x86_ia32_seccomp 30
 x86_int80_seccomp 5
 seccomp_trace 30
 ptrace_change_call 10
+seccomp_tsync 60

@@ -124,6 +124,7 @@ IR0_ATOMIC_OPS(atomic64, atomic64_t, int64_t)
 #define READ_ONCE(x)		__atomic_load_n(&(x), __ATOMIC_RELAXED)
 #define WRITE_ONCE(x, v)	__atomic_store_n(&(x), (v), __ATOMIC_RELAXED)
 #define smp_store_release(ptr, v) __atomic_store_n((ptr), (v), __ATOMIC_RELEASE)
+#define smp_load_acquire(ptr) __atomic_load_n((ptr), __ATOMIC_ACQUIRE)
 
 /* Returns the value *ptr held before the call; stores @n only if it was @o. */
 #define cmpxchg(ptr, o, n)						\

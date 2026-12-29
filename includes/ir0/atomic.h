@@ -39,6 +39,7 @@
  *
  *   READ_ONCE(x) / WRITE_ONCE(x, v)           relaxed, on any scalar
  *   smp_store_release(ptr, v)                 release store, on any scalar
+ *   smp_load_acquire(ptr)                     acquire load, on any scalar
  *
  *   barrier()                                 compiler barrier only; CPU
  *                                             fences are smp_mb() in

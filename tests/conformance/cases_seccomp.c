@@ -557,3 +557,143 @@ int seccomp_trace(void)
 	EXPECT(next_event(PTRACE_CONT, pid), -2);
 	return CONF_PASS;
 }
+
+#define SYNC_THREADS 3
+#define SYNC_ROUNDS 200
+
+static char sync_stacks[SYNC_THREADS][16384] __attribute__((aligned(16)));
+static volatile int sync_go;
+static volatile int sync_done;
+static volatile int sync_stop;
+static volatile long sync_tid;
+
+static long sync_clone(int i, int (*fn)(void *))
+{
+	return rt_clone_fn(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND |
+				   CLONE_THREAD | CLONE_SYSVSEM,
+			   sync_stacks[i] + sizeof(sync_stacks[i]), fn, 0);
+}
+
+static int wait_for(volatile int *word, int value)
+{
+	int i;
+
+	for (i = 0; i < 1000 && *word < value; i++)
+		rt_sleep_ms(5);
+	return *word >= value;
+}
+
+/* Has it the filter and no_new_privs that another thread set? */
+static int synced_thread(void *arg)
+{
+	(void)arg;
+	while (!sync_go)
+		rt_sleep_ms(1);
+	if (S0(SYS_getppid) == -DATA_ERRNO &&
+	    S5(SYS_prctl, PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1 &&
+	    S1(SYS_prctl, PR_GET_SECCOMP) == SECCOMP_MODE_FILTER)
+		__sync_fetch_and_add(&sync_done, 1);
+	return 0;
+}
+
+static int diverged_thread(void *arg)
+{
+	(void)arg;
+	if (filter_nr(SYS_getsid, SECCOMP_RET_ERRNO | 3) == 0)
+		sync_tid = S0(SYS_gettid);
+	sync_go = 1;
+	while (!sync_stop)
+		rt_sleep_ms(1);
+	/* It was left with its own. */
+	if (S0(SYS_getppid) > 0 && S1(SYS_getsid, 0) == -3)
+		sync_done = 1;
+	return 0;
+}
+
+static int sync_all(void)
+{
+	struct sock_filter f[] = {
+		LOAD(nr), ONLY_IF(SYS_getppid),
+		RETURN(SECCOMP_RET_ERRNO | DATA_ERRNO),
+		RETURN(SECCOMP_RET_ALLOW),
+	};
+	int i;
+
+	for (i = 0; i < SYNC_THREADS; i++)
+		CHECK(sync_clone(i, synced_thread) > 0);
+	EXPECT(no_new_privs(), 0);
+	EXPECT(filter_of(SECCOMP_FILTER_FLAG_TSYNC, f, COUNT_OF(f)), 0);
+	sync_go = 1;
+	CHECK(wait_for(&sync_done, SYNC_THREADS));
+	return 0;
+}
+
+static int sync_diverged(void)
+{
+	struct sock_filter f[] = {
+		LOAD(nr), ONLY_IF(SYS_getppid),
+		RETURN(SECCOMP_RET_ERRNO | DATA_ERRNO),
+		RETURN(SECCOMP_RET_ALLOW),
+	};
+	const unsigned int flags = SECCOMP_FILTER_FLAG_TSYNC;
+
+	EXPECT(no_new_privs(), 0);
+	CHECK(sync_clone(0, diverged_thread) > 0);
+	CHECK(wait_for(&sync_go, 1));
+	CHECK(sync_tid > 0);
+	/* The number of the thread, or an error, and nobody has the filter. */
+	EXPECT(filter_of(flags, f, COUNT_OF(f)), sync_tid);
+	EXPECT_ERR(filter_of(flags | SECCOMP_FILTER_FLAG_TSYNC_ESRCH, f,
+			     COUNT_OF(f)), ESRCH);
+	EXPECT(S1(SYS_prctl, PR_GET_SECCOMP), SECCOMP_MODE_DISABLED);
+	CHECK(S0(SYS_getppid) > 0);
+	sync_stop = 1;
+	CHECK(wait_for(&sync_done, 1));
+	return 0;
+}
+
+static int calling_thread(void *arg)
+{
+	(void)arg;
+	__sync_fetch_and_add(&sync_go, 1);
+	while (!sync_stop)
+	{
+		long r = S0(SYS_getppid);
+
+		/* Allowed, then an error, never anything else. */
+		if (r <= 0 && r != -DATA_ERRNO)
+			S1(SYS_exit_group, 9);
+	}
+	__sync_fetch_and_add(&sync_done, 1);
+	return 0;
+}
+
+/* Filters arrive while the threads make calls, on all the CPUs. */
+static int sync_storm(void)
+{
+	struct sock_filter f[] = {
+		LOAD(nr), ONLY_IF(SYS_getppid),
+		RETURN(SECCOMP_RET_ERRNO | DATA_ERRNO),
+		RETURN(SECCOMP_RET_ALLOW),
+	};
+	int i;
+
+	EXPECT(no_new_privs(), 0);
+	for (i = 0; i < SYNC_THREADS; i++)
+		CHECK(sync_clone(i, calling_thread) > 0);
+	CHECK(wait_for(&sync_go, SYNC_THREADS));
+	for (i = 0; i < SYNC_ROUNDS; i++)
+		EXPECT(filter_of(SECCOMP_FILTER_FLAG_TSYNC, f, COUNT_OF(f)), 0);
+	sync_stop = 1;
+	CHECK(wait_for(&sync_done, SYNC_THREADS));
+	return 0;
+}
+
+/* SECCOMP_FILTER_FLAG_TSYNC: the filter is for all the threads, or for none. */
+int seccomp_tsync(void)
+{
+	EXPECT(child_status(sync_all), 0);
+	EXPECT(child_status(sync_diverged), 0);
+	EXPECT(child_status(sync_storm), 0);
+	return CONF_PASS;
+}

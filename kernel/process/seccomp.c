@@ -19,6 +19,7 @@
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/ktm/klog.h>
+#include <ir0/pid_namespace.h>
 #include <ir0/process.h>
 #include <ir0/ptrace.h>
 #include <ir0/refcount.h>
@@ -37,8 +38,9 @@
 #define MAX_INSNS_PER_PATH ((1U << 18) / sizeof(struct sock_filter))
 /* What each filter counts for besides its instructions. */
 #define FILTER_PENALTY 4U
-#define SECCOMP_FILTER_FLAGS \
-	(SECCOMP_FILTER_FLAG_LOG | SECCOMP_FILTER_FLAG_SPEC_ALLOW)
+#define SECCOMP_FILTER_FLAGS                                              \
+	(SECCOMP_FILTER_FLAG_LOG | SECCOMP_FILTER_FLAG_SPEC_ALLOW |       \
+	 SECCOMP_FILTER_FLAG_TSYNC | SECCOMP_FILTER_FLAG_TSYNC_ESRCH)
 /* Of the kernel: the task is being killed for a system call. */
 #define SECCOMP_MODE_DEAD (SECCOMP_MODE_FILTER + 1)
 /* Linux MAX_ERRNO: the largest error of a system call. */
@@ -132,6 +134,72 @@ static bool seccomp_may_assign_mode(const process_t *p, int mode)
 	       p->seccomp.mode == mode;
 }
 
+/* The next thread of the process of @self after @t that may make a call. */
+static process_t *seccomp_next_thread(const process_t *self, process_t *t)
+{
+	for (t = t ? t->next : process_list; t; t = t->next)
+	{
+		if (t != self && t->tgid == self->tgid && !t->seccomp.released)
+			return t;
+	}
+	return NULL;
+}
+
+/* @old is what @filter was put on, however many times, or nothing. */
+static bool seccomp_is_ancestor(const struct seccomp_filter *old,
+				const struct seccomp_filter *filter)
+{
+	while (filter && filter != old)
+		filter = filter->prev;
+	return !old || filter;
+}
+
+/*
+ * A thread of current @self with a filter that @self has not, which it would
+ * lose, or in strict mode (Linux seccomp_can_sync_threads()): its number, or
+ * -ESRCH when it has none here. 0 without one. Registry lock held.
+ */
+static pid_t seccomp_diverged_thread(const process_t *self)
+{
+	process_t *t = NULL;
+
+	while ((t = seccomp_next_thread(self, t)))
+	{
+		pid_t nr;
+
+		if (t->seccomp.mode == SECCOMP_MODE_DISABLED ||
+		    (t->seccomp.mode == SECCOMP_MODE_FILTER &&
+		     seccomp_is_ancestor(t->seccomp.filter, self->seccomp.filter)))
+			continue;
+		nr = task_pid_vnr(t);
+		return nr ? nr : -ESRCH;
+	}
+	return 0;
+}
+
+/*
+ * The filters of current @self, and its no_new_privs, for all its threads
+ * (Linux seccomp_sync_threads()). One of them may run through its old filters
+ * now: those are in the chain of the new one, so they stay. Registry lock
+ * held.
+ */
+static void seccomp_sync_threads(const process_t *self)
+{
+	process_t *t = NULL;
+
+	while ((t = seccomp_next_thread(self, t)))
+	{
+		struct seccomp_filter *old = t->seccomp.filter;
+
+		refcount_inc(&self->seccomp.filter->refs);
+		if (self->no_new_privs)
+			t->no_new_privs = 1;
+		seccomp_assign(t, SECCOMP_MODE_FILTER, self->seccomp.filter,
+			       self->seccomp.filter_count);
+		put_seccomp_filter(old);
+	}
+}
+
 static int64_t seccomp_set_mode_strict(void)
 {
 	process_t *self = process_get_current();
@@ -196,22 +264,35 @@ static int seccomp_prepare_filter(const process_t *self, const void *uargs,
 	return 0;
 }
 
-/* @filter goes before those of current @self. Registry lock held. */
+/*
+ * @filter goes before those of current @self. 0, -errno, or the number of the
+ * thread that cannot have it too. Registry lock held.
+ */
 static int seccomp_attach_filter(process_t *self, unsigned int flags,
 				 struct seccomp_filter *filter)
 {
 	const struct seccomp_filter *f;
 	size_t total = filter->len;
+	pid_t diverged;
 
 	for (f = self->seccomp.filter; f; f = f->prev)
 		total += f->len + FILTER_PENALTY;
 	if (total > MAX_INSNS_PER_PATH)
 		return -ENOMEM;
+	if (flags & SECCOMP_FILTER_FLAG_TSYNC)
+	{
+		diverged = seccomp_diverged_thread(self);
+		if (diverged)
+			return flags & SECCOMP_FILTER_FLAG_TSYNC_ESRCH ?
+				       -ESRCH : diverged;
+	}
 	filter->log = (flags & SECCOMP_FILTER_FLAG_LOG) != 0;
 	/* The reference of the task to its last one is the new one's now. */
 	filter->prev = self->seccomp.filter;
 	seccomp_assign(self, SECCOMP_MODE_FILTER, filter,
 		       self->seccomp.filter_count + 1);
+	if (flags & SECCOMP_FILTER_FLAG_TSYNC)
+		seccomp_sync_threads(self);
 	return 0;
 }
 
@@ -425,7 +506,8 @@ static int seccomp_filter_syscall(process_t *p, bool traced)
 	int skip;
 
 	seccomp_data_fill(&sd, &p->syscall_frame);
-	ret = seccomp_run_filters(READ_ONCE(p->seccomp.filter), &sd, &match);
+	ret = seccomp_run_filters(smp_load_acquire(&p->seccomp.filter), &sd,
+				  &match);
 	action = ret & SECCOMP_RET_ACTION_FULL;
 	data = ret & SECCOMP_RET_DATA;
 	switch (action)
