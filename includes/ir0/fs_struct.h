@@ -13,6 +13,7 @@
 
 #include <stddef.h>
 #include <ir0/refcount.h>
+#include <ir0/seqlock.h>
 
 struct dentry;
 struct process;
@@ -32,11 +33,13 @@ struct path
 /*
  * fs_struct_lock (fs/fs_struct.c) guards every task's ->fs and the root
  * and pwd of every fs_struct. The names come from the references, so the
- * current directory has no length of its own.
+ * current directory has no length of its own. A task reads those of its own
+ * under RCU instead, whole when @seq did not move.
  */
 struct fs_struct
 {
 	refcount_t users;
+	seqcount_t seq;	/* changes of root and pwd */
 	struct path root;
 	struct path pwd;
 };

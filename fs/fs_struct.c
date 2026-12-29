@@ -15,7 +15,9 @@
 #include <ir0/dcache.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
+#include <ir0/path_user.h>
 #include <ir0/process.h>
+#include <ir0/rcupdate.h>
 #include <ir0/spinlock.h>
 #include <ir0/mnt_namespace.h>
 #include <string.h>
@@ -136,8 +138,10 @@ void fs_struct_remap_mounts(struct fs_struct *fs, struct vfs_mount *from,
 {
 	unsigned long flags = ir0_spin_lock_irqsave(&fs_struct_lock);
 
+	write_seqcount_begin(&fs->seq);
 	fs_path_remap(&fs->root, from, to);
 	fs_path_remap(&fs->pwd, from, to);
+	write_seqcount_end(&fs->seq);
 	ir0_spin_unlock_irqrestore(&fs_struct_lock, flags);
 }
 
@@ -196,7 +200,9 @@ static void set_fs_path(int pwd, const struct path *path)
 		struct path *slot = pwd ? &p->fs->pwd : &p->fs->root;
 
 		old = *slot;
+		write_seqcount_begin(&p->fs->seq);
 		*slot = *path;
+		write_seqcount_end(&p->fs->seq);
 	}
 	ir0_spin_unlock_irqrestore(&fs_struct_lock, flags);
 	path_put(&old);
@@ -238,11 +244,17 @@ void chroot_fs_refs(const struct path *old_root, const struct path *new_root)
 		unsigned long flags;
 
 		pid = p->task.pid;
-		if (pns == ns && p->fs)
+		if (pns == ns)
 		{
 			flags = ir0_spin_lock_irqsave(&fs_struct_lock);
-			(void)replace_path(&p->fs->root, old_root, new_root);
-			(void)replace_path(&p->fs->pwd, old_root, new_root);
+			/* It may be exiting: exit_fs() takes it away. */
+			if (p->fs)
+			{
+				write_seqcount_begin(&p->fs->seq);
+				(void)replace_path(&p->fs->root, old_root, new_root);
+				(void)replace_path(&p->fs->pwd, old_root, new_root);
+				write_seqcount_end(&p->fs->seq);
+			}
 			ir0_spin_unlock_irqrestore(&fs_struct_lock, flags);
 		}
 		if (pns)
@@ -276,14 +288,29 @@ int d_absolute_path(const struct path *path, char *buf, size_t size)
 	return (int)(size - (size_t)pos - 1);
 }
 
+/*
+ * Of the calling task, for every name it uses: no lock and no references. RCU
+ * keeps the dentry, those above it and the mount, whoever changes directory.
+ */
 static int fs_name(int pwd, char *buf, size_t size)
 {
-	struct path path;
+	const process_t *p = process_get_current();
+	const struct fs_struct *fs = p ? p->fs : NULL;
+	struct path path = { 0 };
+	unsigned int seq;
 	int ret;
 
-	get_fs_path(process_get_current(), pwd, &path);
+	rcu_read_lock();
+	if (fs)
+	{
+		do
+		{
+			seq = read_seqcount_begin(&fs->seq);
+			path = pwd ? fs->pwd : fs->root;
+		} while (read_seqcount_retry(&fs->seq, seq));
+	}
 	ret = d_absolute_path(&path, buf, size);
-	path_put(&path);
+	rcu_read_unlock();
 	return ret;
 }
 
@@ -299,7 +326,7 @@ int fs_root_name(char *buf, size_t size)
 
 int d_path(const struct path *path, char *buf, size_t size)
 {
-	char *root __free(kfree) = kmalloc(VFS_PATH_MAX);
+	char *root __free(putname) = __getname();
 	int len;
 	int rlen;
 
