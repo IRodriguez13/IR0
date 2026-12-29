@@ -84,7 +84,7 @@ at a refcounted `struct nsproxy` (`includes/ir0/nsproxy.h`) holding one
 namespace of each kind; tasks in the same namespaces share it.
 `clone(2)`, `clone3(2)` and `unshare(2)` make new ones with
 `CLONE_NEWUTS`, `CLONE_NEWIPC`, `CLONE_NEWNS`, `CLONE_NEWPID` and
-`CLONE_NEWNET`; every one needs `CAP_SYS_ADMIN`.
+`CLONE_NEWNET`; every one needs `CAP_SYS_ADMIN` over the user namespace of the caller.
 
 | Kind | Where | What is per namespace |
 |------|-------|-----------------------|
@@ -122,8 +122,30 @@ leaves out unbindable mounts. Peers share a filesystem: the same backend
 path is the same place under each. The tables hold paths, so where the
 place is taken or covered by a mount below the peer no copy is made.
 
-Not yet: `CLONE_NEWUSER` (`EINVAL`, user namespaces are out of scope),
-`CLONE_NEWCGROUP`, `CLONE_NEWTIME` (`EINVAL`; it needs a
+A user namespace (`CLONE_NEWUSER`, `kernel/nsproxy/user_namespace.c`, the
+maps in `idmap.rs`) needs no capability to make. The kernel keeps ids of the
+initial namespace only; `make_kuid()` and `from_kuid_munged()` translate where
+one meets a program, by `/proc/<pid>/uid_map` and `gid_map`. A task has every
+capability in the namespace it makes and none outside:
+
+- `capable()` asks over the initial namespace, so a check is closed to the
+  others until it is changed to `ns_capable()` with the namespace of the
+  object: the task, the UTS, IPC, net, pid or mount namespace.
+- Over a file a capability counts when its user and its group both have an id
+  in the namespace (`capable_wrt_inode()`).
+- Mounts: tmpfs, proc, sysfs and mqueue. What a less privileged mount
+  namespace is given cannot be unmounted, moved or made writable there, and
+  it sends nothing back (`fs/mnt_userns.c`).
+- A map is judged by who opened the file as well as by who writes it
+  (`struct ns_cred`, Linux `file->f_cred`).
+
+Differences from Linux: `/proc/sys/user/max_user_namespaces` counts those of
+the whole system, not of each user; the other kinds and the mounts have no
+limit; `devpts` is mounted only by the initial namespace; a map applies to the
+namespace the task is in when it is written, not when the file was opened; no
+`NS_GET_USERNS` nor `NS_GET_PARENT`.
+
+Not yet: `CLONE_NEWCGROUP`, `CLONE_NEWTIME` (`EINVAL`; it needs a
 vDSO page per namespace and absolute timers in its clocks); `mq_notify`
 with `SIGEV_THREAD` (`EINVAL`, it needs a netlink socket) and
 `RLIMIT_MSGQUEUE`; a propagated mount does not stack or hide under

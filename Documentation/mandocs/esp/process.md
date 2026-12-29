@@ -113,8 +113,31 @@ comparten un sistema de archivos: la misma ruta del backend es el mismo
 lugar bajo cada uno. Las tablas guardan rutas, así que donde el lugar
 está ocupado o tapado por un montaje debajo del par no se hace copia.
 
-Pendiente: `CLONE_NEWUSER` (`EINVAL`, user namespaces fuera de alcance),
-`CLONE_NEWCGROUP`, `CLONE_NEWTIME` (`EINVAL`; requiere
+Un espacio de usuario (`CLONE_NEWUSER`, `kernel/nsproxy/user_namespace.c`,
+los mapas en `idmap.rs`) no pide ninguna capacidad para crearse. El kernel
+guarda solo ids del espacio inicial; `make_kuid()` y `from_kuid_munged()`
+traducen donde uno llega a un programa, según `/proc/<pid>/uid_map` y
+`gid_map`. Una tarea tiene todas las capacidades en el espacio que crea y
+ninguna afuera:
+
+- `capable()` pregunta sobre el espacio inicial: un control queda cerrado a
+  los demás hasta que se cambia por `ns_capable()` con el espacio del objeto:
+  la tarea, o el espacio UTS, IPC, de red, de pid o de montajes.
+- Sobre un archivo, una capacidad vale si su usuario y su grupo tienen id en
+  el espacio (`capable_wrt_inode()`).
+- Montajes: tmpfs, proc, sysfs y mqueue. Lo que recibe un espacio de montajes
+  con menos permisos no se puede desmontar, mover ni volver escribible ahí, y
+  no devuelve nada (`fs/mnt_userns.c`).
+- Un mapa se juzga por quién abrió el archivo además de quién lo escribe
+  (`struct ns_cred`, el `file->f_cred` de Linux).
+
+Diferencias con Linux: `/proc/sys/user/max_user_namespaces` cuenta los de todo
+el sistema, no los de cada usuario; los otros tipos y los montajes no tienen
+límite; `devpts` lo monta solo el espacio inicial; un mapa se aplica al
+espacio de la tarea al escribirlo, no al abrir el archivo; faltan
+`NS_GET_USERNS` y `NS_GET_PARENT`.
+
+Pendiente: `CLONE_NEWCGROUP`, `CLONE_NEWTIME` (`EINVAL`; requiere
 una página vDSO por namespace y timers absolutos en sus relojes);
 `mq_notify` con `SIGEV_THREAD` (`EINVAL`, requiere un socket netlink) y
 `RLIMIT_MSGQUEUE`; un montaje propagado no se apila ni se oculta bajo

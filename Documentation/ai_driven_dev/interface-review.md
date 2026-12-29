@@ -1798,7 +1798,7 @@ Candidates for `static` or a subsystem-private header. Symbols defined by both I
 - `fault.h`: `ir0_fault_kind_name`
 - `fb.h`: `ir0_fb_write_rect`
 - `fd_resource.h`: `fd_resource_forget`
-- `files_struct.h`: `files_create`, `files_get`, `files_put`, `process_files_bind`, `fd_slot_note_destroyed`, `process_files_share`, `process_files_clone`
+- `files_struct.h`: `files_create`, `files_get`, `files_put`, `process_files_bind`, `fd_slot_note_destroyed`, `copy_files`
 - `flock.h`: `ir0_flock_release_file`
 - `fpu_backend.h`: `fpu_init`, `fpu_switch`, `fpu_copy_current`, `fpu_save_sigcontext`, `fpu_signal_enter`, `fpu_sanitize_sigcontext`, `fpu_load_sigcontext`
 - `futex.h`: `ir0_futex_drop_process`, `ir0_futex_before_sleep`

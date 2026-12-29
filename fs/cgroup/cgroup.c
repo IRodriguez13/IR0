@@ -263,8 +263,8 @@ static int cgroup_parse_pid(const char *data, size_t len, pid_t *pid)
 /*
  * Linux __cgroup_procs_write(): the process of @pid (0: the writer) moves to
  * @group whole. The destination file takes MAY_WRITE (the VFS already checked
- * that at open; IR0 has no f_cred, so the write checks it again with the
- * current credentials). Then cgroup_attach_permissions() takes MAY_WRITE on
+ * that at open; the write checks it again, with the credentials of who writes
+ * and not, as Linux, of who opened). Then cgroup_attach_permissions() takes MAY_WRITE on
  * the common ancestor of the target's cgroup and @group
  * (cgroup_procs_write_permission()). cgroup.threads moves no task: one can
  * only "move" to the domain it is in (Linux EOPNOTSUPP between domain groups).

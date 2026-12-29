@@ -512,3 +512,8 @@ unlock_kernel (nothing)
 kernel_locked (nothing)
 file_lock_kernel (nothing)
 syscall_runs_unlocked (nothing)
+
+# Namespaces and descriptors (includes/ir0/nsproxy.h, files_struct.h)
+ns_alloc_inum ns_common_init()
+process_files_share copy_files() with CLONE_FILES
+process_files_clone copy_files()
