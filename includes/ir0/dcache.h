@@ -68,6 +68,17 @@ struct dentry *d_alloc_root(struct inode *inode);
 struct dentry *d_lookup(struct dentry *parent, const char *name, size_t len);
 
 /*
+ * A walk without references, in an RCU reader: @seq is from d_seq_begin(), and
+ * what was found stands while d_seq_retry() says 0. dget_rcu() makes it a
+ * reference, or says that there is none left to share.
+ */
+unsigned int d_seq_begin(void);
+int d_seq_retry(unsigned int seq);
+struct dentry *d_lookup_rcu(struct dentry *parent, const char *name, size_t len,
+			    unsigned int seq);
+bool dget_rcu(struct dentry *dentry);
+
+/*
  * Cache the result of a lookup of @name in @parent: @inode (its reference
  * is taken over) or NULL for a negative entry. Returns the dentry with one
  * reference, or NULL when out of memory. A filesystem whose super_block is

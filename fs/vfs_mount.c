@@ -37,6 +37,7 @@
 #include <ir0/poll.h>
 #include <ir0/user_namespace.h>
 #include <ir0/wait.h>
+#include <ir0/seqlock.h>
 #include <string.h>
 #include "vfs_internal.h"
 
@@ -53,6 +54,8 @@ static struct file_system_type *fs_types  = NULL;
  * lock is taken with it. Who changes a table (the list, a path, mnt_parent)
  * takes it for the change, and is the only one: the fs-op lock.
  */
+/* Odd while mount_lock is held for a change. */
+static seqcount_t mount_seq = SEQCNT_ZERO;
 static ir0_spinlock_t mount_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_LEAF);
 
 struct mnt_namespace init_mnt_ns = {
@@ -304,7 +307,12 @@ static unsigned int mount_filter_bit(const char *path)
 
 unsigned long mount_write_lock(void)
 {
-    return ir0_spin_lock_irqsave(&mount_lock);
+    unsigned long flags = ir0_spin_lock_irqsave(&mount_lock);
+
+    write_seqcount_begin(&mount_seq);
+    /* A walk counts a mount, then looks at mount_seq: one of us sees it. */
+    smp_mb();
+    return flags;
 }
 
 void mount_write_unlock(struct mnt_namespace *ns, unsigned long flags)
@@ -320,18 +328,40 @@ void mount_write_unlock(struct mnt_namespace *ns, unsigned long flags)
     }
     for (i = 0; i < MNT_FILTER_WORDS; i++)
         atomic64_set(&ns->filter[i], (int64_t)bits[i]);
+    write_seqcount_end(&mount_seq);
     ir0_spin_unlock_irqrestore(&mount_lock, flags);
+}
+
+/* 0 for most names of a walk, which are no mount point. */
+static int mount_filter_test(const char *path)
+{
+    const struct mnt_namespace *ns = current_mnt_ns();
+    unsigned int bit = mount_filter_bit(path);
+
+    return (uint64_t)atomic64_read(&ns->filter[bit / 64]) >> (bit % 64) & 1;
+}
+
+unsigned int mount_seq_begin(void)
+{
+    return read_seqcount_begin(&mount_seq);
+}
+
+int mount_seq_retry(unsigned int seq)
+{
+    return read_seqcount_retry(&mount_seq, seq);
+}
+
+struct vfs_mount *lookup_mnt_rcu(const char *path)
+{
+    return mount_filter_test(path) ? mount_at(path) : NULL;
 }
 
 struct vfs_mount *lookup_mnt(const char *path)
 {
-    struct mnt_namespace *ns = current_mnt_ns();
-    unsigned int bit = mount_filter_bit(path);
     struct vfs_mount *m;
     unsigned long flags;
 
-    /* Most names of a walk are no mount point: no lock for them. */
-    if (!((uint64_t)atomic64_read(&ns->filter[bit / 64]) >> (bit % 64) & 1))
+    if (!mount_filter_test(path))
         return NULL;
     flags = ir0_spin_lock_irqsave(&mount_lock);
     m = mntget(mount_at(path));
@@ -389,19 +419,22 @@ static struct dentry *vfs_mount_root_dentry(struct vfs_mount *m)
 
 int mnt_path_prepend(const struct vfs_mount *m, char *buf, size_t pos)
 {
-    unsigned long flags = ir0_spin_lock_irqsave(&mount_lock);
-    size_t len = strlen(m->path);
-    int ret = -ENAMETOOLONG;
+    const char next = buf[pos];
+    unsigned int seq;
+    size_t len;
+    int ret;
 
-    /* "/" followed by names is already their leading slash. */
-    if (len == 1 && buf[pos] == '/')
-        len = 0;
-    if (pos >= len)
+    do
     {
-        memcpy(buf + pos - len, m->path, len);
-        ret = (int)(pos - len);
-    }
-    ir0_spin_unlock_irqrestore(&mount_lock, flags);
+        seq = read_seqcount_begin(&mount_seq);
+        len = strlen(m->path);
+        /* "/" followed by names is already their leading slash. */
+        if (len == 1 && next == '/')
+            len = 0;
+        ret = pos >= len ? (int)(pos - len) : -ENAMETOOLONG;
+        if (ret >= 0)
+            memcpy(buf + ret, m->path, len);
+    } while (read_seqcount_retry(&mount_seq, seq));
     return ret;
 }
 
@@ -756,9 +789,9 @@ static void vfs_mount_free(struct vfs_mount *m)
         if (m->fs && m->fs->kill_sb)
             m->fs->kill_sb(m->sb);
         put_user_ns(m->sb->s_user_ns);
-        kfree(m->sb);
+        kfree_rcu(m->sb, s_rcu);
     }
-    kfree(m);
+    kfree_rcu(m, mnt_rcu);
 }
 
 /*

@@ -13,6 +13,7 @@
 #include <ir0/atomic.h>
 #include <ir0/stat.h>
 #include <ir0/mutex.h>
+#include <ir0/rcupdate.h>
 #include <ir0/rwsem.h>
 #include <ir0/types.h>
 #include <ir0/vfs_backend.h>
@@ -23,6 +24,7 @@
 #define ANON_INODE_INO 1
 
 struct filemap;
+struct ir0_task_cred;
 struct pipe;
 struct user_namespace;
 
@@ -48,6 +50,7 @@ struct super_block
 	/* One rename between directories at a time: the tree stays one. */
 	struct mutex s_vfs_rename_mutex;
 	atomic_t s_writers; /* through any mount, as vfs_mount.mnt_writers */
+	struct rcu_head s_rcu;
 	int s_detached; /* a mount of it left the tables (fs-op lock) */
 	ino_t s_root_ino; /* the root directory; 0 for one without a number */
 	/* Generated files: the path of the root, NULL for "" (<ir0/libfs.h>). */
@@ -66,6 +69,9 @@ struct super_block
 #define I_ORPHAN 1u
 /* i_state: an O_TMPFILE file without O_EXCL: linkat(2) may name it. */
 #define I_LINKABLE 2u
+
+/* i_search: the bit, below a count of the changes of mode or ACL. */
+#define INODE_SEARCH_ALL 1
 
 /*
  * One file of one filesystem with inode operations, named
@@ -88,6 +94,8 @@ struct inode
 	void *i_private; /* backend per-file state (s_op->open_inode) */
 	struct pipe *i_pipe; /* FIFO: the pipe while it is open (pipe_lock) */
 	struct inode *i_next;
+	struct rcu_head i_rcu; /* a walk may still look at i_mode, i_search */
+	atomic_t i_search; /* inode_may_search() */
 	/*
 	 * Linux i_rwsem: one write(2) or truncate at a time, whole. Taken
 	 * before mmap_lock and the fs-op lock.
@@ -122,6 +130,16 @@ struct inode *iget_root(struct super_block *sb);
  * fs-op lock, which keeps the returned inode alive until it is released.
  */
 struct inode *inode_renumber(struct super_block *sb, ino_t from, ino_t to);
+/*
+ * May @cred search the directory @dir? That anyone may, on a filesystem that
+ * changes its attributes only through this one's calls, stays known.
+ */
+int inode_may_search(struct inode *dir, const struct ir0_task_cred *cred);
+/* Known to be a directory that anyone may search. In an RCU reader too. */
+static inline int inode_search_all(const struct inode *dir)
+{
+	return atomic_read(&dir->i_search) & INODE_SEARCH_ALL;
+}
 void ihold(struct inode *inode);
 /* How many references @inode has now. */
 int inode_users(const struct inode *inode);

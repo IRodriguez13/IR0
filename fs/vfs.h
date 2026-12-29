@@ -19,6 +19,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <ir0/rcupdate.h>
 #include <ir0/refcount.h>
 #include <ir0/types.h>
 #include <ir0/vfs_backend.h>
@@ -113,6 +114,7 @@ struct file_system_type {
 /* Mount table entry */
 struct vfs_mount {
     int mnt_id; /* unique; 1 is above the root, and nobody's */
+    struct rcu_head mnt_rcu;
     char path[VFS_PATH_MAX];
     char root_path[VFS_PATH_MAX]; /* what it shows of its filesystem: "/", or a bind's */
     char dev[64];

@@ -222,10 +222,10 @@ static struct dentry *d_find(struct dentry *parent, const char *name,
  * d_find() in an RCU reader. A rename may change what it looks at; it follows
  * a name only with its own length, and the caller asks @seq for the rest.
  */
-static struct dentry *d_find_rcu(struct dentry *parent, const char *name,
-				 size_t len, unsigned int hash,
-				 unsigned int seq)
+struct dentry *d_lookup_rcu(struct dentry *parent, const char *name, size_t len,
+			    unsigned int seq)
 {
+	const unsigned int hash = d_hash_of(parent, name, len);
 	struct dentry *d;
 
 	for (d = rcu_dereference(dcache[hash % DCACHE_BUCKETS]); d;
@@ -240,15 +240,32 @@ static struct dentry *d_find_rcu(struct dentry *parent, const char *name,
 		d_name = READ_ONCE(d->d_name);
 		if (read_seqcount_retry(&dcache_seq, seq))
 			return NULL;
-		if (memcmp(d_name, name, len) == 0)
-			return d;
+		if (memcmp(d_name, name, len) != 0)
+			continue;
+		if (!READ_ONCE(d->d_referenced))
+			WRITE_ONCE(d->d_referenced, 1);
+		return d;
 	}
 	return NULL;
 }
 
+unsigned int d_seq_begin(void)
+{
+	return read_seqcount_begin(&dcache_seq);
+}
+
+int d_seq_retry(unsigned int seq)
+{
+	return read_seqcount_retry(&dcache_seq, seq);
+}
+
+bool dget_rcu(struct dentry *dentry)
+{
+	return refcount_inc_not_zero(&dentry->d_count);
+}
+
 struct dentry *d_lookup(struct dentry *parent, const char *name, size_t len)
 {
-	unsigned int hash = d_hash_of(parent, name, len);
 	unsigned int seq;
 	struct dentry *d;
 
@@ -258,13 +275,11 @@ struct dentry *d_lookup(struct dentry *parent, const char *name, size_t len)
 	do
 	{
 		seq = read_seqcount_begin(&dcache_seq);
-		d = d_find_rcu(parent, name, len, hash, seq);
+		d = d_lookup_rcu(parent, name, len, seq);
 	} while (read_seqcount_retry(&dcache_seq, seq));
 	/* One that nothing holds is on its way out: not cached. */
-	if (d && !refcount_inc_not_zero(&d->d_count))
+	if (d && !dget_rcu(d))
 		d = NULL;
-	if (d && !READ_ONCE(d->d_referenced))
-		WRITE_ONCE(d->d_referenced, 1);
 	rcu_read_unlock();
 	return d;
 }
@@ -501,28 +516,42 @@ void d_move(struct dentry *dentry, struct dentry *target)
 	d_kill_list(kill);
 }
 
+/* dentry_path() of the moment of @seq: what it returns is of no use after. */
+static int dentry_path_rcu(const struct dentry *d, const struct dentry *root,
+			   char *buf, size_t size, unsigned int seq)
+{
+	const struct dentry *parent;
+	size_t pos = size;
+
+	for (; d != root && (parent = READ_ONCE(d->d_parent)) != NULL; d = parent)
+	{
+		const size_t len = READ_ONCE(d->d_namelen);
+		const char *name = READ_ONCE(d->d_name);
+
+		/* The length is of that name only if no rename came. */
+		if (read_seqcount_retry(&dcache_seq, seq) || pos < len + 1)
+			return -ENAMETOOLONG;
+		pos -= len;
+		memcpy(buf + pos, name, len);
+		buf[--pos] = '/';
+	}
+	return (int)pos;
+}
+
 int dentry_path(const struct dentry *dentry, const struct dentry *root,
 		char *buf, size_t size)
 {
-	const struct dentry *d;
-	unsigned long flags;
-	size_t pos = size;
-	int ret = 0;
+	unsigned int seq;
+	int ret;
 
-	flags = ir0_spin_lock_irqsave(&dcache_lock);
-	for (d = dentry; d != root && d->d_parent; d = d->d_parent)
+	rcu_read_lock();
+	do
 	{
-		if (pos < d->d_namelen + 1)
-		{
-			ret = -ENAMETOOLONG;
-			break;
-		}
-		pos -= d->d_namelen;
-		memcpy(buf + pos, d->d_name, d->d_namelen);
-		buf[--pos] = '/';
-	}
-	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
-	return ret != 0 ? ret : (int)pos;
+		seq = read_seqcount_begin(&dcache_seq);
+		ret = dentry_path_rcu(dentry, root, buf, size, seq);
+	} while (read_seqcount_retry(&dcache_seq, seq));
+	rcu_read_unlock();
+	return ret;
 }
 
 void d_prune_sb(struct super_block *sb)

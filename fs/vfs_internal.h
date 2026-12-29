@@ -61,6 +61,14 @@ struct vfs_mount *vfs_ns_find_mount(struct mnt_namespace *ns, const char *path,
 unsigned long mount_write_lock(void);
 void mount_write_unlock(struct mnt_namespace *ns, unsigned long flags);
 /*
+ * lookup_mnt() for a walk without references, in an RCU reader. What it finds
+ * stands while mount_seq_retry() says 0: asked after mntget() and smp_mb(),
+ * the mount is held.
+ */
+unsigned int mount_seq_begin(void);
+int mount_seq_retry(unsigned int seq);
+struct vfs_mount *lookup_mnt_rcu(const char *path);
+/*
  * Put the path of @m before the names that begin at @buf + @pos, "" or
  * "/...". Returns where the whole begins, or -ENAMETOOLONG.
  */
@@ -157,6 +165,11 @@ int vfs_validate_path(const char *path);
  * is not cached is looked up there, once: @dentry is NULL until then.
  */
 #define LOOKUP_LOCK   16u
+/*
+ * Without references or locks, in an RCU reader, as far as that goes; -ECHILD:
+ * something changed meanwhile, walk again without it. For vfs_path_walk().
+ */
+#define LOOKUP_RCU    32u
 
 /* Directories one walk can stand in (the ".." stack). */
 #define NAMEI_DEPTH 256
@@ -196,6 +209,10 @@ struct nameidata
 	unsigned int flags;
 	unsigned int links;
 	int depth;
+	/* Without references: what d_seq_retry() and mount_seq_retry() ask. */
+	int rcu;
+	unsigned int d_seq;
+	unsigned int m_seq;
 	/* The path buffers and the directory stack (heap, PATH_MAX names). */
 	struct nd_walk *w;
 };

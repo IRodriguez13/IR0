@@ -9,12 +9,14 @@
  */
 
 #include <ir0/atomic.h>
+#include <ir0/cred.h>
 #include <ir0/errno.h>
 #include <ir0/filemap.h>
 #include <ir0/inode.h>
 #include <ir0/libfs.h>
 #include <ir0/kmem.h>
 #include <ir0/spinlock.h>
+#include <linux/xattr.h>
 #include <string.h>
 #include "vfs_internal.h"
 
@@ -266,7 +268,7 @@ void iput(struct inode *inode)
 	if (!last)
 		return;
 	inode_evict(inode);
-	kfree(inode);
+	kfree_rcu(inode, i_rcu);
 }
 
 int inode_write_access(struct inode *inode, int who)
@@ -617,18 +619,49 @@ static void inode_inc_version(struct inode *dir)
 #define DIR_HOOK(dir, field, none, ...)					\
 	INODE_CALL(dir, dir, i_op, field, none, __VA_ARGS__)
 
+/* After a change of the mode or the ACL of @inode, even one that failed. */
+static void inode_search_changed(struct inode *inode)
+{
+	int old;
+
+	if (!inode)
+		return;
+	do
+		old = atomic_read(&inode->i_search);
+	while (atomic_cmpxchg(&inode->i_search, old,
+			      (old | INODE_SEARCH_ALL) + 1) != old);
+}
+
+static int inode_do_setattr(struct inode *inode, const struct iattr *ia)
+{
+	INODE_HOOK(inode, i_op, setattr, -ENOSYS, inode, ia);
+}
+
 int inode_setattr(struct inode *inode, const struct iattr *ia)
 {
+	int ret;
+
 	if (!ia)
 		return -EINVAL;
-	INODE_HOOK(inode, i_op, setattr, -ENOSYS, inode, ia);
+	ret = inode_do_setattr(inode, ia);
+	inode_search_changed(inode);
+	return ret;
+}
+
+static int inode_do_setxattr(struct inode *inode, const char *name,
+			     const void *value, size_t size, int flags)
+{
+	INODE_HOOK(inode, i_op, setxattr, -EOPNOTSUPP,
+		   inode, name, value, size, flags);
 }
 
 int inode_setxattr(struct inode *inode, const char *name, const void *value,
 		   size_t size, int flags)
 {
-	INODE_HOOK(inode, i_op, setxattr, -EOPNOTSUPP,
-		   inode, name, value, size, flags);
+	int ret = inode_do_setxattr(inode, name, value, size, flags);
+
+	inode_search_changed(inode);
+	return ret;
 }
 
 ssize_t inode_getxattr(struct inode *inode, const char *name, void *value,
@@ -636,6 +669,31 @@ ssize_t inode_getxattr(struct inode *inode, const char *name, void *value,
 {
 	INODE_HOOK(inode, i_op, getxattr, -EOPNOTSUPP,
 		   inode, name, value, size);
+}
+
+int inode_may_search(struct inode *dir, const struct ir0_task_cred *cred)
+{
+	const mode_t all = S_IXUSR | S_IXGRP | S_IXOTH;
+	const int seen = atomic_read_acquire(&dir->i_search);
+	stat_t st;
+	ssize_t acl;
+	int ret;
+
+	if (seen & INODE_SEARCH_ALL)
+		return 0;
+	ret = inode_stat(dir, &st);
+	if (ret != 0)
+		return ret;
+	if (inode_permission(dir, cred, &st, ACCESS_EXEC) != 0)
+		return -EACCES;
+	if (!dir->i_sb->i_op->own_locks || (st.st_mode & all) != all)
+		return 0;
+	/* A change since @seen was read moved the count: then it is not set. */
+	acl = inode_getxattr(dir, XATTR_NAME_POSIX_ACL_ACCESS, NULL, 0);
+	if (acl == -ENODATA || acl == -EOPNOTSUPP)
+		(void)atomic_cmpxchg(&dir->i_search, seen,
+				     seen | INODE_SEARCH_ALL);
+	return 0;
 }
 
 ssize_t inode_listxattr(struct inode *inode, char *list, size_t size)

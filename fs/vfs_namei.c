@@ -96,6 +96,65 @@ static struct vfs_mount *nd_mnt(const struct nameidata *nd)
     return nd->w->mnt[i];
 }
 
+/* Did a name or a mount change since the walk without references began? */
+static int nd_stale(const struct nameidata *nd)
+{
+    return d_seq_retry(nd->d_seq) || mount_seq_retry(nd->m_seq);
+}
+
+/*
+ * The walk goes on with references, to all it stands in: for what sleeps.
+ * -ECHILD: from the beginning (Linux try_to_unlazy()).
+ */
+static int nd_unlazy(struct nameidata *nd)
+{
+    int stale;
+    int n;
+
+    for (n = 0; n < nd->depth && dget_rcu(nd->w->stack[n]); n++)
+        (void)mntget(nd->w->mnt[n]);
+    smp_mb(); /* mount_write_lock() */
+    stale = n < nd->depth || nd_stale(nd);
+    nd->rcu = 0;
+    rcu_read_unlock();
+    nd->depth = n;
+    return stale ? -ECHILD : 0;
+}
+
+/* The walk ends at @d of @m, which the caller only looks at. */
+static int nd_end(struct nameidata *nd, struct dentry *d, struct vfs_mount *m)
+{
+    int stale;
+
+    if (!nd->rcu)
+    {
+        nd->mnt = mntget(m);
+        nd->dentry = dget(d);
+        return 0;
+    }
+    if (dget_rcu(d))
+    {
+        nd->mnt = mntget(m);
+        nd->dentry = d;
+    }
+    smp_mb(); /* mount_write_lock() */
+    stale = !nd->dentry || nd_stale(nd);
+    nd->rcu = 0;
+    rcu_read_unlock();
+    nd->depth = 0;
+    return stale ? -ECHILD : 0;
+}
+
+/* Let go of what a walk met and does not go into. */
+static void nd_put(const struct nameidata *nd, struct dentry *d,
+                   struct vfs_mount *m)
+{
+    if (nd->rcu)
+        return;
+    dput(d);
+    mntput(m);
+}
+
 /*
  * Enter @d as the new current directory, the root of the mount @m unless
  * that is NULL. Both references are taken over.
@@ -104,8 +163,7 @@ static int nd_push(struct nameidata *nd, struct dentry *d, struct vfs_mount *m)
 {
     if (nd->depth >= NAMEI_DEPTH)
     {
-        dput(d);
-        mntput(m);
+        nd_put(nd, d, m);
         return -ENAMETOOLONG;
     }
     nd->w->plen[nd->depth] = (unsigned short)strlen(nd->path);
@@ -128,8 +186,8 @@ static void nd_pop(struct nameidata *nd)
 {
     if (nd->depth <= 1)
         return;
-    dput(nd->w->stack[--nd->depth]);
-    mntput(nd->w->mnt[nd->depth]);
+    nd->depth--;
+    nd_put(nd, nd->w->stack[nd->depth], nd->w->mnt[nd->depth]);
     nd->path[nd->w->plen[nd->depth - 1]] = '\0';
 }
 
@@ -160,15 +218,18 @@ static int nd_may_lookup(struct nameidata *nd)
 {
     const struct ir0_task_cred *cred = ir0_current_cred();
     struct inode *dir = nd_top(nd)->d_inode;
-    stat_t st;
     int ret;
 
-    if (!(nd->flags & LOOKUP_PERM) || !cred || capable(CAP_DAC_READ_SEARCH))
+    if (!(nd->flags & LOOKUP_PERM) || !cred || inode_search_all(dir) ||
+        capable(CAP_DAC_READ_SEARCH))
         return 0;
-    ret = inode_stat(dir, &st);
-    if (ret != 0)
-        return ret;
-    return inode_permission(dir, cred, &st, ACCESS_EXEC) != 0 ? -EACCES : 0;
+    if (nd->rcu)
+    {
+        ret = nd_unlazy(nd);
+        if (ret != 0)
+            return ret;
+    }
+    return inode_may_search(dir, cred);
 }
 
 /* The names of the directory @dir do not change until dir_unlock_shared(). */
@@ -328,7 +389,43 @@ static int nd_splice(struct nameidata *nd, const char *rest)
     return 0;
 }
 
-int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
+/*
+ * What the walk meets as @name, @len bytes and the end of nd->path: what is
+ * mounted there, in @mnt, or what the directory has. With references, but in
+ * an RCU walk, which this may end.
+ */
+static int nd_step(struct nameidata *nd, const char *name, size_t len,
+                   struct vfs_mount **mnt, struct dentry **child)
+{
+    struct vfs_mount *m = nd->rcu ? lookup_mnt_rcu(nd->path) :
+                                    lookup_mnt(nd->path);
+    int ret;
+
+    *mnt = m;
+    if (m)
+    {
+        /* A mount point: the walk goes on in the mounted filesystem. */
+        if (m->mnt_expiry_mark)
+            m->mnt_expiry_mark = 0;
+        *child = nd->rcu ? m->mnt_root : dget(m->mnt_root);
+        if (*child)
+            return 0;
+        nd_put(nd, NULL, m);
+        return -ENODEV;
+    }
+    if (nd->rcu)
+    {
+        *child = d_lookup_rcu(nd_top(nd), name, len, nd->d_seq);
+        if (*child)
+            return 0;
+        ret = nd_unlazy(nd);
+        if (ret != 0)
+            return ret;
+    }
+    return lookup_child(nd_top(nd), name, len, nd->flags, child);
+}
+
+static int path_walk(const char *path, unsigned int flags, struct nameidata *nd)
 {
     char *todo;
     char *target;
@@ -345,6 +442,7 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
     nd->flags = flags;
     nd->links = 0;
     nd->depth = 0;
+    nd->rcu = 0;
     nd->w = NULL;
     /* Like the mount table: a relative name is on no filesystem. */
     if (!path || path[0] != '/')
@@ -362,11 +460,23 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
     if (fs_root_name(nd->w->root, VFS_PATH_MAX) <= 1)
         nd->w->root[0] = '\0';
 
-    m = lookup_mnt("/");
-    child = m ? dget(m->mnt_root) : NULL;
+    if (flags & LOOKUP_RCU)
+    {
+        rcu_read_lock();
+        nd->rcu = 1;
+        nd->m_seq = mount_seq_begin();
+        nd->d_seq = d_seq_begin();
+        m = lookup_mnt_rcu("/");
+        child = m ? m->mnt_root : NULL;
+    }
+    else
+    {
+        m = lookup_mnt("/");
+        child = m ? dget(m->mnt_root) : NULL;
+    }
     if (!child)
     {
-        mntput(m);
+        nd_put(nd, NULL, m);
         ret = -ENODEV;
         goto out;
     }
@@ -382,6 +492,7 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
         size_t len;
         int is_last;
         int slash;
+        int follow;
         struct inode *inode;
 
         while (*p == '/')
@@ -390,10 +501,7 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
         {
             /* The walk ended on a directory ("/" or a trailing ".."). */
             if (!(flags & LOOKUP_PARENT))
-            {
-                nd->mnt = mntget(nd_mnt(nd));
-                nd->dentry = dget(nd_top(nd));
-            }
+                ret = nd_end(nd, nd_top(nd), nd_mnt(nd));
             break;
         }
         name = p;
@@ -439,29 +547,22 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
         ret = nd_append(nd, name, len);
         if (ret != 0)
             goto out;
-        m = lookup_mnt(nd->path);
-        if (m)
+        for (;;)
         {
-            /* A mount point: the walk goes on in the mounted filesystem. */
-            m->mnt_expiry_mark = 0;
-            child = dget(m->mnt_root);
-            if (!child)
-            {
-                mntput(m);
-                ret = -ENODEV;
+            ret = nd_step(nd, name, len, &m, &child);
+            if (ret != 0)
                 goto out;
-            }
-        }
-        else
-        {
-            ret = lookup_child(nd_top(nd), name, len, flags, &child);
+            inode = child->d_inode;
+            follow = inode && S_ISLNK(inode->i_mode) &&
+                     (!is_last || slash || (flags & LOOKUP_FOLLOW));
+            if (!follow || !nd->rcu)
+                break;
+            /* Its target may have to come from the disk. */
+            ret = nd_unlazy(nd);
             if (ret != 0)
                 goto out;
         }
-
-        inode = child->d_inode;
-        if (inode && S_ISLNK(inode->i_mode) &&
-            (!is_last || slash || (flags & LOOKUP_FOLLOW)))
+        if (follow)
         {
             if (++nd->links > VFS_MAXSYMLINKS)
             {
@@ -488,25 +589,34 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
         }
         if (is_last)
         {
-            nd->dentry = child;
-            nd->mnt = m ? m : mntget(nd_mnt(nd));
+            int is_dir = inode && S_ISDIR(inode->i_mode);
+
+            if (nd->rcu)
+            {
+                ret = nd_end(nd, child, m ? m : nd_mnt(nd));
+                if (ret != 0)
+                    break;
+            }
+            else
+            {
+                nd->dentry = child;
+                nd->mnt = m ? m : mntget(nd_mnt(nd));
+            }
             if (!inode)
                 ret = -ENOENT;
-            else if (slash && !S_ISDIR(inode->i_mode))
+            else if (slash && !is_dir)
                 ret = -ENOTDIR;
             break;
         }
         if (!inode)
         {
-            dput(child);
-            mntput(m);
+            nd_put(nd, child, m);
             ret = -ENOENT;
             goto out;
         }
         if (!S_ISDIR(inode->i_mode))
         {
-            dput(child);
-            mntput(m);
+            nd_put(nd, child, m);
             ret = -ENOTDIR;
             goto out;
         }
@@ -518,9 +628,15 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
 out:
     /* LOOKUP_PARENT: the last directory is the result. */
     if ((flags & LOOKUP_PARENT) && ret == 0)
+        ret = nd_end(nd, nd_top(nd), nd_mnt(nd));
+    if (nd->rcu)
     {
-        nd->mnt = mntget(nd_mnt(nd));
-        nd->dentry = dget(nd_top(nd));
+        /* An error: is it one of names and mounts that go together? */
+        if (nd_stale(nd))
+            ret = -ECHILD;
+        nd->rcu = 0;
+        rcu_read_unlock();
+        nd->depth = 0;
     }
     while (nd->depth > 0)
     {
@@ -530,6 +646,16 @@ out:
     if (nd->path[0] == '\0')
         strcpy(nd->path, "/");
     return ret;
+}
+
+int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
+{
+    int ret = path_walk(path, flags | LOOKUP_RCU, nd);
+
+    if (ret != -ECHILD)
+        return ret;
+    vfs_path_release(nd);
+    return path_walk(path, flags, nd);
 }
 
 void vfs_path_release(struct nameidata *nd)

@@ -59,6 +59,13 @@ static inline int rcu_read_lock_held(void)
  * free memory and wake tasks, not sleep. For any context.
  */
 void call_rcu(struct rcu_head *head, void (*func)(struct rcu_head *head));
+/*
+ * kfree(@p) then; @member is its struct rcu_head, in its first page (Linux
+ * kfree_rcu()).
+ */
+#define kfree_rcu(p, member)						\
+	call_rcu(&(p)->member, (void (*)(struct rcu_head *))		\
+				(uintptr_t)offsetof(__typeof__(*(p)), member))
 /* Sleep until every reader of now has ended. */
 void synchronize_rcu(void);
 /*

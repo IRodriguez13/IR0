@@ -14,6 +14,7 @@
 #include <ir0/rcupdate.h>
 #include <ir0/completion.h>
 #include <ir0/cpu.h>
+#include <ir0/kmem.h>
 #include <ir0/mutex.h>
 #include <ir0/oops.h>
 #include <ir0/smp.h>
@@ -22,6 +23,8 @@
 /* Callbacks of one tick, or a part of those that wait if they are many. */
 #define RCU_BATCH 128UL
 #define RCU_BATCH_SHIFT 4
+/* A func below it is where in its object the head is: kfree_rcu(). */
+#define RCU_KFREE_OFFSET 4096UL
 
 /*
  * A grace period ends when each CPU took a tick out of any reader since it
@@ -149,7 +152,10 @@ static void rcu_run_done(struct rcu_data *rdp)
 		if (!head->next)
 			rdp->done.last = NULL;
 		rdp->done.len--;
-		head->func(head);
+		if ((uintptr_t)head->func < RCU_KFREE_OFFSET)
+			kfree((char *)head - (uintptr_t)head->func);
+		else
+			head->func(head);
 	}
 }
 
