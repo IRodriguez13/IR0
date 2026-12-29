@@ -531,7 +531,7 @@ impl CharDevice for Card {
         state.files[file] = None;
     }
 
-    fn read(&self, file: usize, to: &mut Iter<'_>) -> Result<usize> {
+    fn read(&self, file: usize, _flags: u32, to: &mut Iter<'_>) -> Result<usize> {
         let mut done = 0;
         loop {
             let (id, mask) = {
@@ -564,7 +564,7 @@ impl CharDevice for Card {
         }
     }
 
-    fn write(&self, _file: usize, _from: &mut Iter<'_>) -> Result<usize> {
+    fn write(&self, _file: usize, _flags: u32, _from: &mut Iter<'_>) -> Result<usize> {
         Err(EINVAL)
     }
 

@@ -141,6 +141,21 @@ impl Stream {
         ret.map(|_| ())
     }
 
+    /// read(2) and write(2): whole frames. readv(2) and writev(2) have a
+    /// buffer for each channel, and no card here keeps them apart.
+    fn xfer_bytes(&self, dir: Dir, flags: u32, bytes: &Iter<'_>) -> Result<usize> {
+        if self.dir != dir {
+            return Err(EINVAL);
+        }
+        let frame = self.config().ok_or(EBADFD)?.frame_bytes;
+        let buf = bytes.user_buffer().ok_or(EINVAL)?;
+        if bytes.len() % frame != 0 {
+            return Err(EINVAL);
+        }
+        let frames = (bytes.len() / frame) as u64;
+        Ok(self.transfer(buf, frames, flags & O_NONBLOCK != 0)? as usize * frame)
+    }
+
     fn move_ptr(&self, arg: u64, back: bool) -> Result {
         let frames: u64 = read(arg)?;
         let ret = self.move_appl(frames, back);
@@ -174,12 +189,12 @@ impl CharDevice for Stream {
         self.detach();
     }
 
-    fn read(&self, _file: usize, _to: &mut Iter<'_>) -> Result<usize> {
-        Err(EINVAL)
+    fn read(&self, _file: usize, flags: u32, to: &mut Iter<'_>) -> Result<usize> {
+        self.xfer_bytes(Dir::Capture, flags, to)
     }
 
-    fn write(&self, _file: usize, _from: &mut Iter<'_>) -> Result<usize> {
-        Err(EINVAL)
+    fn write(&self, _file: usize, flags: u32, from: &mut Iter<'_>) -> Result<usize> {
+        self.xfer_bytes(Dir::Playback, flags, from)
     }
 
     fn ioctl(&self, _file: usize, flags: u32, cmd: u32, arg: u64) -> Result<i32> {

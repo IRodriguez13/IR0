@@ -65,8 +65,9 @@ pub trait CharDevice: Sync + 'static {
     /// `flags`: the O_* of open(2).
     fn open(&self, flags: u32) -> Result<usize>;
     fn release(&self, file: usize);
-    fn read(&self, file: usize, to: &mut Iter<'_>) -> Result<usize>;
-    fn write(&self, file: usize, from: &mut Iter<'_>) -> Result<usize>;
+    /// `flags`: the O_* the file has now.
+    fn read(&self, file: usize, flags: u32, to: &mut Iter<'_>) -> Result<usize>;
+    fn write(&self, file: usize, flags: u32, from: &mut Iter<'_>) -> Result<usize>;
     /// A command of ioctl(2): `arg` is its value, or an address of the
     /// caller. `flags`: the O_* the file has now.
     fn ioctl(&self, _file: usize, _flags: u32, _cmd: u32, _arg: u64) -> Result<i32> {
@@ -344,13 +345,13 @@ extern "C" fn is_ready<T: CharDevice>(arg: *mut c_void, pt: *mut bindings::poll_
 fn transfer<T: CharDevice>(
     f: *mut bindings::file,
     dir: Dir,
-    mut call: impl FnMut(&T, usize) -> Result<usize>,
+    mut call: impl FnMut(&T, usize, u32) -> Result<usize>,
 ) -> i64 {
     // SAFETY: C calls with an open file of this node, referenced for the call.
-    let ((dev, file), nonblock) =
-        unsafe { (target::<T>(f), (*f).flags & bindings::O_NONBLOCK as i32 != 0) };
+    let ((dev, file), flags) = unsafe { (target::<T>(f), (*f).flags as u32) };
+    let nonblock = flags & bindings::O_NONBLOCK != 0;
     loop {
-        match call(dev, file) {
+        match call(dev, file, flags) {
             Ok(n) => return n as i64,
             Err(EAGAIN) if !nonblock => {}
             Err(err) => return err.to_c() as i64,
@@ -367,13 +368,13 @@ fn transfer<T: CharDevice>(
 extern "C" fn read_iter<T: CharDevice>(f: *mut bindings::file, to: *mut bindings::iov_iter) -> i64 {
     // SAFETY: C lends the iterator for the call.
     let mut to = unsafe { Iter::from_raw(to) };
-    transfer::<T>(f, Dir::Read, |dev, file| dev.read(file, &mut to))
+    transfer::<T>(f, Dir::Read, |dev, file, flags| dev.read(file, flags, &mut to))
 }
 
 extern "C" fn write_iter<T: CharDevice>(f: *mut bindings::file, from: *mut bindings::iov_iter) -> i64 {
     // SAFETY: as in read_iter().
     let mut from = unsafe { Iter::from_raw(from) };
-    transfer::<T>(f, Dir::Write, |dev, file| dev.write(file, &mut from))
+    transfer::<T>(f, Dir::Write, |dev, file, flags| dev.write(file, flags, &mut from))
 }
 
 extern "C" fn poll<T: CharDevice>(f: *mut bindings::file, pt: *mut bindings::poll_table) -> c_uint {

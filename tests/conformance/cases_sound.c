@@ -18,6 +18,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <sys/uio.h>
 
 #define SND_MAJOR 116
 #define CTL "/dev/snd/controlC0"
@@ -605,6 +606,61 @@ int snd_pcm_capture(void)
 	/* The card records silence. */
 	CHECK(ring[0] == 0 && ring[frames * FRAME - 1] == 0);
 	CHECK(ring[frames * FRAME] == 0x55);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* read(2) and write(2): bytes in place of frames, and the same rules. */
+int snd_pcm_read_write(void)
+{
+	const long bytes = BUFFER * FRAME;
+	struct iovec iov[2] = { { ring, 64 }, { ring + 64, 64 } };
+	struct snd_pcm_status status;
+	long start;
+	long took;
+	long fd;
+	long n;
+
+	OK(fd, snd_open(PLAY, O_RDWR));
+	EXPECT_ERR(S3(SYS_write, fd, ring, 64), EBADFD);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	OK(fd, pcm_prepared(PLAY, O_RDWR, SNDRV_PCM_ACCESS_RW_INTERLEAVED));
+	EXPECT_ERR(S3(SYS_write, fd, ring, FRAME + 1), EINVAL);
+	EXPECT_ERR(S3(SYS_read, fd, ring, FRAME), EINVAL);
+	/* A buffer for each channel, which this access does not have. */
+	EXPECT_ERR(S3(SYS_writev, fd, iov, 2), EINVAL);
+	EXPECT(S3(SYS_write, fd, ring, 0), 0);
+	EXPECT_ERR(S3(SYS_write, fd, 16, FRAME), EFAULT);
+	EXPECT(pcm_state(fd), SNDRV_PCM_STATE_PREPARED);
+	/* All of it, at the pace of the clock. */
+	start = rt_now_ms();
+	EXPECT(S3(SYS_write, fd, ring, 3 * bytes), 3 * bytes);
+	took = rt_now_ms() - start;
+	CHECK(took >= 2 * BUFFER * 1000 / RATE - 25);
+	EXPECT(S3(SYS_ioctl, fd, SNDRV_PCM_IOCTL_STATUS, &status), 0);
+	CHECK(status.state == SNDRV_PCM_STATE_RUNNING && status.appl_ptr == 3 * BUFFER);
+	EXPECT(S3(SYS_ioctl, fd, SNDRV_PCM_IOCTL_DROP, 0), 0);
+	EXPECT_ERR(S3(SYS_write, fd, ring, FRAME), EBADFD);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	/* What fits, and then nothing. */
+	OK(fd, pcm_prepared(PLAY, O_RDWR | O_NONBLOCK, SNDRV_PCM_ACCESS_RW_INTERLEAVED));
+	EXPECT(S3(SYS_write, fd, ring, 2 * bytes), bytes);
+	n = S3(SYS_write, fd, ring, bytes);
+	CHECK(n == -EAGAIN || (n > 0 && n < bytes && n % FRAME == 0));
+	rt_sleep_ms(200);
+	EXPECT_ERR(S3(SYS_write, fd, ring, FRAME), EPIPE);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	OK(fd, pcm_prepared(PLAY, O_RDWR, SNDRV_PCM_ACCESS_MMAP_INTERLEAVED));
+	EXPECT_ERR(S3(SYS_write, fd, ring, FRAME), EINVAL);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	OK(fd, pcm_prepared(CAPTURE, O_RDONLY, SNDRV_PCM_ACCESS_RW_INTERLEAVED));
+	rt_fill(ring, 0x55, sizeof(ring));
+	EXPECT(S3(SYS_read, fd, ring, bytes), bytes);
+	CHECK(ring[0] == 0 && ring[bytes - 1] == 0 && ring[bytes] == 0x55);
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }

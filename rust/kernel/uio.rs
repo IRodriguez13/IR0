@@ -24,6 +24,17 @@ impl Iter<'_> {
         self.len() == 0
     }
 
+    /// The address of the program's buffer, when there is one and it is the
+    /// program's: for a driver that copies by address. Moves nothing on.
+    pub fn user_buffer(&self) -> Option<u64> {
+        if self.0.kernel != 0 || self.0.nr_segs != 1 {
+            return None;
+        }
+        // SAFETY: nr_segs says that there is one, alive with the iterator.
+        let base = unsafe { (*self.0.iov).iov_base };
+        Some(base as usize as u64 + self.0.iov_offset as u64)
+    }
+
     /// Fill `to` from the caller's buffers: EFAULT unless all of it came.
     pub fn read(&mut self, to: &mut [u8]) -> Result {
         // SAFETY: `to` is valid for writes of its length; C checks the user

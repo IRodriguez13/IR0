@@ -101,11 +101,11 @@ impl CharDevice for Rtc {
         self.open.store(false, Ordering::Release);
     }
 
-    fn read(&self, _file: usize, _to: &mut Iter<'_>) -> Result<usize> {
+    fn read(&self, _file: usize, _flags: u32, _to: &mut Iter<'_>) -> Result<usize> {
         Err(EAGAIN)
     }
 
-    fn write(&self, _file: usize, _from: &mut Iter<'_>) -> Result<usize> {
+    fn write(&self, _file: usize, _flags: u32, _from: &mut Iter<'_>) -> Result<usize> {
         Err(EINVAL)
     }
 

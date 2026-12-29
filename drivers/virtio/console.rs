@@ -452,7 +452,7 @@ impl CharDevice for Port {
         });
     }
 
-    fn read(&self, file: usize, to: &mut Iter<'_>) -> Result<usize> {
+    fn read(&self, file: usize, _flags: u32, to: &mut Iter<'_>) -> Result<usize> {
         let taken = self.with(|p, _| {
             if p.open != Some(file) {
                 return Err(ENODEV);
@@ -495,7 +495,7 @@ impl CharDevice for Port {
         if n == 0 && want > 0 { Err(EFAULT) } else { Ok(n) }
     }
 
-    fn write(&self, file: usize, from: &mut Iter<'_>) -> Result<usize> {
+    fn write(&self, file: usize, _flags: u32, from: &mut Iter<'_>) -> Result<usize> {
         let (done, end) = self.queue(file, from);
         if done > 0 {
             self.with(|p, t| t.notify(&p.tx.ring.queue))?;

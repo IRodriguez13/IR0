@@ -914,6 +914,7 @@ snd_pcm_xrun 374
 snd_pcm_mmap 85
 snd_pcm_share 3
 snd_pcm_capture 172
+snd_pcm_read_write 260
 snd_timer_periods 23
 snd_proc_sys 3
 x86_ptrace_fpregs 5

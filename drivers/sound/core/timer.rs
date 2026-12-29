@@ -469,7 +469,7 @@ impl CharDevice for TimerDev {
         drop(user);
     }
 
-    fn read(&self, file: usize, to: &mut Iter<'_>) -> Result<usize> {
+    fn read(&self, file: usize, _flags: u32, to: &mut Iter<'_>) -> Result<usize> {
         let mut done = 0;
         loop {
             let mut bytes = [0u8; 32];
@@ -495,7 +495,7 @@ impl CharDevice for TimerDev {
         }
     }
 
-    fn write(&self, _file: usize, _from: &mut Iter<'_>) -> Result<usize> {
+    fn write(&self, _file: usize, _flags: u32, _from: &mut Iter<'_>) -> Result<usize> {
         Err(EINVAL)
     }
 

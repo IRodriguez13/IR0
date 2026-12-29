@@ -65,9 +65,8 @@ IR0 uses a centralized registry and bootstrap path for core and optional drivers
   (alsa-lib keeps there a volume that it scales itself).
 - `drivers/sound/dummy.rs` is a card without hardware (Linux snd-dummy), only
   there with `snd_dummy.enable=1`; the conformance runs boot with it.
-- Not there: linked streams (LINK), non-interleaved access, read(2) and
-  write(2) on a PCM, ioctls of 32-bit programs, the global
-  timer.
+- Not there: linked streams (LINK), non-interleaved access (readv(2) and
+  writev(2) on a PCM), ioctls of 32-bit programs, the global timer.
 
 ## Audio (SB16 / Adlib)
 
