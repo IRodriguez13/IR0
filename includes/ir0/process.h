@@ -110,6 +110,8 @@ struct signal_struct
 	 * alone: no group exit follows from it.
 	 */
 	struct process *group_exec_task;
+	/* The core dump the threads that end leave their registers to. */
+	struct core_state *core_state;
 	/*
 	 * The interval timers of the process (Linux real_timer and it[]):
 	 * ITIMER_REAL on CLOCK_MONOTONIC, signalling @itimer_tgid, and

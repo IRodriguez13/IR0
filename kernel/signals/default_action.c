@@ -61,10 +61,11 @@ void signal_group_kill(process_t *p, int sig)
 }
 
 /*
- * The current task ends its group: by @sig, or with @code when it is 0.
- * Returns whether it was the first to.
+ * The current task ends its group: by @sig, or with @code when it is 0; the
+ * threads that end leave their registers in @core, if there is one. Returns
+ * whether it was the first to.
  */
-static int signal_group_exit_current(int sig, int code)
+static int signal_group_exit_current(int sig, int code, struct core_state *core)
 {
 	process_t *self = process_get_current();
 	uint64_t flags = process_registry_lock();
@@ -76,6 +77,8 @@ static int signal_group_exit_current(int sig, int code)
 	{
 		first = !self->signal->group_exit;
 		signal_group_exit_set(self->signal, sig, code);
+		if (first)
+			self->signal->core_state = core;
 		signal_zap_other_threads(self);
 	}
 	process_registry_unlock(flags);
@@ -84,13 +87,13 @@ static int signal_group_exit_current(int sig, int code)
 
 void do_group_exit(int code)
 {
-	signal_group_exit_current(0, code);
+	signal_group_exit_current(0, code, NULL);
 	process_exit(code);
 }
 
 void make_task_dead(int sig)
 {
-	signal_group_exit_current(sig, 0);
+	signal_group_exit_current(sig, 0, NULL);
 	process_exit(0);
 }
 
@@ -103,19 +106,22 @@ void make_task_dead(int sig)
 void signal_exit_current(int sig)
 {
 	process_t *self = process_get_current();
+	struct core_state core = { .sig = sig };
+	const int wanted = coredump_wanted(self, sig);
 	process_t *leader;
 	uint64_t flags;
 	int dumped;
 
-	if (signal_group_exit_current(sig, 0) && sig_kernel_coredump(sig))
+	if (signal_group_exit_current(sig, 0, wanted ? &core : NULL) && wanted)
 	{
 		flags = process_registry_lock();
 		self->signal->group_exec_task = self;
 		while (process_wait_for_threads(self, &flags))
 			;
 		self->signal->group_exec_task = NULL;
+		self->signal->core_state = NULL;
 		process_registry_unlock(flags);
-		dumped = do_coredump(sig);
+		dumped = do_coredump(&core);
 		/* The leader, ended or not, is whom wait(2) reports. */
 		flags = process_registry_lock();
 		leader = find_task_by_pid(self->tgid);

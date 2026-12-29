@@ -20,13 +20,35 @@
 /* 1 when @sig's default action is Core in signal(7) (Linux SIG_KERNEL_COREDUMP_MASK). */
 int sig_kernel_coredump(int sig);
 
+struct core_thread;
+struct process;
+
 /*
- * do_coredump - Write an ELF core of the current task, about to die by
- * @sig, as core_pattern names it, within RLIMIT_CORE. Returns 1 when the
- * core file was started (the parent then sees WCOREDUMP), 0 otherwise.
- * The task's other threads must already be stopped (zapped).
+ * A core dump under way (Linux struct core_state): signal->core_state, set
+ * with the group's exit, and on the stack of the thread that writes it.
  */
-int do_coredump(int sig);
+struct core_state
+{
+	int sig;
+	struct core_thread *threads;	/* the ended ones; registry lock */
+};
+
+/* Does current @p, that dies by @sig, leave a core? */
+int coredump_wanted(const struct process *p, int sig);
+
+/*
+ * The thread @p, current, ends: its registers go into the core its group
+ * leaves, if any (Linux coredump_task_exit()).
+ */
+void coredump_task_exit(struct process *p);
+
+/*
+ * do_coredump - Write an ELF core of the current task, about to die, as
+ * core_pattern names it, within RLIMIT_CORE. Returns 1 when the core file was
+ * started (the parent then sees WCOREDUMP), 0 otherwise. The other threads
+ * have ended; what they left in @core is freed.
+ */
+int do_coredump(struct core_state *core);
 
 /* /proc/sys/kernel/core_pattern. */
 int proc_sys_kernel_core_pattern_read(char *buf, size_t count);

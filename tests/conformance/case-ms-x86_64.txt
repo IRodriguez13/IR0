@@ -915,4 +915,5 @@ x86_int3_code 5
 x86_trap_flag_steps 5
 ptrace_fp_regset 5
 x86_ia32_debugger 10
+core_dump_all_threads 60
 core_dump_relro 20

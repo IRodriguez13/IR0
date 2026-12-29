@@ -14,6 +14,7 @@
 
 #include "process_internal.h"
 #include <ir0/cgroup.h>
+#include <ir0/coredump.h>
 #include <ir0/ktm/checkpoint.h>
 #include <ir0/ptrace.h>
 
@@ -57,6 +58,7 @@ __attribute__((noreturn)) void process_exit(int code)
 		dying->exit_signal = dying->signal->group_exit_sig;
 		code = dying->signal->group_exit_code;
 	}
+	coredump_task_exit(dying);
 	if (dying->ptrace)
 		ptrace_report_exit(dying, dying->exit_signal > 0 ?
 						  dying->exit_signal :

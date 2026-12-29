@@ -50,6 +50,16 @@
 #define CRED_PIPES 20
 #define CORE_LIMIT 65536UL
 #define CORE_ROUNDS 6
+/* struct elf_prstatus: pr_pid and pr_reg, and the stack pointer in it. */
+#define PRSTATUS_PID 32
+#define PRSTATUS_REG 112
+#if defined(__x86_64__)
+#define PRREG_SP 19
+#else
+#define PRREG_SP 31
+#endif
+#define CORE_THREADS 3
+#define CORE_NOTES 65536
 #define HOG_WORKERS 4
 #define HOG_BYTES (1UL << 30)
 #define LOCK_ROUNDS 10
@@ -1967,6 +1977,134 @@ int smp_core_dump_with_threads(void)
 		CHECK(st.st_size > 0);
 		EXPECT(S3(SYS_unlinkat, AT_FDCWD, "core", 0), 0);
 	}
+	return CONF_PASS;
+}
+
+static volatile int *g_core_tid;	/* shared with the test */
+
+static int spin_forever(void *arg)
+{
+	g_core_tid[(long)arg] = (int)S0(SYS_gettid);
+	for (;;)
+		__asm__ volatile("" ::: "memory");
+	return 0;
+}
+
+static int sleep_forever(void *arg)
+{
+	g_core_tid[(long)arg] = (int)S0(SYS_gettid);
+	for (;;)
+		rt_sleep_ms(WAIT_MS);
+	return 0;
+}
+
+/* Threads that run and that sleep; then the main one takes a SIGSEGV. */
+static void crash_with_threads(void)
+{
+	struct rlimit lim = { CORE_LIMIT, CORE_LIMIT };
+	volatile int *volatile bad = (volatile int *)8;
+	long i;
+
+	S4(SYS_prlimit64, 0, RLIMIT_CORE, &lim, 0);
+	g_core_tid[0] = (int)S0(SYS_getpid);
+	for (i = 1; i <= CORE_THREADS; i++)
+	{
+		if (rt_clone_fn(THREAD_FLAGS, g_race_stacks[i - 1] + 4096,
+				i == 1 ? spin_forever : sleep_forever,
+				(void *)i) < 0)
+			rt_exit(2);
+	}
+	for (i = 1; i <= CORE_THREADS; i++)
+	{
+		while (g_core_tid[i] == 0)
+			rt_sleep_ms(1);
+	}
+	/* Those that sleep are asleep by now. */
+	rt_sleep_ms(20);
+	*bad = 1;
+	rt_exit(3);
+}
+
+/* 0 when the notes at @at of @len bytes are those of all the threads. */
+static int check_thread_notes(const unsigned char *at, size_t len)
+{
+	int status[CORE_THREADS + 1] = { 0 };
+	int fpregs = 0;
+	int notes = 0;
+	size_t off = 0;
+	int i;
+
+	while (off + sizeof(Elf64_Nhdr) <= len)
+	{
+		const Elf64_Nhdr *nh = (const void *)(at + off);
+		const unsigned char *desc =
+			at + off + sizeof(*nh) + ((nh->n_namesz + 3) & ~3U);
+		unsigned long sp;
+		int pid;
+
+		off = (size_t)(desc - at) + ((nh->n_descsz + 3) & ~3U);
+		if (off > len)
+			return 1;
+		fpregs += nh->n_type == NT_PRFPREG;
+		if (nh->n_type != NT_PRSTATUS)
+			continue;
+		__builtin_memcpy(&pid, desc + PRSTATUS_PID, sizeof(pid));
+		__builtin_memcpy(&sp, desc + PRSTATUS_REG + 8 * PRREG_SP,
+				 sizeof(sp));
+		/* The one that died is where a debugger starts. */
+		if (notes++ == 0 && pid != g_core_tid[0])
+			return 2;
+		for (i = 0; i <= CORE_THREADS; i++)
+		{
+			if (pid != g_core_tid[i])
+				continue;
+			status[i]++;
+			if (i > 0 && (sp <= (unsigned long)g_race_stacks[i - 1] ||
+				      sp > (unsigned long)g_race_stacks[i - 1] + 4096))
+				return 3;
+		}
+	}
+	for (i = 0; i <= CORE_THREADS; i++)
+	{
+		if (status[i] != 1)
+			return 4;
+	}
+	return fpregs == CORE_THREADS + 1 && notes == fpregs ? 0 : 5;
+}
+
+/* A core has the registers of all the threads, running or asleep. */
+int core_dump_all_threads(void)
+{
+	static unsigned char notes[CORE_NOTES] __attribute__((aligned(8)));
+	struct
+	{
+		Elf64_Ehdr eh;
+		Elf64_Phdr ph;
+	} head;
+	int status = 0;
+	long pid;
+	long fd;
+
+	if (!conf_guest)
+		return CONF_TCONF;	/* its core(5) may be a pipe */
+	OK(pid, S6(SYS_mmap, 0, 4096, PROT_READ | PROT_WRITE,
+		   MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+	g_core_tid = (volatile int *)pid;
+	OK(pid, rt_fork());
+	if (pid == 0)
+		crash_with_threads();
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, SIGSEGV | 0x80);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "core", O_RDONLY, 0));
+	EXPECT(S3(SYS_read, fd, &head, sizeof(head)), sizeof(head));
+	EXPECT(head.ph.p_type, PT_NOTE);
+	CHECK(head.ph.p_filesz < sizeof(notes));
+	EXPECT(S4(SYS_pread64, fd, notes, head.ph.p_filesz, head.ph.p_offset),
+	       head.ph.p_filesz);
+	S1(SYS_close, fd);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "core", 0), 0);
+	EXPECT(check_thread_notes(notes, head.ph.p_filesz), 0);
+	S2(SYS_munmap, g_core_tid, 4096);
 	return CONF_PASS;
 }
 

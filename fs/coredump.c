@@ -83,6 +83,14 @@
 static char core_pattern[CORENAME_MAX] = "core";
 static ir0_spinlock_t core_pattern_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
+/* The notes of a thread that ended before the core was written. */
+struct core_thread
+{
+	struct core_thread *next;
+	size_t len;
+	uint8_t notes[];
+};
+
 /* One mapping of the dying task. @file: NULL for memory without a name. */
 struct core_vma
 {
@@ -287,7 +295,7 @@ static uint8_t *core_timeval(uint8_t *p, uint64_t ticks, int compat)
 	return put_long(p, us % 1000000ULL, compat);
 }
 
-/* NT_PRSTATUS: struct elf_prstatus of the dying thread; 0 without memory. */
+/* NT_PRSTATUS: struct elf_prstatus of thread @p; 0 without memory. */
 static size_t core_prstatus(uint8_t *pr, process_t *p, int sig, int compat)
 {
 	const struct user_regset *gregs = user_regset_view(compat)->regsets;
@@ -463,13 +471,66 @@ static int core_collect(struct core_vma *v, const process_t *p)
 	return nr;
 }
 
+/* The registers of @p that are not in its NT_PRSTATUS. @desc: scratch. */
+static void core_regset_notes(uint8_t *notes, size_t *off, process_t *p,
+			      uint8_t *desc, int compat)
+{
+	const struct user_regset_view *view = user_regset_view(compat);
+	unsigned int i;
+
+	for (i = 1; i < view->n; i++)
+	{
+		const struct user_regset *rs = &view->regsets[i];
+		int len = rs->get(p, desc);
+
+		if (len > 0)
+			core_note_of(notes, off, rs->note_name, rs->note_type,
+				     desc, (size_t)len);
+	}
+}
+
+void coredump_task_exit(process_t *p)
+{
+	struct core_state *core;
+	struct core_thread *thread = NULL;
+	uint8_t *notes __free(kfree) = NULL;
+	uint8_t *desc __free(kfree) = NULL;
+	uint64_t flags = process_registry_lock();
+	size_t len = 0;
+	size_t n;
+	int compat;
+
+	/* Its owner waits for this thread to end: it stays. */
+	core = p->signal ? p->signal->core_state : NULL;
+	process_registry_unlock(flags);
+	if (!core || !p->mm)
+		return;
+	compat = mm_is_compat(p->mm);
+	notes = kmalloc(CORE_NOTES_MAX);
+	desc = kmalloc(CORE_NOTES_MAX);
+	if (!notes || !desc)
+		return;
+	n = core_prstatus(desc, p, core->sig, compat);
+	if (!n)
+		return;
+	core_note(notes, &len, NT_PRSTATUS, desc, n);
+	core_regset_notes(notes, &len, p, desc, compat);
+	thread = kmalloc(sizeof(*thread) + len);
+	if (!thread)
+		return;
+	thread->len = len;
+	memcpy(thread->notes, notes, len);
+	flags = process_registry_lock();
+	thread->next = core->threads;
+	core->threads = thread;
+	process_registry_unlock(flags);
+}
+
 static size_t core_build_notes(uint8_t *notes, process_t *p, int sig,
 			       const struct core_vma *v, int nr, int compat)
 {
-	const struct user_regset_view *view = user_regset_view(compat);
 	uint8_t *desc __free(kfree) = kmalloc(CORE_NOTES_MAX);
 	size_t off = 0;
-	unsigned int i;
 	size_t n;
 
 	if (!desc)
@@ -490,15 +551,7 @@ static size_t core_build_notes(uint8_t *notes, process_t *p, int sig,
 	n = core_files(desc, CORE_NOTES_MAX / 2, v, nr, compat);
 	if (n)
 		core_note(notes, &off, NT_FILE, desc, n);
-	for (i = 1; i < view->n; i++)
-	{
-		const struct user_regset *rs = &view->regsets[i];
-		int len = rs->get(p, desc);
-
-		if (len > 0)
-			core_note_of(notes, &off, rs->note_name, rs->note_type,
-				     desc, (size_t)len);
-	}
+	core_regset_notes(notes, &off, p, desc, compat);
 	return off;
 }
 
@@ -575,21 +628,27 @@ static int core_page_is_zero(const uint8_t *page)
 /* Linux elf_core_dump(): headers, notes, then each mapping's dumped pages. */
 static void core_write(struct core_dump *cd, const process_t *p,
 		       const struct core_vma *v, int nr,
-		       const uint8_t *notes, size_t notes_len, uint8_t *page)
+		       const uint8_t *notes, size_t notes_len,
+		       const struct core_state *core, uint8_t *page)
 {
+	const struct core_thread *thread;
+	size_t all_notes = notes_len;
 	address_space_root_t root = process_pgd(p);
 	const int compat = cd->compat;
 	uint64_t note_off = compat ?
 		ELF32_EHDR_SIZE + (uint64_t)(nr + 1) * ELF32_PHDR_SIZE :
 		ELF64_EHDR_SIZE + (uint64_t)(nr + 1) * ELF64_PHDR_SIZE;
-	uint64_t data = (note_off + notes_len + CORE_PAGE - 1) & ~(CORE_PAGE - 1);
+	uint64_t data;
 	uint8_t hdr[ELF64_EHDR_SIZE];
 	size_t n;
 	int i;
 
+	for (thread = core->threads; thread; thread = thread->next)
+		all_notes += thread->len;
+	data = (note_off + all_notes + CORE_PAGE - 1) & ~(CORE_PAGE - 1);
 	n = core_ehdr(hdr, (uint16_t)(nr + 1), compat);
 	(void)core_emit(cd, hdr, n);
-	n = core_phdr(hdr, PT_NOTE, 0, note_off, 0, notes_len, 0, 4, compat);
+	n = core_phdr(hdr, PT_NOTE, 0, note_off, 0, all_notes, 0, 4, compat);
 	(void)core_emit(cd, hdr, n);
 	for (i = 0; i < nr; i++)
 	{
@@ -599,7 +658,10 @@ static void core_write(struct core_dump *cd, const process_t *p,
 		(void)core_emit(cd, hdr, n);
 		data += v[i].dump;
 	}
+	/* The dying thread first: a debugger starts there. */
 	(void)core_emit(cd, notes, notes_len);
+	for (thread = core->threads; thread; thread = thread->next)
+		(void)core_emit(cd, thread->notes, thread->len);
 	cd->pos = (cd->pos + CORE_PAGE - 1) & ~(CORE_PAGE - 1);
 	for (i = 0; i < nr && !cd->truncated; i++)
 	{
@@ -646,7 +708,15 @@ static struct vfs_file *core_open(const process_t *p, int sig)
 	return f;
 }
 
-int do_coredump(int sig)
+int coredump_wanted(const process_t *p, int sig)
+{
+	/* Linux elf_format.min_coredump: less than a page dumps nothing. */
+	return p->mode == USER_MODE && p->mm && p->dumpable &&
+	       sig_kernel_coredump(sig) &&
+	       p->rlimits[IR0_RLIMIT_CORE].rlim_cur >= CORE_PAGE;
+}
+
+int do_coredump(struct core_state *core)
 {
 	process_t *p = process_get_current();
 	struct core_dump cd;
@@ -656,26 +726,27 @@ int do_coredump(int sig)
 	size_t notes_len;
 	int nr;
 
-	if (!p || p->mode != USER_MODE || !p->mm || !p->dumpable ||
-	    !sig_kernel_coredump(sig))
-		return 0;
 	memset(&cd, 0, sizeof(cd));
 	cd.compat = mm_is_compat(p->mm);
 	cd.limit = p->rlimits[IR0_RLIMIT_CORE].rlim_cur;
-	/* Linux elf_format.min_coredump: less than a page dumps nothing. */
-	if (cd.limit < CORE_PAGE)
-		return 0;
-
 	v = kmalloc(CORE_MAX_VMAS * sizeof(*v));
 	notes = kmalloc(CORE_NOTES_MAX);
 	page = kmalloc(CORE_PAGE);
-	cd.file = (v && notes && page) ? core_open(p, sig) : NULL;
+	cd.file = (v && notes && page) ? core_open(p, core->sig) : NULL;
 	if (cd.file)
 	{
 		nr = core_collect(v, p);
-		notes_len = core_build_notes(notes, p, sig, v, nr, cd.compat);
-		core_write(&cd, p, v, nr, notes, notes_len, page);
+		notes_len = core_build_notes(notes, p, core->sig, v, nr,
+					     cd.compat);
+		core_write(&cd, p, v, nr, notes, notes_len, core, page);
 		vfs_close(cd.file);
+	}
+	while (core->threads)
+	{
+		struct core_thread *thread = core->threads;
+
+		core->threads = thread->next;
+		kfree(thread);
 	}
 	kfree(v);
 	kfree(notes);
