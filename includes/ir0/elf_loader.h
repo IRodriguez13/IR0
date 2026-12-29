@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
+struct path;
 struct process;
 
 /*
@@ -26,12 +27,10 @@ int elf32_widen_phdrs(const uint8_t *in, size_t in_len, uint8_t *out,
 
 int kexecve(const char *path, char *const argv[], char *const envp[]);
 /*
- * Replace the calling task's image with the file at @path, which the caller
- * named @filename. 0: the new image is ready to enter. -errno: the old one is
+ * Replace the calling task's image with the file at @path, which begins at
+ * @dir (<ir0/fs_struct.h>) and the caller named @filename. 0: the new image is ready to enter. -errno: the old one is
  * intact. 1: it is gone and the new one cannot run, so the task must end.
  */
-struct path;
-/* @path begins at @dir (<ir0/fs_struct.h>). */
 int exec_replace_current(const struct path *dir, const char *path,
 			 const char *filename,
 			 char *const argv[], char *const envp[]);

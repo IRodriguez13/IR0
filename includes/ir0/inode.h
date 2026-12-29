@@ -243,7 +243,6 @@ ssize_t inode_getxattr(struct inode *inode, const char *name, void *value,
 		       size_t size);
 ssize_t inode_listxattr(struct inode *inode, char *list, size_t size);
 int inode_removexattr(struct inode *inode, const char *name);
-/* io_op->map_swap_extents with the locks of a read; -EINVAL without it. */
 /*
  * The regular file @inode begins to be a swap area, which holds a reference, or
  * ends: -EBUSY if it is one. No write is under way when this returns, and later
@@ -251,6 +250,7 @@ int inode_removexattr(struct inode *inode, const char *name);
  */
 int inode_set_swapfile(struct inode *inode);
 void inode_clear_swapfile(struct inode *inode);
+/* io_op->map_swap_extents with the locks of a read; -EINVAL without it. */
 int inode_map_swap_extents(struct inode *inode, struct ir0_swap_extents *out,
 			   dev_t *dev);
 
