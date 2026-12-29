@@ -195,6 +195,8 @@ static int64_t file_pread64(int fd, void *buf, size_t count, off_t offset)
   struct file *file = fd_file(file_fd);
   char *kbuf;
   struct vfs_file *f;
+  struct iov_iter to;
+  struct iovec iov;
   size_t total = 0;
   int64_t ret = 0;
 
@@ -216,10 +218,17 @@ static int64_t file_pread64(int fd, void *buf, size_t count, off_t offset)
   }
   if (count == 0)
     return 0;
+  if (count > MAX_RW_COUNT)
+    count = MAX_RW_COUNT;
 
+  iov_iter_init_one(&to, &iov, buf, count);
+  ret = vfs_read_iter(f, &to, offset, &total);
+  if (ret != -EAGAIN)
+    return total > 0 ? (int64_t)total : ret;
+  ret = 0;
   kbuf = kmalloc(PAGE_SIZE_4KB);
   if (!kbuf)
-    return -ENOMEM;
+    return total > 0 ? (int64_t)total : -ENOMEM;
   while (total < count)
   {
     size_t chunk = count - total;

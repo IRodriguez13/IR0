@@ -369,6 +369,13 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
                 struct vfs_file **out);
 int vfs_read(struct vfs_file *f, char *buf, size_t count);
 int vfs_write(struct vfs_file *f, const char *buf, size_t count);
+struct iov_iter;
+/*
+ * What the page cache can give to @to of a read at @offset, *@done bytes, the
+ * position left alone. -EAGAIN: the rest is for vfs_pread(). See filemap_read().
+ */
+int vfs_read_iter(struct vfs_file *f, struct iov_iter *to, off_t offset,
+		  size_t *done);
 int vfs_pread(struct vfs_file *f, char *buf, size_t count, off_t offset);
 int vfs_pwrite(struct vfs_file *f, const char *buf, size_t count, off_t offset);
 int vfs_close(struct vfs_file *f);

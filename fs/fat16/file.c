@@ -267,6 +267,7 @@ int fat16_itruncate(struct inode *inode, size_t length)
 }
 
 const struct inode_io_operations fat16_io_ops = {
+	.page_cache = true,
 	.read = fat16_iread,
 	.write = fat16_iwrite,
 	.truncate = fat16_itruncate,

@@ -20,6 +20,7 @@
 #include <ir0/cred.h>
 #include <ir0/dcache.h>
 #include <ir0/filemap.h>
+#include <ir0/uio.h>
 #include <ir0/fsnotify.h>
 #include <ir0/klog.h>
 #include <ir0/overflow.h>
@@ -369,13 +370,61 @@ int vfs_open_exec(const char *path, struct vfs_file **out)
 	return ret;
 }
 
+/* What follows a read: the next poll waits for a change after it. */
+static void vfs_file_read_done(struct vfs_file *f, size_t done)
+{
+    const struct inode_io_operations *io = f->inode->i_sb->io_op;
+
+    if (io->read_done)
+        io->read_done(f->inode, f);
+    if (done)
+        fsnotify_change(f->path, f->inode, IN_ACCESS);
+}
+
 /* read(2) and pread(2) of an open file. */
 static int vfs_file_io_read(struct vfs_file *f, void *buf, size_t count,
                             size_t *done, off_t offset)
 {
+    struct iov_iter to;
+    struct iovec iov;
+    size_t cached;
+    int ret;
+
+    *done = 0;
     if (!f->inode || S_ISDIR(f->inode->i_mode))
         return -EISDIR;
-    return inode_read(f->inode, buf, count, done, offset);
+    iov_iter_kvec(&to, &iov, buf, count);
+    ret = filemap_read(f->inode, &to, offset, &cached);
+    if (ret == -EAGAIN)
+    {
+        ret = inode_read(f->inode, (char *)buf + cached, count - cached, done,
+                         offset + (off_t)cached);
+        /* What came is an answer: the error comes with the next read. */
+        if (ret != 0 && cached)
+        {
+            *done = 0;
+            ret = 0;
+        }
+    }
+    if (ret == 0)
+        *done += cached;
+    return ret;
+}
+
+int vfs_read_iter(struct vfs_file *f, struct iov_iter *to, off_t offset,
+                  size_t *done)
+{
+    int ret;
+
+    *done = 0;
+    if ((f->flags & IR0_O_ACCMODE) == IR0_O_WRONLY)
+        return -EBADF;
+    if (!f->inode || S_ISDIR(f->inode->i_mode))
+        return -EISDIR;
+    ret = filemap_read(f->inode, to, offset, done);
+    if (*done)
+        vfs_file_read_done(f, *done);
+    return ret;
 }
 
 static int vfs_file_io_write(struct vfs_file *f, const void *buf, size_t count,
@@ -387,17 +436,6 @@ static int vfs_file_io_write(struct vfs_file *f, const void *buf, size_t count,
     if (ir0_swap_path_busy(f->path))
         return -ETXTBSY;
     return inode_write(f->inode, &f->f_cred, buf, count, done, offset);
-}
-
-/* What follows a read: the next poll waits for a change after it. */
-static void vfs_file_read_done(struct vfs_file *f, size_t done)
-{
-    const struct inode_io_operations *io = f->inode->i_sb->io_op;
-
-    if (io->read_done)
-        io->read_done(f->inode, f);
-    if (done)
-        fsnotify_change(f->path, f->inode, IN_ACCESS);
 }
 
 int vfs_fstat(struct vfs_file *f, stat_t *st)

@@ -87,8 +87,8 @@ int ext2_file_read(struct ext2_vol *v, uint32_t ino, void *buf, size_t count,
 		if (first == 0)
 			memset(to, 0, chunk);
 		else
-			ret = ext2_dev_read(v, ext2_block_pos(v, first) + off, to,
-					    chunk);
+			ret = ext2_data_read(v, ext2_block_pos(v, first) + off,
+					     to, chunk);
 		if (ret != 0)
 			break;
 		to += chunk;
@@ -396,6 +396,7 @@ static int ext2_imap_swap_extents(struct inode *inode,
 }
 
 const struct inode_io_operations ext2_io_ops = {
+	.page_cache = true,
 	.own_locks = true,
 	.read = ext2_iread,
 	.write = ext2_iwrite,

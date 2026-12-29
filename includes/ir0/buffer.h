@@ -24,6 +24,11 @@
  * what of a write is in one page is written whole, whoever writes next to it.
  */
 int bdev_read(dev_t dev, uint64_t pos, void *buf, size_t len);
+/*
+ * The same for the data of a file, which its own page cache keeps: the whole
+ * pages that are not here go from the disk to @buf and are not kept twice.
+ */
+int bdev_read_direct(dev_t dev, uint64_t pos, void *buf, size_t len);
 int bdev_write(dev_t dev, uint64_t pos, const void *buf, size_t len);
 
 /*

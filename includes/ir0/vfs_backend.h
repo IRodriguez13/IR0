@@ -160,6 +160,11 @@ struct inode_io_operations {
 	 * own lock, taken inside that one.
 	 */
 	bool own_locks;
+	/*
+	 * The files are on a medium and change by these calls alone: what was
+	 * read stays in the page cache, and read(2) takes it from there.
+	 */
+	bool page_cache;
 	int (*read)(struct inode *inode, void *buf, size_t count,
 		    size_t *bytes_read, off_t offset);
 	int (*write)(struct inode *inode, const void *buf, size_t count,

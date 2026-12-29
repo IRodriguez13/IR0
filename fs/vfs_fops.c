@@ -35,6 +35,10 @@ static int64_t vfs_read_user(struct file *f, struct iov_iter *to)
 
 	if (f->flags & O_DIRECTORY)
 		return -EISDIR;
+	ret = vfs_read_iter(vf, to, vf->pos, &total);
+	vf->pos += (off_t)total;
+	if (ret != -EAGAIN)
+		return total > 0 ? (int64_t)total : ret;
 	while (total < count)
 	{
 		size_t chunk = count - total;

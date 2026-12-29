@@ -133,6 +133,7 @@ int simplefs_itruncate(struct inode *inode,
 }
 
 const struct inode_io_operations simplefs_io_ops = {
+    .page_cache = true,
     .read = simplefs_iread,
     .write = simplefs_iwrite,
     .truncate = simplefs_itruncate,

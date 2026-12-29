@@ -19,6 +19,7 @@
 #include <ir0/kmem.h>
 #include <ir0/blockdev.h>
 #include <ir0/buffer.h>
+#include <ir0/paging.h>
 #include <ir0/clock.h>
 
 uint32_t ext2_now(void)
@@ -39,6 +40,16 @@ int ext2_dev_read(struct ext2_vol *v, uint64_t pos, void *buf, size_t len)
 	if (!ext2_in_volume(v, pos, len))
 		return -EIO;
 	return len == 0 || bdev_read(v->dev, pos, buf, len) == 0 ? 0 : -EIO;
+}
+
+int ext2_data_read(struct ext2_vol *v, uint64_t pos, void *buf, size_t len)
+{
+	if (!ext2_in_volume(v, pos, len))
+		return -EIO;
+	/* Less than a page is not the page cache that reads. */
+	if (len < PAGE_SIZE_4KB)
+		return ext2_dev_read(v, pos, buf, len);
+	return bdev_read_direct(v->dev, pos, buf, len) == 0 ? 0 : -EIO;
 }
 
 int ext2_dev_write(struct ext2_vol *v, uint64_t pos, const void *buf,

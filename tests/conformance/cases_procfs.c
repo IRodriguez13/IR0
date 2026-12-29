@@ -813,6 +813,58 @@ int procfs_meminfo_unmapped_stays(void)
 }
 
 /*
+ * read(2) leaves the pages of a file Cached and gives what the file has: after
+ * a write, a store of a mapping, a truncation, and to a buffer that is a
+ * mapping of the file itself.
+ */
+int procfs_meminfo_read_stays(void)
+{
+	static char chunk[64 * 1024];
+	const long size = 32 * (long)sizeof(chunk);
+	long before, after, fd, i, a;
+	volatile char *p;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	OK(fd, conf_creat("readme", ""));
+	rt_fill(chunk, 'a', sizeof(chunk));
+	for (i = 0; i < 32; i++)
+		EXPECT(S3(SYS_write, fd, chunk, sizeof(chunk)), (long)sizeof(chunk));
+	EXPECT(S1(SYS_fsync, fd), 0);
+	EXPECT(drop_caches("1"), 1);
+	OK(before, meminfo("Cached:"));
+	for (i = 0; i < 32; i++)
+		EXPECT(S4(SYS_pread64, fd, chunk, sizeof(chunk), i * (long)sizeof(chunk)),
+		       (long)sizeof(chunk));
+	CHECK(chunk[0] == 'a' && chunk[sizeof(chunk) - 1] == 'a');
+	OK(after, meminfo("Cached:"));
+	CHECK(after - before >= size / 1024 - 256);
+
+	EXPECT(S4(SYS_pwrite64, fd, "bc", 2, 4095), 2);
+	EXPECT(S4(SYS_pread64, fd, chunk, 4, 4094), 4);
+	CHECK(chunk[0] == 'a' && chunk[1] == 'b' && chunk[2] == 'c' && chunk[3] == 'a');
+	OK(a, S6(SYS_mmap, 0, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+	p = (volatile char *)a;
+	p[1] = 'd';
+	EXPECT(S4(SYS_pread64, fd, chunk, 2, 0), 2);
+	CHECK(chunk[0] == 'a' && chunk[1] == 'd');
+	/* Its own first page, over the second that nobody touched yet. */
+	EXPECT(S4(SYS_pread64, fd, a + 4096, 4096, 0), 4096);
+	CHECK(p[4097] == 'd' && p[8191] == 'b');
+	EXPECT(S2(SYS_munmap, a, 8192), 0);
+
+	EXPECT(S2(SYS_ftruncate, fd, 5000), 0);
+	EXPECT(S4(SYS_pread64, fd, chunk, sizeof(chunk), 0), 5000);
+	EXPECT(S4(SYS_pread64, fd, chunk, sizeof(chunk), 5000), 0);
+	EXPECT(S2(SYS_ftruncate, fd, 9000), 0);
+	EXPECT(S4(SYS_pread64, fd, chunk, sizeof(chunk), 4999), 4001);
+	CHECK(chunk[1] == 0 && chunk[4000] == 0);
+	EXPECT_ERR(S4(SYS_pread64, fd, 8, 16, 0), EFAULT);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/*
  * Pages of files that nobody maps are memory to be had: a program gets more
  * than is free, with nobody killed.
  */

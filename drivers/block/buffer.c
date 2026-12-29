@@ -685,6 +685,46 @@ int bdev_read(dev_t dev, uint64_t pos, void *buf, size_t len)
 	return ret;
 }
 
+/* How many whole pages from @index on, @most at the most, are not cached. */
+static uint32_t buffer_absent(struct buffer_dev *bd, uint64_t index, size_t most)
+{
+	uint32_t n = 0;
+
+	while (n < most && n < BUFFER_CLUSTER && !buffer_cached(bd, index + n))
+		n++;
+	return n;
+}
+
+int bdev_read_direct(dev_t dev, uint64_t pos, void *buf, size_t len)
+{
+	struct ir0_block_info info;
+	struct buffer_dev *bd;
+	uint8_t *data = buf;
+	int ret = data ? bdev_find(dev, &pos, len, &info, &bd) : -EINVAL;
+
+	while (ret == 0 && len)
+	{
+		const uint32_t from = (uint32_t)(pos % BUFFER_SIZE);
+		const uint64_t index = pos / BUFFER_SIZE;
+		const uint32_t per = sectors_per_buffer(&info);
+		uint32_t run = from ? 0 : buffer_absent(bd, index, len / BUFFER_SIZE);
+		size_t n = (size_t)run * BUFFER_SIZE;
+
+		/* A bad sector fails its own page only. */
+		if (!run || ir0_block_read(bd->dev, index * per, run * per, data) != 0)
+		{
+			n = BUFFER_SIZE - from;
+			if (n > len)
+				n = len;
+			ret = buffer_read(bd, &info, index, from, (uint32_t)n, data, 0);
+		}
+		pos += n;
+		data += n;
+		len -= n;
+	}
+	return ret;
+}
+
 int bdev_write(dev_t dev, uint64_t pos, const void *buf, size_t len)
 {
 	struct ir0_block_info info;

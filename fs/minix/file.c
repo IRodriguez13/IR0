@@ -791,6 +791,7 @@ static int minix_itruncate(struct inode *inode, size_t length)
 }
 
 const struct inode_io_operations minix_io_ops = {
+	.page_cache = true,
 	.read = minix_iread,
 	.write = minix_iwrite,
 	.truncate = minix_itruncate,

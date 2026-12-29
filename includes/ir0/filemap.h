@@ -20,11 +20,12 @@
 
 struct file;
 struct inode;
+struct iov_iter;
 struct mmap_region;
 
 /*
- * A mapped file has one page cache: the pages every mapping of it shares. A
- * page is read at its first fault, with its neighbours. While the cache
+ * A file has one page cache: the pages that its mappings and read(2) share. A
+ * page is read at its first use, with its neighbours. While the cache
  * exists it is the file's contents: read() returns its pages, write() and
  * truncate() update them, so mappings and file I/O see the same bytes. Access
  * past the end of the file raises SIGBUS. The pages that shared mappings
@@ -37,6 +38,14 @@ struct mmap_region;
 
 /* The mmap operation of regular files (Linux generic_file_mmap()). */
 int generic_file_mmap(struct file *f, struct mmap_region *vma);
+/*
+ * read(2) from the cache, which takes in what it lacks (Linux
+ * filemap_read()). *@done bytes went to @to: 0 when that is all there is or
+ * was asked for, -EFAULT, or -EAGAIN when the file system must be asked for the
+ * rest, for a file that keeps no pages or when memory is short.
+ */
+int filemap_read(struct inode *inode, struct iov_iter *to, off_t offset,
+		 size_t *done);
 /* Write the cache of @inode, if it has one, back to the file system. */
 void filemap_writeback(struct inode *inode);
 void filemap_writeback_all(void);
