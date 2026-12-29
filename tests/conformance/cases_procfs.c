@@ -3672,3 +3672,83 @@ int sysfs_input_mousedev(void)
 	rt_diag("mouseN", mice);
 	return CONF_PASS;
 }
+
+static int ends_with(const char *s, const char *end)
+{
+	const size_t n = rt_strlen(s);
+	const size_t m = rt_strlen(end);
+
+	return n >= m && rt_memeq(s + n - m, end, m);
+}
+
+/* The line of /proc/self/maps that begins at @at, terminated; or NULL. */
+static char *maps_line(unsigned long at)
+{
+	char *line;
+	char *end;
+	char *p;
+
+	if (slurp("/proc/self/maps") <= 0)
+		return 0;
+	for (line = g_buf; *line; line = end + 1)
+	{
+		unsigned long start = 0;
+
+		for (end = line; *end && *end != '\n'; end++)
+			;
+		for (p = line; *p != '-' && p < end; p++)
+			start = start * 16 + (unsigned long)(is_digit(*p) ?
+					*p - '0' : *p - 'a' + 10);
+		if (start == at)
+		{
+			*end = '\0';
+			return line;
+		}
+		if (!*end)
+			break;
+	}
+	return 0;
+}
+
+/* fd/ and maps have the name of now, and tell when it is gone (d_path()). */
+int procfs_deleted_names(void)
+{
+	char link[256];
+	char *line;
+	long at;
+	long fd;
+	long r;
+
+	ensure_proc();
+	OK(fd, S4(SYS_openat, AT_FDCWD, "del-a", O_CREAT | O_RDWR, 0600));
+	OK(r, S3(SYS_write, fd, "x", 1));
+	OK(at, S6(SYS_mmap, 0, 4096, PROT_READ, MAP_PRIVATE, fd, 0));
+	OK(r, fd_link(fd, link, sizeof(link)));
+	CHECK(ends_with(link, "/del-a"));
+	OK(r, S4(SYS_renameat, AT_FDCWD, "del-a", AT_FDCWD, "del-b"));
+	OK(r, fd_link(fd, link, sizeof(link)));
+	CHECK(ends_with(link, "/del-b"));
+	line = maps_line((unsigned long)at);
+	CHECK(line && ends_with(line, "/del-b"));
+	OK(r, S3(SYS_unlinkat, AT_FDCWD, "del-b", 0));
+	OK(r, fd_link(fd, link, sizeof(link)));
+	CHECK(ends_with(link, "/del-b (deleted)"));
+	line = maps_line((unsigned long)at);
+	CHECK(line && ends_with(line, "/del-b (deleted)"));
+	/* Another file with that name is not this one. */
+	OK(r, S4(SYS_openat, AT_FDCWD, "del-b", O_CREAT | O_RDWR, 0600));
+	S1(SYS_close, r);
+	OK(r, fd_link(fd, link, sizeof(link)));
+	CHECK(ends_with(link, "/del-b (deleted)"));
+	OK(r, S3(SYS_unlinkat, AT_FDCWD, "del-b", 0));
+	EXPECT(S2(SYS_munmap, at, 4096), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	OK(r, S3(SYS_mkdirat, AT_FDCWD, "del-d", 0700));
+	OK(fd, S4(SYS_openat, AT_FDCWD, "del-d", O_RDONLY | O_DIRECTORY, 0));
+	OK(r, S3(SYS_unlinkat, AT_FDCWD, "del-d", AT_REMOVEDIR));
+	OK(r, fd_link(fd, link, sizeof(link)));
+	CHECK(ends_with(link, "/del-d (deleted)"));
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}

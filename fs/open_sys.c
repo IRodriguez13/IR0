@@ -31,17 +31,27 @@
                     LINUX_O_DSYNC | LINUX_O_SYNC | LINUX_O_DIRECT | \
                     LINUX_O_LARGEFILE | LINUX_O_NOATIME | LINUX___O_TMPFILE)
 #define OPEN_HOW_SIZE_VER0 24U
+#define DELETED_SUFFIX " (deleted)"
 
 int file_name_now(const struct file *f, char *buf, size_t size)
 {
   const char *name = file_path(f);
   struct path path;
+  int dead;
   int len;
 
   if (file_get_path(f, &path) == 0)
   {
-    len = d_is_dead(path.dentry) ? -ENOENT : d_absolute_path(&path, buf, size);
+    /* Linux d_path(): the name that it had, and that it has it no more. */
+    dead = d_is_dead(path.dentry);
+    len = d_absolute_path(&path, buf, size);
     path_put(&path);
+    if (len >= 0 && dead)
+    {
+      if ((size_t)len + sizeof(DELETED_SUFFIX) > size)
+        return -ENAMETOOLONG;
+      memcpy(buf + len, DELETED_SUFFIX, sizeof(DELETED_SUFFIX));
+    }
     return len < 0 ? len : 0;
   }
   if (strlen(name) >= size)

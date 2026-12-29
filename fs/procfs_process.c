@@ -1182,29 +1182,51 @@ static const char *proc_vma_name(const proc_fs_snap_t *snap,
 	return NULL;
 }
 
+/* The name of @f as fd/ and maps show it (Linux d_path()): its length. */
+static int proc_file_name(struct file *f, char *buf, size_t count)
+{
+	int len;
+
+	len = f->op->dname ? f->op->dname(f, buf, count) : -ENOENT;
+	if (len < 0 && file_path(f)[0] == '/' && file_name_now(f, buf, count) == 0)
+		len = (int)strlen(buf);
+	else if (len < 0 && file_path(f)[0] != '\0')
+		len = snprintf(buf, count, "%s", file_path(f));
+	else if (len < 0)
+		len = snprintf(buf, count, "anon_inode:%s", f->op->name);
+	if (len >= 0 && (size_t)len >= count)
+		len = (int)(count - 1);
+	return len;
+}
+
 /* /proc/[pid]/maps: Linux show_map_vma(). */
 int proc_pid_maps_read(char *buf, size_t count, pid_t pid)
 {
 	proc_fs_snap_t snap;
 	const struct mmap_region *r;
+	char *path __free(putname) = NULL;
 	size_t off = 0;
 
 	if (!buf || count == 0)
 		return -1;
 	memset(buf, 0, count);
 
+	path = __getname();
+	if (!path)
+		return -ENOMEM;
 	if (proc_fs_snap_acquire(pid, &snap) != 0)
 		return -ENOENT;
 
 	for (r = snap.mmap_list; r; r = r->next)
 	{
 		const struct vfs_file *vf = r->file ? file_vfs(r->file) : NULL;
-		const char *name = r->file ? file_path(r->file) :
-					     proc_vma_name(&snap, r);
+		const char *name = r->file ? path : proc_vma_name(&snap, r);
 		stat_t st;
 		size_t line = off;
 		size_t pad;
 
+		if (r->file && proc_file_name(r->file, path, VFS_PATH_MAX) < 0)
+			path[0] = '\0';
 		memset(&st, 0, sizeof(st));
 		if (vf && vf->inode)
 			(void)inode_stat(vf->inode, &st);
@@ -1598,23 +1620,13 @@ int proc_pid_fd_link_target_read(char *buf, size_t count, pid_t pid, int fd_num)
 {
 	process_t *proc __free(put_task) = proc_get_task(pid);
 	struct file *f __free(fput) = proc ? fget_task(proc, fd_num) : NULL;
-	int len;
 
 	if (!buf || count == 0)
 		return -1;
 	if (!f)
 		return -ENOENT;
 
-	len = f->op->dname ? f->op->dname(f, buf, count) : -ENOENT;
-	if (len < 0 && file_path(f)[0] == '/' && file_name_now(f, buf, count) == 0)
-		len = (int)strlen(buf);
-	else if (len < 0 && file_path(f)[0] != '\0')
-		len = snprintf(buf, count, "%s", file_path(f));
-	else if (len < 0)
-		len = snprintf(buf, count, "anon_inode:%s", f->op->name);
-	if (len >= 0 && (size_t)len >= count)
-		len = (int)(count - 1);
-	return len;
+	return proc_file_name(f, buf, count);
 }
 
 int proc_pid_fdinfo_read(char *buf, size_t count, pid_t pid, int fd)

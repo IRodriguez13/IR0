@@ -1002,3 +1002,4 @@ seccomp_suspend 30
 seccomp_suspend_refused 16
 restart_select_after_stop 2712
 select_high_fds 3
+procfs_deleted_names 3

@@ -256,8 +256,8 @@ static inline int file_writable(const struct file *f)
 /* The name @f was opened by; empty for an anonymous file. */
 const char *file_path(const struct file *f);
 /*
- * The name that leads to @f: of a directory the one it has now, -ENOENT once
- * removed; of another file the one it was opened by.
+ * The name of @f: the one it has now, or had when it was removed, with
+ * " (deleted)" after it; without a dentry the one it was opened by.
  */
 int file_name_now(const struct file *f, char *buf, size_t size);
 
