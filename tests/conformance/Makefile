@@ -19,7 +19,7 @@ FUZZ_MAX_SEC ?= 120
 
 RT_SRCS := rt.c
 RT_HDRS := rt.h
-CONF_SRCS := conformance.c cases_fs.c cases_pseudo.c cases_proc.c cases_mm.c cases_map.c cases_sock.c cases_procfs.c cases_poll.c cases_smp.c cases_timers.c cases_notify.c cases_copy.c cases_ipc.c cases_ptrace.c cases_numa.c cases_drm.c cases_pci.c cases_proc_abi.c cases_cgroup.c cases_xattr.c cases_inet6.c cases_ns.c cases_pidfd.c cases_mqueue.c cases_virtio.c cases_cap.c cases_netns.c cases_x86_seg.c cases_sched.c cases_userns.c
+CONF_SRCS := conformance.c cases_fs.c cases_pseudo.c cases_proc.c cases_mm.c cases_map.c cases_sock.c cases_procfs.c cases_poll.c cases_smp.c cases_timers.c cases_notify.c cases_copy.c cases_ipc.c cases_ptrace.c cases_numa.c cases_drm.c cases_pci.c cases_proc_abi.c cases_cgroup.c cases_xattr.c cases_inet6.c cases_ns.c cases_pidfd.c cases_mqueue.c cases_virtio.c cases_cap.c cases_netns.c cases_x86_seg.c cases_x86_ia32.c cases_sched.c cases_userns.c
 RED_DIR := $(KERNEL_ROOT)/tests/selftests/kernel
 # The green ABI groups of suite.h, in the same runner.
 ABI_GROUPS := $(shell sed -n 's/^\#include "linux_abi_\([a-z0-9_]*\)\.h"/\1/p' suite.h)
@@ -61,6 +61,10 @@ else
 CC := $(X86_CC)
 CFLAGS := $(COMMON_CFLAGS) -static -fno-pie -no-pie -Os \
 	-nostdinc -isystem /usr/include/x86_64-linux-musl
+# Programs without a C library that cases_x86_ia32.c holds as bytes.
+X86_PROGS := $(BUILD_DIR)/x86-regs64
+CONF_PROGS := $(X86_PROGS)
+CONF_PROG_DEFS := -DX86_REGS64='"$(BUILD_DIR)/x86-regs64"'
 LDLIBS := $(X86_MUSL_LIB)/crt1.o $(X86_MUSL_LIB)/crti.o \
 	-nostdlib -L$(X86_MUSL_LIB) -lc -lgcc $(X86_MUSL_LIB)/crtn.o
 endif
@@ -112,17 +116,21 @@ $(CONF_FS_LIST): suite.h cases.h $(RED_DIR)/linux_abi_fs.h Makefile | $(BUILD_DI
 	@cat cases.h $(ABI_GROUPS:%=$(RED_DIR)/linux_abi_%.h) | grep '^CONF_CASE(fs_' > $@.$$PPID
 	@mv -f $@.$$PPID $@
 
-$(CONF_FS_BIN): $(CONF_FS_LIST) $(CONF_SRCS) $(RT_SRCS) $(CONF_HDRS) Makefile | $(BUILD_DIR)
+$(BUILD_DIR)/x86-regs64: x86/regs64.S Makefile | $(BUILD_DIR)
+	@$(CC) -nostdlib -static -no-pie -o $@.$$PPID $<
+	$(call install_static,$@)
+
+$(CONF_FS_BIN): $(CONF_PROGS) $(CONF_FS_LIST) $(CONF_SRCS) $(RT_SRCS) $(CONF_HDRS) Makefile | $(BUILD_DIR)
 	$(need_cc)
 	@echo "  CC      $(ARCH) conformance (fs cases)"
-	@$(CC) $(CFLAGS) $(CONF_LINK) -I$(RED_DIR) -I$(BUILD_DIR) -DCONF_CASE_LIST='"fs_cases.h"' -o $@.$$PPID \
+	@$(CC) $(CFLAGS) $(CONF_LINK) -I$(RED_DIR) -I$(BUILD_DIR) $(CONF_PROG_DEFS) -DCONF_CASE_LIST='"fs_cases.h"' -o $@.$$PPID \
 		$(CONF_SRCS) $(RT_SRCS) $(LDLIBS)
 	$(call install_static,$@)
 
-$(CONF_BIN): $(CONF_SRCS) $(RT_SRCS) $(CONF_HDRS) Makefile | $(BUILD_DIR)
+$(CONF_BIN): $(CONF_PROGS) $(CONF_SRCS) $(RT_SRCS) $(CONF_HDRS) Makefile | $(BUILD_DIR)
 	$(need_cc)
 	@echo "  CC      $(ARCH) conformance"
-	@$(CC) $(CFLAGS) $(CONF_LINK) -I$(RED_DIR) -o $@.$$PPID $(CONF_SRCS) $(RT_SRCS) $(LDLIBS)
+	@$(CC) $(CFLAGS) $(CONF_LINK) -I$(RED_DIR) $(CONF_PROG_DEFS) -o $@.$$PPID $(CONF_SRCS) $(RT_SRCS) $(LDLIBS)
 	$(call install_static,$@)
 
 fuzz: $(FUZZ_BIN)

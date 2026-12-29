@@ -79,3 +79,4 @@ x86_sigreturn_no_iopl TCONF  # x86-64 only
 x86_seg_ptrace TCONF  # x86-64 only
 x86_ldt_churn TCONF  # x86-64 only
 x86_seg_core_dump TCONF  # x86-64 only
+x86_exec_registers TCONF  # x86-64 only

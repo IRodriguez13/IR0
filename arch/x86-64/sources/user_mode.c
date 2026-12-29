@@ -50,48 +50,27 @@ static void user_frame_check(const task_t *task)
 #if !MINGW_BUILD
 #endif
 
+/*
+ * exec: a new program, with every register 0 but the entry and the stack
+ * (Linux ELF_PLAT_INIT): what the kernel had in them is not its business.
+ * The segment registers and the bases are the new image's since
+ * tls_flush_thread().
+ */
 void switch_to_user(uintptr_t entry, uintptr_t stack_top)
 {
-#if MINGW_BUILD
-    (void)entry;
-    (void)stack_top;
-    panic("switch_to_user not supported in Windows build");
-#else
-    uintptr_t uentry = (uintptr_t)entry;
-    uintptr_t ursp = (uintptr_t)stack_top;
+    const syscall_user_frame_t start = {
+        .rip = entry,
+        .rsp = stack_top,
+        .rflags = RFLAGS_IF,
+        .cs = USER_CODE_SEL,
+        .ss = USER_DATA_SEL,
+    };
+    task_t *task = &process_get_current()->task;
 
-    /*
-     * exec/vfork may have rebound mm after the last context switch.
-     * This path must activate it.
-     */
-    if (process_get_current() && process_mm_root(process_get_current()))
-	    paging_activate_address_space(
-		    (uintptr_t)process_mm_root(process_get_current()));
-
-    /*
-     * RFLAGS_IF set so device IRQs work. The segment registers and the
-     * bases are the new image's since tls_flush_thread(). MOV SS has no
-     * part here: IRETQ loads SS from the frame.
-     */
+    /* No switch may save a kernel context over the user state. */
     disable_interrupts();
-    __asm__ volatile(
-        "pushq %[udsel64]\n"
-        "pushq %0\n"
-        "pushfq\n"
-        "pop %%rax\n"
-        "or %[rflags_if], %%rax\n"
-        "push %%rax\n"
-        "pushq %[ucsel64]\n"
-        "pushq %1\n"
-        "jmp return_to_user_iret\n"
-        :
-        : "r"(ursp), "r"(uentry),
-          [udsel64] "i"((uint64_t)USER_DATA_SEL),
-          [rflags_if] "i"(RFLAGS_IF), [ucsel64] "i"((uint64_t)USER_CODE_SEL)
-        : "rax", "memory");
-
-    panic("Returned from user mode unexpectedly");
-#endif
+    process_apply_syscall_frame_to_task(task, &start, 0);
+    switch_to_user_task(task);
 }
 
 void switch_to_user_task(const task_t *task)

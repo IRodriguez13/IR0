@@ -15,7 +15,8 @@
 
 CONFORMANCE_RUN := python3 $(KERNEL_ROOT)/tests/tools/ir0_conformance.py
 CONFORMANCE_DIR := $(KERNEL_ROOT)/tests/conformance
-CONFORMANCE_SRCS := $(wildcard $(CONFORMANCE_DIR)/*.c $(CONFORMANCE_DIR)/*.h) \
+CONFORMANCE_SRCS := $(wildcard $(CONFORMANCE_DIR)/*.c $(CONFORMANCE_DIR)/*.h \
+	$(CONFORMANCE_DIR)/x86/*) \
 	$(CONFORMANCE_DIR)/Makefile
 SEED ?= 1
 COUNT ?= 2000
