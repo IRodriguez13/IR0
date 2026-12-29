@@ -25,7 +25,7 @@ There is no global. `current` is the `current_task` field of this CPU's `struct 
 ### fs
 
 - `pipe_lock` (`fs/pipe.c`, 2b) — pipe ids, end counts, and ring state.
-- `dcache_lock` (`fs/dcache.c`, 2b) — dentry hash chains, LRU list and count; never held across backend calls, `iput()` or `kmalloc()`.
+- `dcache_lock` (`fs/dcache.c`, 2b) — changes of the dentry hash chains, the LRU list and names; lookups read them under RCU with `dcache_seq`. Never held across backend calls, `iput()` or `kmalloc()`.
 - `icache_lock` (`fs/inode.c`, 2b) — inode hash chains, `i_count` and `i_state`; never held across backend I/O or with `filemap_lock`.
 
 ### rcu

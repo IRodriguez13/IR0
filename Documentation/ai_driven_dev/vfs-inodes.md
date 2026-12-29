@@ -98,6 +98,24 @@ an absolute one to the process root) as given and resolves it with
 `vfs_resolve_dirs()`: `..` is the parent of the directory the walk
 reached, never a lexical cut of the name.
 
+## Walk without references
+
+`vfs_path_walk()` first goes as an RCU reader (`LOOKUP_RCU`, Linux rcu-walk):
+no lock, no count written. It is valid while neither `dcache_seq` (a rename)
+nor `mount_seq` (a mount, an umount) moves. `nd_end()` takes the references of
+what it ends in and then looks at both; `nd_unlazy()` takes those of the
+directories it stands in, to go on where something may sleep: a name that is
+not cached, a link, a permission to ask for. Either says `-ECHILD` when
+something moved, and the walk starts again with references.
+
+- Dentries, inodes, mounts and super_blocks are freed after a grace period, so
+  a reader may look at one that is gone: its fixed fields are still true.
+- `inode_search_all()`: anyone may search that directory. Known only for a
+  filesystem with `own_locks`, and forgotten by `inode_setattr()` and
+  `inode_setxattr()`. A filesystem that changes a mode by another way must not
+  have `own_locks`, or must say so there.
+- In a reader nothing sleeps: `schedule()` panics.
+
 ## Locking (SMP-ready, one owner per structure)
 
 | Structure | Guard |
@@ -108,8 +126,10 @@ reached, never a lexical cut of the name.
 | attributes, and the check before their change | `i_mutex` (`inode_lock()`) |
 | what the files of a filesystem share | the filesystem's own locks, or the fs-op lock around each call without `inode_operations.own_locks` |
 | read-only or writable | `mnt_want_write()` counts writers in the mount and the superblock; a remount holds them off |
-| dentry hash, LRU, `d_count`, `d_flags` | `dcache_lock` (spinlock, IRQ-safe, never held across backend calls, `iput()` or `kmalloc()`) |
-| mount tables | `mount_lock` to read; a change also has the fs-op lock |
+| dentry hash, LRU, `d_flags`, names | `dcache_lock` to change them (spinlock, IRQ-safe, never held across backend calls, `iput()` or `kmalloc()`); RCU and `dcache_seq` to read them |
+| `d_count` | atomic; from RCU only `dget_rcu()`, which refuses a count of zero |
+| mount tables | `mount_lock` or RCU and `mount_seq` to read; a change has `mount_write_lock()` and the fs-op lock |
+| root and current directory of a task | `fs_struct_lock`; the task itself reads them with RCU and `fs_struct.seq` |
 | page cache list and frames | `filemap_lock`, plus the fs-op lock across backend I/O |
 | `inode->i_pipe`, pipe end counts | `pipe_lock` (spinlock; `ihold`/`iput` outside it) |
 
