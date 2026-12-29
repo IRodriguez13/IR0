@@ -688,6 +688,7 @@ smp_shm_storm 2567
 smp_sockets_come_and_go 255
 smp_stop_then_cont 187
 smp_truncate_against_faults 502
+smp_die_against_mprotect 1500
 smp_user_code_in_parallel 196
 smp_writev_records 305
 sock_backlog_waits 136

@@ -1704,6 +1704,73 @@ int smp_truncate_against_faults(void)
 }
 
 /*
+ * Tasks die by a fault while another one changes the protection of the memory
+ * they share: that one has mmap_lock, and waits for the CPU they die on to drop
+ * its TLB entries. The robust list they leave is read under that lock too, so
+ * they do not wait for it with interrupts off.
+ */
+/* VM. */
+#define SHARE_VM 0x00000100UL
+#define DIE_ROUNDS 40
+
+static long g_die_map;
+static int g_die_over;
+
+static int die_task(void *arg)
+{
+	long head[3];
+
+	(void)arg;
+	head[0] = (long)head;	/* robust_list_head: nothing is locked */
+	head[1] = 0;
+	head[2] = 0;
+	if (S2(SYS_set_robust_list, head, sizeof(head)) != 0)
+		return 1;
+	/* Not to be executed. */
+	((void (*)(void))g_die_map)();
+	return 2;
+}
+
+static int die_round(int worker, int round)
+{
+	static char stacks[MAP_WORKERS][8192] __attribute__((aligned(16)));
+	int status = 0;
+	long pid;
+
+	if (worker == 0)
+	{
+		volatile char *p = (volatile char *)g_die_map + PG;
+
+		while (round == 0 && !__atomic_load_n(&g_die_over, __ATOMIC_ACQUIRE))
+		{
+			*p = 'd';
+			if (S3(SYS_mprotect, p, PG, PROT_READ) != 0 ||
+			    S3(SYS_mprotect, p, PG, PROT_READ | PROT_WRITE) != 0)
+				return 110;
+		}
+		return 0;
+	}
+	if (worker != 1 || round >= DIE_ROUNDS)
+		return 0;
+	pid = rt_clone_fn(SHARE_VM | SIGCHLD, stacks[worker] + sizeof(stacks[worker]),
+			  die_task, 0);
+	if (pid < 0)
+		return 111;
+	if (conf_child_status(pid, &status, WAIT_MS) != pid)
+		return 112;
+	if (round == DIE_ROUNDS - 1)
+		__atomic_store_n(&g_die_over, 1, __ATOMIC_RELEASE);
+	return (status & 0x7f) == SIGSEGV ? 0 : 113;
+}
+
+int smp_die_against_mprotect(void)
+{
+	OK(g_die_map, S6(SYS_mmap, 0, 2 * PG, PROT_READ | PROT_WRITE,
+			 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	return storm_run(die_round);
+}
+
+/*
  * Threads make threads while another ends the process. No thread made at
  * that moment is left behind: wait(2) reports a process once all are gone.
  */

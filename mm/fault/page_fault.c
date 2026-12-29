@@ -120,7 +120,8 @@ void mm_page_fault_handle(const struct page_fault_info *info, void *irq_frame)
 	/*
 	 * Linux do_user_addr_fault(): the access came from user mode, so
 	 * interrupts were on. Without them this CPU would not answer the TLB
-	 * shootdown of another one that waits for it.
+	 * shootdown of another one that waits for it. That goes for the signal
+	 * too: the task may end in it, and wait for locks on the way.
 	 */
 	flags = irq_save();
 	enable_interrupts();
@@ -142,9 +143,9 @@ void mm_page_fault_handle(const struct page_fault_info *info, void *irq_frame)
 	if (result == PF_OOM)
 		result = oom_handle_alloc_failure(current, "page fault") == 0 ?
 				 PF_DONE : PF_SEGV;
-	irq_restore(flags);
 	if (result == PF_SEGV)
 		pf_user_segv(current, stack, fault_addr, info, mapped);
 	else if (result == PF_SIGBUS)
 		pf_user_sigbus(stack, fault_addr, info);
+	irq_restore(flags);
 }

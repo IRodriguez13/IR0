@@ -325,9 +325,13 @@ int signal_deliver_fault(int sig, const struct ir0_fault *fault,
 
 void force_sig_fault(int sig, const struct ir0_fault *fault, void *irq_frame)
 {
-	if (signal_deliver_fault(sig, fault, irq_frame))
-		return;
-	signal_exit_current(sig);
+	/* As mm_page_fault_handle(): user mode had them on, and this may sleep. */
+	const unsigned long flags = irq_save();
+
+	enable_interrupts();
+	if (!signal_deliver_fault(sig, fault, irq_frame))
+		signal_exit_current(sig);
+	irq_restore(flags);
 }
 
 void flush_signal_handlers(process_t *p)
