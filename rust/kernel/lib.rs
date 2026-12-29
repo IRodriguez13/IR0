@@ -27,6 +27,7 @@ pub mod export;
 pub mod block;
 pub mod bus;
 pub mod cgroup;
+pub mod idmap;
 pub mod chrdev;
 pub mod clock;
 pub mod device;
@@ -131,6 +132,8 @@ mod ahci;
 #[deny(unsafe_code)]
 #[path = "../../kernel/cgroup/cgroup.rs"]
 mod cgroup_core;
+#[path = "../../kernel/nsproxy/idmap.rs"]
+mod idmap_core;
 
 #[cfg(ir0_net)]
 #[deny(unsafe_code)]

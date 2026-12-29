@@ -20,9 +20,36 @@
 #include <ir0/nsproxy.h>
 #include <ir0/refcount.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 struct process;
+
+/* Lines of a uid_map or gid_map (Linux UID_GID_MAP_MAX_EXTENTS). */
+#define UID_GID_MAP_MAX_EXTENTS 340
+
+/* @count ids from @first in the namespace are those from @lower_first. */
+struct uid_gid_extent
+{
+	uint32_t first;
+	uint32_t lower_first;
+	uint32_t count;
+};
+
+/*
+ * kernel/nsproxy/idmap.rs. An id with no counterpart is (uint32_t)-1.
+ * idmap_down(): out of the namespace, when all of @id to @id + @count - 1 are
+ * in one extent. idmap_up(): into it. idmap_parse(): the extents of @text into
+ * @map, how many or -EINVAL. idmap_compose(): the outer ids of @map, which are
+ * of the parent, become those of the initial namespace, or -EPERM.
+ */
+uint32_t idmap_down(const struct uid_gid_extent *map, size_t n, uint32_t id,
+		    uint32_t count);
+uint32_t idmap_up(const struct uid_gid_extent *map, size_t n, uint32_t id);
+int idmap_parse(const char *text, size_t len, struct uid_gid_extent *map,
+		size_t cap);
+int idmap_compose(struct uid_gid_extent *map, size_t n,
+		  const struct uid_gid_extent *parent, size_t parent_n);
 
 struct user_namespace
 {

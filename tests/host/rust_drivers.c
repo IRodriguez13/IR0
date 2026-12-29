@@ -1111,6 +1111,67 @@ static void test_cgroup_events(void)
 	CHECK(CG_DIR("p", cgroup_node_rmdir) == 0);
 }
 
+/* <ir0/user_namespace.h> */
+struct uid_gid_extent
+{
+	uint32_t first;
+	uint32_t lower_first;
+	uint32_t count;
+};
+
+uint32_t idmap_down(const struct uid_gid_extent *map, size_t n, uint32_t id,
+		    uint32_t count);
+uint32_t idmap_up(const struct uid_gid_extent *map, size_t n, uint32_t id);
+int idmap_parse(const char *text, size_t len, struct uid_gid_extent *map,
+		size_t cap);
+int idmap_compose(struct uid_gid_extent *map, size_t n,
+		  const struct uid_gid_extent *parent, size_t parent_n);
+
+#define NO_ID UINT32_MAX
+#define MAP(text) idmap_parse(text, strlen(text), m, 3)
+
+/* The id maps of a user namespace: their text, and ids in and out. */
+static void test_idmap(void)
+{
+	struct uid_gid_extent m[3];
+	struct uid_gid_extent child[1] = { { 0, 5, 10 } };
+
+	CHECK(MAP("0 1000 1") == 1);
+	CHECK(m[0].first == 0 && m[0].lower_first == 1000 && m[0].count == 1);
+	CHECK(MAP("  0\t1000   1 \n1 100000 65536\n") == 2);
+	CHECK(idmap_down(m, 2, 0, 1) == 1000);
+	CHECK(idmap_down(m, 2, 1, 1) == 100000);
+	CHECK(idmap_down(m, 2, 65536, 1) == 165535);
+	CHECK(idmap_down(m, 2, 65537, 1) == NO_ID);
+	CHECK(idmap_down(m, 2, 0, 2) == NO_ID);
+	CHECK(idmap_down(m, 2, 2, UINT32_MAX) == NO_ID);
+	CHECK(idmap_down(m, 2, NO_ID, 1) == NO_ID);
+	CHECK(idmap_up(m, 2, 1000) == 0);
+	CHECK(idmap_up(m, 2, 165535) == 65536);
+	CHECK(idmap_up(m, 2, 0) == NO_ID && idmap_up(m, 2, NO_ID) == NO_ID);
+	CHECK(idmap_up(m, 0, 0) == NO_ID);
+
+	CHECK(MAP("") == -EINVAL && MAP("\n") == -EINVAL && MAP("0 0") == -EINVAL);
+	CHECK(MAP("0 0 0") == -EINVAL && MAP("0 0 1 1") == -EINVAL);
+	CHECK(MAP("-1 0 1") == -EINVAL && MAP("0 0x5 1") == -EINVAL);
+	CHECK(MAP("0 0 1\n\n") == -EINVAL && MAP("0 0 1\n\n1 1 1") == -EINVAL);
+	CHECK(MAP("4294967295 0 1") == -EINVAL && MAP("0 4294967295 1") == -EINVAL);
+	CHECK(MAP("4294967296 0 1") == -EINVAL && MAP("1 0 4294967295") == -EINVAL);
+	CHECK(MAP("0 0 4294967295") == 1);
+	/* No id twice, inside nor outside. */
+	CHECK(MAP("0 100 10\n9 200 1") == -EINVAL);
+	CHECK(MAP("0 100 10\n10 109 1") == -EINVAL);
+	CHECK(MAP("5 100 1\n0 200 10") == -EINVAL);
+	CHECK(MAP("0 1 1\n1 2 1\n2 3 1") == 3);
+	CHECK(MAP("0 1 1\n1 2 1\n2 3 1\n3 4 1") == -EINVAL);
+
+	/* A namespace in another: its outer ids are the parent's. */
+	CHECK(MAP("0 1000 20") == 1);
+	CHECK(idmap_compose(child, 1, m, 1) == 0 && child[0].lower_first == 1005);
+	child[0].lower_first = 15;
+	CHECK(idmap_compose(child, 1, m, 1) == -EPERM);
+}
+
 /*
  * The cgroup v2 core: groups, the tasks each counts, populated, the EBUSY of
  * rmdir, the task files left to the caller and the files the root lacks.
@@ -1227,6 +1288,7 @@ static const struct
 	{ "bochs", test_bochs },
 	{ "e1000", test_e1000 },
 	{ "cgroup", test_cgroup },
+	{ "idmap", test_idmap },
 	{ "cgroup_events", test_cgroup_events },
 };
 
