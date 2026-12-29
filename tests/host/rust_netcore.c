@@ -693,12 +693,15 @@ static int tcp_small_window_test(struct net_device *dev, ip4_addr_t me)
 	NC_CHECK(sock_io(c, 1, "0123456789abcdefghijklmnopqrst", 30, 0, 0, 0) == 30);
 	NC_CHECK(get16(sent + 16) == 40 + 10);
 	c->ops->release(c);
-	/* 10 in flight, 20 and the FIN wait: the 10 again. */
+	/* 4 taken: room for less than a segment is not filled in crumbs. */
 	k = nsent;
+	TCP_IN(80, 40001, 1001, iss + 5, 0x10, "", 0);
+	NC_CHECK(nsent == k);
+	/* 6 in flight, 20 and the FIN wait: the 6 again. */
 	for (int i = 0; i < 3; i++)
-		TCP_IN(80, 40001, 1001, iss + 1, 0x10, "", 0);
-	NC_CHECK(nsent == k + 1 && get32(sent + 38) == iss + 1);
-	NC_CHECK(get16(sent + 16) == 40 + 10 && !(sent[47] & 1));
+		TCP_IN(80, 40001, 1001, iss + 5, 0x10, "", 0);
+	NC_CHECK(nsent == k + 1 && get32(sent + 38) == iss + 5);
+	NC_CHECK(get16(sent + 16) == 40 + 6 && !(sent[47] & 1));
 	/* The window opens: the rest, then the FIN. */
 	peer_wnd = 0xffff;
 	TCP_IN(80, 40001, 1001, iss + 11, 0x10, "", 0);

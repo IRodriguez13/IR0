@@ -248,8 +248,14 @@ fn send_data(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
             }
             return;
         }
+        let room = (win - in_flight) as usize;
+        if room < unsent.min(t.mss as usize) && in_flight != 0 {
+            // Not in crumbs as the window opens (RFC 9293 3.8.6.2.1, Linux
+            // tcp_snd_wnd_test()): the ACK of what is in flight opens more.
+            return;
+        }
         // Up to the end of the buffer, unless little of it is left.
-        let Some(data) = t.tx.cut(off, (t.mss as usize).min((win - in_flight) as usize)) else {
+        let Some(data) = t.tx.cut(off, room.min(t.mss as usize)) else {
             return;
         };
         let n = data.len();
