@@ -16,6 +16,7 @@
 #include "hosted.h"
 
 #include <asm-generic/pgtable.h>
+#include <ir0/cpu.h>
 #include <ir0/mm_struct.h>
 #include <ir0/oops.h>
 #include <ir0/page.h>
@@ -33,7 +34,13 @@ int hosted_guest_page_fault(uintptr_t addr, int write, int exec)
 
 	if (!p || !p->mm || !process_pgd(p) || addr > mm_user_va_end())
 		return 0;
+	/*
+	 * As the ISAs, a fault of the guest waits with interrupts on: who has
+	 * the lock may wait for this CPU to flush its TLB.
+	 */
+	enable_interrupts();
 	mmap_write_lock(p->mm);
+	disable_interrupts();
 	pte = paging_get_pte(process_pgd(p), page);
 	if (pte && pte_user(*pte) && !pte_protnone(*pte) &&
 	    (!write || pte_write(*pte)) &&
