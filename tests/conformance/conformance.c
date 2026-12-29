@@ -35,7 +35,8 @@
 #define MANIFEST_MAX 4096
 /* The selection of a filtered run (ir0_conformance.py --only). */
 #define ONLY_PATH "/conf-only"
-#define ONLY_MAX 16384
+/* The names of the whole suite fit, with room for as many again. */
+#define ONLY_MAX 65536
 #define RESULT_BROK 3
 
 /* LTP exit status bits (include/tst_res_flags.h). */
@@ -345,6 +346,11 @@ static void only_load(void)
 		return;
 	n = S3(SYS_read, fd, g_only, sizeof(g_only) - 1);
 	(void)S1(SYS_close, fd);
+	if (n == (long)sizeof(g_only) - 1)
+	{
+		rt_puts("# " ONLY_PATH " does not fit: no case runs\n");
+		n = 0;
+	}
 	g_only_len = n > 0 ? n : 0;
 	g_only[g_only_len] = '\0';
 }
