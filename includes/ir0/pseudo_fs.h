@@ -20,7 +20,7 @@
 #include <ir0/types.h>
 #include <ir0/vfs.h>
 
-#define PSEUDO_FS_MAX_ENTRIES  96
+#define PSEUDO_FS_MAX_ENTRIES  160
 #define PSEUDO_FS_MAX_DYNAMIC  16
 
 typedef int (*pseudo_fs_dynamic_match_fn)(const char *full_path, void **out_ctx);

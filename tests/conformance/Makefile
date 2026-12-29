@@ -19,7 +19,7 @@ FUZZ_MAX_SEC ?= 120
 
 RT_SRCS := rt.c
 RT_HDRS := rt.h
-CONF_SRCS := conformance.c cases_fs.c cases_pseudo.c cases_proc.c cases_mm.c cases_map.c cases_sock.c cases_procfs.c cases_poll.c cases_smp.c cases_timers.c cases_notify.c cases_copy.c cases_ipc.c cases_ptrace.c cases_numa.c cases_drm.c cases_pci.c cases_proc_abi.c cases_cgroup.c cases_xattr.c cases_inet6.c cases_ns.c cases_pidfd.c cases_mqueue.c cases_virtio.c cases_cap.c cases_netns.c cases_x86_seg.c cases_x86_ia32.c cases_sched.c cases_userns.c
+CONF_SRCS := conformance.c cases_fs.c cases_pseudo.c cases_proc.c cases_mm.c cases_map.c cases_sock.c cases_procfs.c cases_poll.c cases_smp.c cases_timers.c cases_notify.c cases_copy.c cases_ipc.c cases_ptrace.c cases_numa.c cases_drm.c cases_sound.c cases_pci.c cases_proc_abi.c cases_cgroup.c cases_xattr.c cases_inet6.c cases_ns.c cases_pidfd.c cases_mqueue.c cases_virtio.c cases_cap.c cases_netns.c cases_x86_seg.c cases_x86_ia32.c cases_sched.c cases_userns.c
 RED_DIR := $(KERNEL_ROOT)/tests/selftests/kernel
 # The green ABI groups of suite.h, in the same runner.
 ABI_GROUPS := $(shell sed -n 's/^\#include "linux_abi_\([a-z0-9_]*\)\.h"/\1/p' suite.h)
@@ -47,10 +47,13 @@ ARM64_CC ?= $(shell \
 # lands on the addresses those cases expect to be free.
 CONF_LINK := -Wl,-Ttext-segment=0x1000000
 
+# <sound/asound.h>, which musl has not, and the headers that it includes.
+UAPI_ARCH := $(KERNEL_ROOT)/arch/$(if $(filter arm64,$(ARCH)),arm64,x86-64)/include/uapi
 COMMON_CFLAGS := -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter \
 	-Wno-unused-but-set-variable \
 	-fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
-	-D_GNU_SOURCE -I$(CURDIR)
+	-D_GNU_SOURCE -I$(CURDIR) \
+	-idirafter $(KERNEL_ROOT)/includes/uapi -idirafter $(UAPI_ARCH)
 
 ifeq ($(ARCH),arm64)
 CC := $(ARM64_CC)

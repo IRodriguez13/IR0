@@ -37,6 +37,7 @@
 #include <ir0/kbd.h>
 #include <ir0/vgaarb.h>
 #include <ir0/rtc.h>
+#include <ir0/sound.h>
 
 #include <ir0/net.h>
 
@@ -80,6 +81,9 @@ static const struct driver_boot_entry generic_boot_drivers[] = {
     /* Before the display drivers, as Linux's subsys_initcall. */
     { "vgaarb", vga_arb_device_init, DRIVER_BOOT_STAGE_DISPLAY, 1 },
     { "drm_pci", boot_init_drm_pci, DRIVER_BOOT_STAGE_DISPLAY, 1 },
+#if CONFIG_ENABLE_SOUND && CONFIG_INIT_SOUND_DRIVERS
+    { "alsa", snd_init, DRIVER_BOOT_STAGE_AUDIO, 1 },
+#endif
     { "network_stack", boot_init_network, DRIVER_BOOT_STAGE_NETWORK,
       CONFIG_ENABLE_NETWORKING && CONFIG_INIT_NETWORK_STACK },
 };

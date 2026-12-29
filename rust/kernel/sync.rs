@@ -2,12 +2,13 @@
 //! Data that more than one task uses, inside the lock that protects it.
 
 use core::cell::UnsafeCell;
+use core::ffi::c_void;
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::ptr::null_mut;
 
 use crate::bindings;
-use crate::errno::{from_c, Result};
+use crate::errno::{from_c, Result, ERESTARTSYS};
 
 /// `<ir0/mutex.h>` around the data: the only way to it is the guard. Task
 /// context only, as in C, and not recursive.
@@ -255,6 +256,31 @@ impl WaitQueue {
 
     pub(crate) fn as_raw(&self) -> *mut bindings::wait_queue_head_t {
         self.raw.get()
+    }
+
+    /// Sleep until `ready()`, a signal (ERESTARTSYS) or `deadline` in ns of
+    /// clock::mono_ns(), u64::MAX for none. False: the time ran out. A
+    /// change that ready() looks at must come with a wake().
+    pub fn wait<F: FnMut() -> bool>(&self, deadline: u64, ready: F) -> Result<bool> {
+        struct Waiter<'a, F> {
+            queue: &'a WaitQueue,
+            ready: F,
+        }
+        extern "C" fn look<F: FnMut() -> bool>(arg: *mut c_void, pt: *mut bindings::poll_table) -> i32 {
+            // SAFETY: arg is the Waiter below, alive and ours for the wait.
+            let w = unsafe { &mut *arg.cast::<Waiter<'_, F>>() };
+            // SAFETY: the queue outlives the wait; the file is not looked at.
+            unsafe { bindings::ir0_rust_poll_wait(null_mut(), w.queue.as_raw(), pt) };
+            (w.ready)() as i32
+        }
+        let mut waiter = Waiter { queue: self, ready };
+        let arg = (&mut waiter as *mut Waiter<'_, F>).cast();
+        // SAFETY: look::<F> takes this Waiter, which outlives the call.
+        match unsafe { bindings::poll_wait_until(Some(look::<F>), arg, deadline) } {
+            0 => Ok(false),
+            n if n > 0 => Ok(true),
+            _ => Err(ERESTARTSYS),
+        }
     }
 
     /// Let every waiter look again. Any context, under a driver's lock too.

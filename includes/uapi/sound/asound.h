@@ -16,8 +16,10 @@
 #include <sys/ioctl.h>
 #endif
 
+#ifndef __KERNEL__
 #include <stdlib.h>
 #include <time.h>
+#endif
 
 /*
  *  protocol version

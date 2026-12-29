@@ -7,6 +7,7 @@
 #include <drivers/net/net_drivers.h>
 #include <errno.h>
 #include <ir0/blockdev.h>
+#include <ir0/boot_memory.h>
 #include <ir0/capability.h>
 #include <ir0/cgroup.h>
 #include <ir0/buffer.h>
@@ -33,11 +34,14 @@
 #include <ir0/net.h>
 #include <ir0/net_namespace.h>
 #include <ir0/netdevice.h>
+#include <ir0/mman.h>
 #include <ir0/mutex.h>
 #include <ir0/partition.h>
 #include <ir0/pci.h>
+#include <ir0/pmm.h>
 #include <ir0/poll.h>
 #include <ir0/process.h>
+#include <ir0/pseudo_fs.h>
 #include <ir0/random.h>
 #include <ir0/resource_registry.h>
 #include <ir0/rtc.h>
@@ -46,8 +50,21 @@
 #include <ir0/serial_io.h>
 #include <ir0/sock_proc.h>
 #include <ir0/socket.h>
+#include <ir0/timekeeping.h>
+#include <ir0/timer.h>
 #include <ir0/uio.h>
+#include <ir0/version.h>
 #include <ir0/virtio.h>
 #include <ir0/virtio_9p.h>
+#include <ir0/vma.h>
 #include <ir0/wait.h>
 #include <net/sock.h>
+
+/* Its structs with the kernel's timespec, not the C library's. */
+#ifndef __KERNEL__
+#define __KERNEL__
+#include <sound/asound.h>
+#undef __KERNEL__
+#else
+#include <sound/asound.h>
+#endif

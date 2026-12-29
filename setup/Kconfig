@@ -163,11 +163,12 @@ endmenu
 menu "Sound"
 
     config ENABLE_SOUND
-        bool "Sound subsystem (Sound Blaster 16 + Adlib OPL2)"
+        bool "Sound subsystem (ALSA, Sound Blaster 16, Adlib OPL2)"
         default y
         help
-          Compile the Sound Blaster 16 and Adlib OPL2 audio drivers
-          plus the ISA DMA helper used by SB16.
+          The ALSA core (/dev/snd, /proc/asound) with its test card, the
+          /dev/audio drivers of the Sound Blaster 16 and Adlib OPL2, and
+          the ISA DMA helper used by SB16.
 
 endmenu
 

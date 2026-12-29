@@ -18,6 +18,7 @@ void ir0_rust_klog_info(const char *component, const char *msg);
 void ir0_rust_klog_error(const char *component, const char *msg);
 void ir0_rust_klog_smoke(const char *tag);
 uintptr_t ir0_rust_virt_to_phys(const void *addr);
+void *ir0_rust_phys_to_virt(uintptr_t phys);
 
 struct ir0_spinlock;
 unsigned long ir0_rust_spin_lock_irqsave(struct ir0_spinlock *lock);

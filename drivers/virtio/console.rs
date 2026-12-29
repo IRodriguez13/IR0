@@ -420,7 +420,7 @@ impl Port {
 }
 
 impl CharDevice for Port {
-    fn open(&self) -> Result<usize> {
+    fn open(&self, _flags: u32) -> Result<usize> {
         let file = self.with(|p, _| {
             if !p.present || p.console {
                 return Err(ENXIO);

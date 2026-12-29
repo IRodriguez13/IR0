@@ -48,6 +48,22 @@ IR0 uses a centralized registry and bootstrap path for core and optional drivers
 - Menuconfig-gated init reduces accidental startup of disabled hardware paths.
 - Registry introspection improves runtime debugging and bring-up visibility.
 
+## ALSA (`/dev/snd`)
+
+- Core: `drivers/sound/core/` (Rust). `pcm.rs` has the stream (state machine,
+  positions, waiting), `params.rs` the configuration space, `pcm_dev.rs`,
+  `control.rs` and `timer.rs` the devices, `mod.rs` the cards with
+  `/sys/class/sound` and `/proc/asound`.
+- A driver gives `add_card()` a `PcmOps` for each stream (`hardware`,
+  `prepare`, `trigger`, `pointer`), an `ElemOps` for its volumes, and calls
+  `Stream::period_elapsed()` from its interrupt. It never sees a user address
+  or an ioctl.
+- `drivers/sound/dummy.rs` is a card without hardware (Linux snd-dummy), only
+  there with `snd_dummy.enable=1`; the conformance runs boot with it.
+- Not there: linked streams (LINK), non-interleaved access, read(2) and
+  write(2) on a PCM, ioctls of 32-bit programs, user-made controls, the
+  global timer.
+
 ## Audio (SB16 / Adlib)
 
 - Sources: `drivers/sound/sound_blaster.c`, `drivers/sound/adlib.c`.

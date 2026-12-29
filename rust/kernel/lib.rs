@@ -49,15 +49,21 @@ pub mod net;
 #[cfg(ir0_net)]
 pub mod netlink;
 pub mod p9;
+pub mod page;
+pub mod param;
 pub mod pci;
+pub mod procfs;
 pub mod random;
 pub mod rtc;
 pub mod serial;
 #[cfg(ir0_net)]
 pub mod socket;
+#[cfg(ir0_sound)]
+pub mod sound;
 pub mod sync;
 pub mod task;
 pub mod text;
+pub mod timer;
 pub mod uaccess;
 pub mod uio;
 pub mod virtio;
@@ -295,6 +301,17 @@ mod virtio_p9;
 #[deny(unsafe_code)]
 #[path = "../../drivers/rtc/dev.rs"]
 mod rtc_dev;
+
+/// The ALSA core (CONFIG_ENABLE_SOUND) and its drivers.
+#[cfg(ir0_sound)]
+#[deny(unsafe_code)]
+#[path = "../../drivers/sound/core/mod.rs"]
+mod snd;
+
+#[cfg(ir0_sound)]
+#[deny(unsafe_code)]
+#[path = "../../drivers/sound/dummy.rs"]
+mod snd_dummy;
 
 #[deny(unsafe_code)]
 #[path = "../../drivers/virtio/gpu.rs"]

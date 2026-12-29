@@ -90,7 +90,7 @@ fn from_tm(tm: &[i32; TM_FIELDS]) -> Result<Time> {
 }
 
 impl CharDevice for Rtc {
-    fn open(&self) -> Result<usize> {
+    fn open(&self, _flags: u32) -> Result<usize> {
         if self.open.swap(true, Ordering::Acquire) {
             return Err(EBUSY);
         }
@@ -109,7 +109,7 @@ impl CharDevice for Rtc {
         Err(EINVAL)
     }
 
-    fn ioctl(&self, _file: usize, cmd: u32, arg: u64) -> Result<i32> {
+    fn ioctl(&self, _file: usize, _flags: u32, cmd: u32, arg: u64) -> Result<i32> {
         let mut raw = [0u8; TM_LEN];
         match cmd {
             RTC_RD_TIME => {
