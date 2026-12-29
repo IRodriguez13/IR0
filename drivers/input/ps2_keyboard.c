@@ -210,7 +210,8 @@ void i8042_register_aux(void (*feed)(uint8_t data))
 void keyboard_init(void)
 {
 	ps2_set1_reset(&kbd_state);
-	(void)keyboard_register_input();
+	if (i8042_present())
+		(void)keyboard_register_input();
 }
 
 void set_idle_mode(int is_idle)

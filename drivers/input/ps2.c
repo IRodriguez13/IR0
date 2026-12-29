@@ -35,6 +35,11 @@ void i8042_flush(void)
 	}
 }
 
+bool i8042_present(void)
+{
+	return inb(PS2_STATUS_PORT) != PS2_STATUS_NOBODY;
+}
+
 /* Internal hardware initialization function */
 static int32_t ps2_hw_init(void)
 {

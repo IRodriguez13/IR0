@@ -110,6 +110,8 @@
 void ps2_init(void);
 /* Drop what the controller holds, of either port. */
 void i8042_flush(void);
+/* Something answers at its ports. */
+bool i8042_present(void);
 bool ps2_send_command(uint8_t command);
 uint8_t ps2_read_data(void);
 
