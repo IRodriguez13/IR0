@@ -77,7 +77,11 @@ static int vfs_file_bind_inode(struct inode *inode, struct vfs_file *f)
     if (!S_ISREG(inode->i_mode))
         return 0;
     if (io->open && !(f->flags & IR0_O_PATH))
+    {
+        sb_ops_begin(inode->i_sb);
         ret = io->open(inode, f);
+        sb_ops_end(inode->i_sb);
+    }
     if (ret != 0)
         return ret;
     f->inode = inode;
@@ -214,22 +218,34 @@ static int may_open(const struct vfs_name *n, int flags)
     return ret;
 }
 
-/* Make the regular file @n for open(O_CREAT). */
-static int open_create(struct vfs_name *n, mode_t mode)
+/*
+ * Make the regular file @n, which was not there, for open(O_CREAT). @flags
+ * judge it if somebody else made it first.
+ */
+static int open_create(struct vfs_name *n, int flags, mode_t mode)
 {
-    int ret = vfs_name_may_make(n);
+    int ret = vfs_name_lock(n);
+
+    if (ret != 0 || n->dentry->d_inode)
+    {
+        vfs_name_unlock(n);
+        return ret != 0 ? ret : may_open(n, flags);
+    }
+    ret = vfs_name_may_make(n);
 
     /* open(2): the caller's mode is authoritative, 0000 included. */
     if (ret == 0)
         ret = vfs_name_make(n, S_IFREG | (mode & 07777), 0, NULL);
-    return ret != 0 ? ret : vfs_name_init_owner(n);
+    if (ret == 0)
+        ret = vfs_name_init_owner(n);
+    vfs_name_unlock(n);
+    return ret;
 }
 
-/* vfs_open() under the fs-op lock. *@truncated: a mapped file it emptied. */
+/* vfs_open() but for the pages mapped past the end. *@truncated: a mapped file it emptied. */
 static int vfs_open_file(const char *path, int flags, mode_t mode,
                          struct vfs_file **out, struct inode **truncated)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct vfs_file *f = NULL;
     struct vfs_name n;
     struct inode *inode;
@@ -243,7 +259,7 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
     if (ret == 0 && n.dentry->d_inode)
         ret = may_open(&n, flags);
     else if (ret == 0)
-        ret = (flags & IR0_O_CREAT) ? open_create(&n, mode) : -ENOENT;
+        ret = (flags & IR0_O_CREAT) ? open_create(&n, flags, mode) : -ENOENT;
     inode = ret == 0 ? n.dentry->d_inode : NULL;
     if (ret == 0 && (flags & IR0_O_TRUNC) && S_ISREG(inode->i_mode) &&
         (flags & IR0_O_ACCMODE) != IR0_O_RDONLY && !(flags & IR0_O_PATH))
@@ -280,7 +296,6 @@ int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
 
 int vfs_open_exec(const char *path, struct vfs_file **out)
 {
-	vfs_op_t op __free(vfs_op) = vfs_op_begin();
 	struct vfs_file *f = NULL;
 	struct nameidata nd;
 	stat_t st;
@@ -346,7 +361,6 @@ static void vfs_file_read_done(struct vfs_file *f, size_t done)
 
 int vfs_fstat(struct vfs_file *f, stat_t *st)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     if (!f || !st)
         return -EINVAL;
     if (f->inode)
@@ -523,7 +537,6 @@ int vfs_close(struct vfs_file *f)
 
 off_t vfs_lseek(struct vfs_file *f, off_t offset, int whence)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     if (!f)
         return -EBADF;
 

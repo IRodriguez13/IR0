@@ -45,6 +45,8 @@ struct super_block
 	int s_orphans; /* of those, the ones without a name (I_ORPHAN) */
 	/* Who may remount it: CAP_SYS_ADMIN there. Referenced. */
 	struct user_namespace *s_user_ns;
+	/* One rename between directories at a time: the tree stays one. */
+	struct mutex s_vfs_rename_mutex;
 	int s_detached; /* a mount of it left the tables (fs-op lock) */
 	ino_t s_root_ino; /* the root directory; 0 for one without a number */
 	/* Generated files: the path of the root, NULL for "" (<ir0/libfs.h>). */
@@ -93,8 +95,10 @@ struct inode
 	/*
 	 * What the file holds: a read has it shared, whatever changes its data
 	 * or its size exclusive (fs/inode.c takes it around the filesystem's
-	 * own calls, mm/filemap around a page it moves). After mmap_lock and
-	 * the fs-op lock; under it nothing takes either.
+	 * own calls, mm/filemap around a page it moves). In a directory those
+	 * are its names (Linux i_rwsem): fs/vfs_namei.c takes it, a directory
+	 * before those below it. After mmap_lock and the fs-op lock; under it
+	 * nothing takes either.
 	 */
 	struct rw_semaphore i_data_sem;
 };
@@ -103,8 +107,7 @@ struct inode
  * The inode of the file @st describes on @sb, which has inode operations,
  * with one more reference, or NULL. A new inode gets its backend state
  * from s_op->open_inode, for name @name of directory @dir (NULL: the root
- * of @sb). Called under the fs-op lock
- * that resolved @st. st_ino 0 is a file with no number (Linux new_inode()
+ * of @sb), whose names are locked since @st was resolved. st_ino 0 is a file with no number (Linux new_inode()
  * for proc's pid entries): every call makes a new inode, never cached.
  */
 struct inode *iget(struct super_block *sb, struct inode *dir, const char *name,
@@ -134,7 +137,13 @@ static inline void inode_unlock(struct inode *inode)
 		mutex_unlock(&inode->i_mutex);
 }
 
+/*
+ * Give a reference back. The last one frees the file: not under the
+ * i_data_sem of a directory.
+ */
 void iput(struct inode *inode);
+/* How many inodes of @sb are cached, seen after what the caller wrote. */
+int sb_inodes(const struct super_block *sb);
 
 /*
  * A file is written or run, not both (Linux get_write_access() and

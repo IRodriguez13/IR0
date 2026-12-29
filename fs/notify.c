@@ -179,19 +179,28 @@ static int inotify_active(void)
 	return atomic_read(&inotify_nr_watches) != 0;
 }
 
-void fsnotify_prepare(const char *path, struct fsnotify_obj *obj)
+void fsnotify_prepare(struct inode *inode, struct fsnotify_obj *obj)
 {
-	struct inode *inode;
 	stat_t st;
 
 	memset(obj, 0, sizeof(*obj));
-	if (!inotify_active() || vfs_lookup_inode(path, &inode) != 0)
+	if (!inotify_active() || !inode)
 		return;
 	obj->sb = inode->i_sb;
 	obj->ino = inode->i_ino;
 	obj->isdir = S_ISDIR(inode->i_mode);
 	obj->nlink = inode_stat(inode, &st) == 0 ? (uint32_t)st.st_nlink : 1;
 	obj->valid = 1;
+}
+
+/* fsnotify_prepare() of what @path names now, if anything. */
+static void fsnotify_find(const char *path, struct fsnotify_obj *obj)
+{
+	struct inode *inode = NULL;
+
+	if (inotify_active())
+		(void)vfs_lookup_inode(path, &inode);
+	fsnotify_prepare(inode, obj);
 	iput(inode);
 }
 
@@ -211,7 +220,7 @@ static void fsnotify_parent(const char *path, uint32_t event, uint32_t cookie)
 		return;
 	memcpy(parent, path, n);
 	parent[n] = 0;
-	fsnotify_prepare(parent, &dir);
+	fsnotify_find(parent, &dir);
 	kfree(parent);
 	if (dir.valid)
 		inotify_event(dir.sb, dir.ino, event, cookie, slash + 1, 0);
@@ -223,7 +232,7 @@ void fsnotify_create(const char *path)
 
 	if (!inotify_active())
 		return;
-	fsnotify_prepare(path, &obj);
+	fsnotify_find(path, &obj);
 	fsnotify_parent(path, IN_CREATE | (obj.isdir ? IN_ISDIR : 0), 0);
 }
 
@@ -279,7 +288,7 @@ void fsnotify_change(const char *path, struct inode *inode, uint32_t event)
 	}
 	else
 	{
-		fsnotify_prepare(path, &obj);
+		fsnotify_find(path, &obj);
 	}
 	if (!obj.valid)
 		return;

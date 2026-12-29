@@ -253,47 +253,27 @@ void chroot_fs_refs(const struct path *old_root, const struct path *new_root)
 
 /*
  * Built from the end of @buf: the names from @path up to the root of its
- * mount, then the mount's place in the tree. The fs-op lock keeps the
- * mount table (pivot_root renames mounts) still; the references keep the
- * dentry chain.
+ * mount, then the mount's place in the tree.
  */
 int d_absolute_path(const struct path *path, char *buf, size_t size)
 {
-	const char *mp = "/";
-	size_t pos = size;
-	size_t mlen;
-	int ret = 0;
+	int pos;
 
 	if (!buf || size < 2)
 		return -ENAMETOOLONG;
-	buf[--pos] = '\0';
-	vfs_fs_op_acquire();
-	if (path->mnt && path->dentry)
+	if (!path->mnt || !path->dentry)
 	{
-		ret = dentry_path(path->dentry, path->mnt->mnt_root, buf, pos);
-		if (ret < 0)
-			goto out;
-		pos = (size_t)ret;
-		ret = 0;
-		mp = path->mnt->path;
+		memcpy(buf, "/", 2);
+		return 1;
 	}
-	mlen = strlen(mp);
-	/* "/" followed by names is already their leading slash. */
-	if (mlen == 1 && pos < size - 1)
-		mlen = 0;
-	if (pos < mlen)
-	{
-		ret = -ENAMETOOLONG;
-		goto out;
-	}
-	pos -= mlen;
-	memcpy(buf + pos, mp, mlen);
-out:
-	vfs_fs_op_release();
-	if (ret != 0)
-		return ret;
-	memmove(buf, buf + pos, size - pos);
-	return (int)(size - pos - 1);
+	buf[size - 1] = '\0';
+	pos = dentry_path(path->dentry, path->mnt->mnt_root, buf, size - 1);
+	if (pos >= 0)
+		pos = mnt_path_prepend(path->mnt, buf, (size_t)pos);
+	if (pos < 0)
+		return pos;
+	memmove(buf, buf + pos, size - (size_t)pos);
+	return (int)(size - (size_t)pos - 1);
 }
 
 static int fs_name(int pwd, char *buf, size_t size)

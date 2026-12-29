@@ -69,6 +69,12 @@ struct dentry *d_lookup(struct dentry *parent, const char *name, size_t len);
 struct dentry *d_add(struct dentry *parent, const char *name, size_t len,
 		     struct inode *inode);
 
+/*
+ * The cache has its size again after d_add(). It gives inodes back: with no
+ * directory locked.
+ */
+void d_trim(void);
+
 struct dentry *dget(struct dentry *dentry);
 void dput(struct dentry *dentry);
 
@@ -83,6 +89,16 @@ void d_drop_tree(struct dentry *dentry);
  * whatever it held, is out of the cache (Linux d_move()).
  */
 void d_move(struct dentry *dentry, struct dentry *target);
+
+/* Nonzero when @d is @ancestor or below it. */
+int d_is_below(const struct dentry *d, const struct dentry *ancestor);
+/* How many dentries there are from @d, itself included, up; 0 for NULL. */
+int d_depth(const struct dentry *d);
+/*
+ * Nonzero for a directory that was removed: a cached one is out of the cache,
+ * while something holds it, only for that. Its names are locked.
+ */
+int d_is_dead(const struct dentry *d);
 
 /*
  * The names from @root, or the root of the filesystem, down to @dentry, each

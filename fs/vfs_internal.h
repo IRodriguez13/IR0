@@ -19,6 +19,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <ir0/cleanup.h>
+#include <ir0/fsnotify.h>
 #include "vfs.h"
 
 /* The room propagate_umount() works in. */
@@ -41,6 +42,10 @@ static inline vfs_op_t vfs_op_begin(void)
 	return 1;
 }
 
+/* The same for one call of a filesystem, unless it has its own locks. */
+void sb_ops_begin(const struct super_block *sb);
+void sb_ops_end(const struct super_block *sb);
+
 /*
  * Mount tables (vfs_mount.c) for fs/pnode.c; the fs-op lock is held.
  */
@@ -55,6 +60,11 @@ struct vfs_mount *vfs_ns_find_mount(struct mnt_namespace *ns, const char *path,
  */
 unsigned long mount_write_lock(void);
 void mount_write_unlock(struct mnt_namespace *ns, unsigned long flags);
+/*
+ * Put the path of @m before the names that begin at @buf + @pos, "" or
+ * "/...". Returns where the whole begins, or -ENAMETOOLONG.
+ */
+int mnt_path_prepend(const struct vfs_mount *m, char *buf, size_t pos);
 /* Linux where_to_mount(): set @m->mnt_parent from @ns after @m is linked. */
 void vfs_ns_reparent(struct mnt_namespace *ns, struct vfs_mount *m);
 /* @m shows a mount namespace (Linux is_mnt_ns_file()). */
@@ -200,6 +210,10 @@ struct vfs_name
 	struct dentry *dentry;	/* what is there; no d_inode: the name is free */
 	const char *path;	/* the whole resolved name, in nd's buffers */
 	struct vfs_mount *mounted; /* what covers it, with a reference */
+	bool locked;		/* vfs_name_lock() */
+	struct dentry *stale;	/* what @dentry was before that */
+	bool made;		/* a new name, to be told of at the unlock */
+	struct fsnotify_obj gone; /* the same for one removed */
 	int slash;		/* written "name/": a directory is meant */
 };
 
@@ -209,8 +223,16 @@ struct vfs_name
  * errors included, with vfs_name_put().
  */
 int vfs_name_get(const char *path, unsigned int flags, struct vfs_name *n);
+/* Unlocks it too. */
 void vfs_name_put(struct vfs_name *n);
-/* May the caller make @n (Linux filename_create(), may_create())? */
+/*
+ * Lock the names of the directory of @n, and look again: @n is what is there
+ * until the unlock. -ENOENT for a directory that was removed.
+ */
+int vfs_name_lock(struct vfs_name *n);
+/* Then who watches the directory hears of what was done. */
+void vfs_name_unlock(struct vfs_name *n);
+/* The next ones want @n locked. May the caller make @n (Linux filename_create(), may_create())? */
 int vfs_name_may_make(const struct vfs_name *n);
 /*
  * Make @n, of the type and permissions in @mode, a symlink to @target or the

@@ -105,6 +105,7 @@ static struct super_block nsfs_sb = {
 	.io_op = &nsfs_io_ops,
 	.s_dev = NSFS_DEV,
 	.s_count = 1,
+	.s_vfs_rename_mutex = MUTEX_INIT,
 	.s_user_ns = &init_user_ns,
 };
 

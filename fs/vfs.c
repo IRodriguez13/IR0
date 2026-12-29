@@ -118,7 +118,6 @@ int vfs_path_in_fs(const char *path, char *out, size_t size)
  */
 int vfs_check_dir_traverse(const char *path)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct nameidata nd;
     int ret;
 

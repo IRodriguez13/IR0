@@ -24,7 +24,7 @@
 #define DCACHE_BUCKETS 1024
 /* Hashed dentries kept before the least recently used unused one goes. */
 #define DCACHE_MAX 8192
-/* How far from the LRU tail d_add() looks for an unused dentry. */
+/* How far from the LRU tail d_trim() looks for an unused dentry. */
 #define DCACHE_SCAN 32
 
 /*
@@ -242,20 +242,34 @@ struct dentry *d_lookup(struct dentry *parent, const char *name, size_t len)
  * dcache_lock held. The least recently used dentry that nothing but the
  * hash holds, unhashed, or NULL; at most DCACHE_SCAN are looked at.
  */
-static struct dentry *d_evict_one(const struct dentry *keep)
+static struct dentry *d_evict_one(void)
 {
 	struct dentry *d = dcache_lru_tail;
 	int n;
 
 	for (n = 0; d && n < DCACHE_SCAN; n++, d = d->d_lru_prev)
 	{
-		if (d != keep && d->d_count == 1)
+		if (d->d_count == 1)
 		{
 			(void)d_unhash(d);
 			return d;
 		}
 	}
 	return NULL;
+}
+
+void d_trim(void)
+{
+	struct dentry *victim;
+	unsigned long flags;
+
+	do
+	{
+		flags = ir0_spin_lock_irqsave(&dcache_lock);
+		victim = dcache_nr > DCACHE_MAX ? d_evict_one() : NULL;
+		ir0_spin_unlock_irqrestore(&dcache_lock, flags);
+		d_kill_list(victim);
+	} while (victim);
 }
 
 /*
@@ -281,7 +295,6 @@ struct dentry *d_add(struct dentry *parent, const char *name, size_t len,
 		     struct inode *inode)
 {
 	unsigned int hash = d_hash_of(parent, name, len);
-	struct dentry *victim = NULL;
 	struct dentry *found;
 	unsigned long flags;
 	struct dentry *d;
@@ -314,15 +327,12 @@ struct dentry *d_add(struct dentry *parent, const char *name, size_t len,
 	}
 	parent->d_count++;
 	d_rehash(d);
-	if (dcache_nr > DCACHE_MAX)
-		victim = d_evict_one(d);
 	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
-	d_kill_list(victim);
 	return d;
 }
 
 /* dcache_lock held. Nonzero when @d is @ancestor or below it. */
-static int d_is_below(const struct dentry *d, const struct dentry *ancestor)
+static int d_below(const struct dentry *d, const struct dentry *ancestor)
 {
 	for (; d; d = d->d_parent)
 	{
@@ -342,13 +352,47 @@ static struct dentry *d_unhash_tree(struct dentry *top)
 	for (d = dcache_lru_head; d; d = next)
 	{
 		next = d->d_lru_next;
-		if (d_is_below(d, top) && d_unhash(d))
+		if (d_below(d, top) && d_unhash(d))
 		{
 			d->d_hnext = kill;
 			kill = d;
 		}
 	}
 	return kill;
+}
+
+int d_is_below(const struct dentry *d, const struct dentry *ancestor)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&dcache_lock);
+	int ret = 0;
+
+	/* By inode: a filesystem that is not cached has several of one. */
+	for (; d && !ret; d = d->d_parent)
+		ret = d == ancestor ||
+		      (d->d_inode && d->d_inode == ancestor->d_inode);
+	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
+	return ret;
+}
+
+int d_depth(const struct dentry *d)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&dcache_lock);
+	int n = 0;
+
+	for (; d; d = d->d_parent)
+		n++;
+	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
+	return n;
+}
+
+int d_is_dead(const struct dentry *d)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&dcache_lock);
+	int dead = d->d_parent && !(d->d_flags & DCACHE_HASHED) &&
+		   !(d->d_sb->s_flags & SB_NOCACHE);
+
+	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
+	return dead;
 }
 
 void d_drop_tree(struct dentry *dentry)

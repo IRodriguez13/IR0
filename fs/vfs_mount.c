@@ -384,9 +384,26 @@ static struct dentry *vfs_mount_root_dentry(struct vfs_mount *m)
     return root;
 }
 
+int mnt_path_prepend(const struct vfs_mount *m, char *buf, size_t pos)
+{
+    unsigned long flags = ir0_spin_lock_irqsave(&mount_lock);
+    size_t len = strlen(m->path);
+    int ret = -ENAMETOOLONG;
+
+    /* "/" followed by names is already their leading slash. */
+    if (len == 1 && buf[pos] == '/')
+        len = 0;
+    if (pos >= len)
+    {
+        memcpy(buf + pos - len, m->path, len);
+        ret = (int)(pos - len);
+    }
+    ir0_spin_unlock_irqrestore(&mount_lock, flags);
+    return ret;
+}
+
 int vfs_path_mount_id(const char *path, int *at_root)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct vfs_mount *m = vfs_find_mount(path);
     int id = m ? m->mnt_id : 0;
 
@@ -703,16 +720,14 @@ static void vfs_mount_free(struct vfs_mount *m)
  */
 static int vfs_sb_idle(struct vfs_mount *m)
 {
-    const struct dentry *d;
-    int own = 0;
+    int own;
 
     if (!m->sb || m->sb->s_count != 1)
         return 1;
     d_prune_sb(m->sb);
     /* What the mount shows, and for a bind the directories above it. */
-    for (d = m->mnt_root; d; d = d->d_parent)
-        own++;
-    if (m->sb->s_inodes > own)
+    own = d_depth(m->mnt_root);
+    if (sb_inodes(m->sb) > own)
         return 0;
     /* The bind of a file that is open has no other inode either. */
     return !m->mnt_root || S_ISDIR(m->mnt_root->d_inode->i_mode) ||
@@ -861,6 +876,7 @@ static int vfs_mount_locked(const char *dev, const char *path,
     m->sb->io_op = ft->io_op;
     m->sb->s_flags = (ft->fs_flags & FS_NO_DCACHE) ? SB_NOCACHE : 0;
     m->sb->s_count = 1;
+    mutex_init(&m->sb->s_vfs_rename_mutex);
     m->sb->s_user_ns = get_user_ns(mount_user_ns(ft));
     m->sb->s_dev = vfs_new_sb_dev(ft, dev);
     m->mnt_id = vfs_new_mount_id();
@@ -1286,11 +1302,10 @@ int vfs_remount(const char *path, unsigned long flags)
 
 int vfs_is_mountpoint(const char *path)
 {
-    int ret;
+    unsigned long flags = ir0_spin_lock_irqsave(&mount_lock);
+    int ret = mount_at(path) != NULL;
 
-    vfs_fs_op_acquire();
-    ret = mount_at(path) != NULL;
-    vfs_fs_op_release();
+    ir0_spin_unlock_irqrestore(&mount_lock, flags);
     return ret;
 }
 

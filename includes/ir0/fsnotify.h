@@ -63,8 +63,8 @@ struct fsnotify_obj
  */
 /* @path was made: IN_CREATE in its directory. */
 void fsnotify_create(const char *path);
-/* @path names an object an operation may remove or move: remember it. */
-void fsnotify_prepare(const char *path, struct fsnotify_obj *obj);
+/* An operation may take a name of @inode, NULL for none: remember it. */
+void fsnotify_prepare(struct inode *inode, struct fsnotify_obj *obj);
 /* @path, which stood for @obj, was removed: IN_DELETE and its own event. */
 void fsnotify_remove(const char *path, const struct fsnotify_obj *obj);
 /* @from moved to @to, replacing @old when it named something. */

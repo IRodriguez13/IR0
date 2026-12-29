@@ -208,6 +208,49 @@ int inode_users(const struct inode *inode)
 	return users;
 }
 
+void sb_ops_begin(const struct super_block *sb)
+{
+	if (!sb->i_op->own_locks)
+		vfs_fs_op_acquire();
+}
+
+void sb_ops_end(const struct super_block *sb)
+{
+	if (!sb->i_op->own_locks)
+		vfs_fs_op_release();
+}
+
+/* Linux evict(): an unlinked file goes with its last reference. */
+static void inode_evict(struct inode *inode)
+{
+	struct super_block *sb = inode->i_sb;
+	const struct super_operations *sop = sb->s_op;
+	unsigned long flags;
+	int unmounted;
+
+	sb_ops_begin(sb);
+	if ((inode->i_state & I_ORPHAN) && sop->evict_inode)
+		sop->evict_inode(inode);
+	if (sop->free_inode)
+		sop->free_inode(inode);
+	sb_ops_end(sb);
+	/*
+	 * Until here the inode keeps @sb. The reaper wants the fs-op lock, so
+	 * the last reference never goes under a locked directory.
+	 */
+	flags = ir0_spin_lock_irqsave(&icache_lock);
+	sb->s_inodes--;
+	if (inode->i_state & I_ORPHAN)
+		sb->s_orphans--;
+	unmounted = sb->s_detached;
+	ir0_spin_unlock_irqrestore(&icache_lock, flags);
+	if (!unmounted)
+		return;
+	vfs_fs_op_acquire();
+	vfs_reap_later();
+	vfs_fs_op_release();
+}
+
 void iput(struct inode *inode)
 {
 	unsigned long flags;
@@ -222,26 +265,7 @@ void iput(struct inode *inode)
 	ir0_spin_unlock_irqrestore(&icache_lock, flags);
 	if (!last)
 		return;
-	/* Linux evict(): an unlinked file goes with its last reference. */
-	{
-		struct super_block *sb = inode->i_sb;
-		const struct super_operations *sop = sb->s_op;
-
-		vfs_fs_op_acquire();
-		if ((inode->i_state & I_ORPHAN) && sop->evict_inode)
-			sop->evict_inode(inode);
-		if (sop->free_inode)
-			sop->free_inode(inode);
-		/* Until here the inode keeps @sb. */
-		flags = ir0_spin_lock_irqsave(&icache_lock);
-		sb->s_inodes--;
-		if (inode->i_state & I_ORPHAN)
-			sb->s_orphans--;
-		ir0_spin_unlock_irqrestore(&icache_lock, flags);
-		if (sb->s_detached)
-			vfs_reap_later();
-		vfs_fs_op_release();
-	}
+	inode_evict(inode);
 	kfree(inode);
 }
 
@@ -278,6 +302,15 @@ static void inode_set_state(struct inode *inode, unsigned int state)
 	inode->i_sb->s_orphans += !!(state & I_ORPHAN) -
 				  !!(inode->i_state & I_ORPHAN);
 	inode->i_state = state;
+}
+
+int sb_inodes(const struct super_block *sb)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&icache_lock);
+	int n = sb->s_inodes;
+
+	ir0_spin_unlock_irqrestore(&icache_lock, flags);
+	return n;
 }
 
 int inode_sb_busy(struct super_block *sb)
@@ -443,9 +476,9 @@ int inode_stat(struct inode *inode, stat_t *st)
 
 	if (!inode || !st)
 		return -EINVAL;
-	vfs_fs_op_acquire();
+	sb_ops_begin(inode->i_sb);
 	ret = inode_raw_stat(inode, st);
-	vfs_fs_op_release();
+	sb_ops_end(inode->i_sb);
 	return ret;
 }
 
@@ -555,7 +588,7 @@ static void inode_inc_version(struct inode *dir)
 }
 
 /*
- * Call one inode hook. The fs-op lock is taken here, as inode_stat() does.
+ * Call one inode hook, under the fs-op lock unless the filesystem has its own.
  * @none: what to return when the filesystem has no such hook, as the
  * vfs_*() of Linux fs/namei.c do. @changed: the directory whose names it
  * changes, or NULL.
@@ -569,10 +602,12 @@ static void inode_inc_version(struct inode *dir)
 		sb = (inode)->i_sb;					\
 		if (!sb->table->field)					\
 			return none;					\
-		vfs_fs_op_acquire();					\
+		if (!sb->table->own_locks)				\
+			vfs_fs_op_acquire();				\
 		ret = sb->table->field(__VA_ARGS__);			\
 		inode_inc_version(changed);				\
-		vfs_fs_op_release();					\
+		if (!sb->table->own_locks)				\
+			vfs_fs_op_release();				\
 		return ret;						\
 	} while (0)
 
@@ -690,11 +725,11 @@ int inode_rename(struct inode *old_dir, const char *old_name,
 	sb = old_dir->i_sb;
 	if (!sb->i_op->rename)
 		return -EPERM;
-	vfs_fs_op_acquire();
+	sb_ops_begin(sb);
 	ret = sb->i_op->rename(old_dir, old_name, new_dir, new_name);
 	inode_inc_version(old_dir);
 	inode_inc_version(new_dir);
-	vfs_fs_op_release();
+	sb_ops_end(sb);
 	return ret;
 }
 

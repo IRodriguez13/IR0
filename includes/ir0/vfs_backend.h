@@ -82,6 +82,15 @@ struct super_operations {
 /* Names and attributes. */
 struct inode_operations {
 	/*
+	 * These calls, and evict_inode and free_inode, need only what the VFS
+	 * gives them: the i_data_sem of the directory, shared for lookup and
+	 * readdir, exclusive for what changes its names; of both directories in
+	 * a rename; of a directory that is removed, replaced or changes parent.
+	 * What files share in the filesystem has its own lock, taken inside.
+	 * Without it every call has the fs-op lock too.
+	 */
+	bool own_locks;
+	/*
 	 * Fill @st for the entry @name of @dir; st_ino names the inode.
 	 * -ENOENT when there is none, -ENOTDIR when @dir is no directory.
 	 */

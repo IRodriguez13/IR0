@@ -171,28 +171,50 @@ static int nd_may_lookup(struct nameidata *nd)
     return inode_permission(dir, cred, &st, ACCESS_EXEC) != 0 ? -EACCES : 0;
 }
 
+/* The names of the directory @dir do not change until dir_unlock_shared(). */
+static void dir_lock_shared(struct inode *dir)
+{
+    sb_ops_begin(dir->i_sb);
+    down_read(&dir->i_data_sem);
+}
+
+static void dir_unlock_shared(struct inode *dir)
+{
+    up_read(&dir->i_data_sem);
+    sb_ops_end(dir->i_sb);
+}
+
+/* Nobody else looks up or changes the names of @dir until dir_unlock(). */
+static void dir_lock(struct inode *dir)
+{
+    sb_ops_begin(dir->i_sb);
+    down_write(&dir->i_data_sem);
+}
+
+static void dir_unlock(struct inode *dir)
+{
+    up_write(&dir->i_data_sem);
+    sb_ops_end(dir->i_sb);
+}
+
 /*
- * The child @name of the directory @dir: from the dentry cache, else, unless
- * LOOKUP_CACHED, from the filesystem's lookup, then cached.
+ * The child @name of the directory @dir, whose names are locked: from the
+ * dentry cache, else from the filesystem's lookup, then cached.
  */
-static int lookup_child(struct dentry *dir, const char *name, size_t len,
-                        unsigned int flags, struct dentry **out)
+static int lookup_locked(struct dentry *dir, const char *name, size_t len,
+                         struct dentry **out)
 {
     struct super_block *sb = dir->d_sb;
     char cname[VFS_NAME_MAX + 1];
     struct inode *inode = NULL;
-    struct dentry *d;
     stat_t st;
     int ret;
 
-    d = d_lookup(dir, name, len);
-    if (d)
-    {
-        *out = d;
+    if (d_is_dead(dir))
+        return -ENOENT;
+    *out = d_lookup(dir, name, len);
+    if (*out)
         return 0;
-    }
-    if (flags & LOOKUP_CACHED)
-        return -EAGAIN;
     if (len > VFS_NAME_MAX)
         return -ENAMETOOLONG;
     memcpy(cname, name, len);
@@ -209,11 +231,26 @@ static int lookup_child(struct dentry *dir, const char *name, size_t len,
     {
         return ret;
     }
-    d = d_add(dir, name, len, inode);
-    if (!d)
-        return -ENOMEM;
-    *out = d;
-    return 0;
+    *out = d_add(dir, name, len, inode);
+    return *out ? 0 : -ENOMEM;
+}
+
+/* The same when nobody locked @dir. LOOKUP_CACHED: only from the cache. */
+static int lookup_child(struct dentry *dir, const char *name, size_t len,
+                        unsigned int flags, struct dentry **out)
+{
+    int ret;
+
+    *out = d_lookup(dir, name, len);
+    if (*out)
+        return 0;
+    if (flags & LOOKUP_CACHED)
+        return -EAGAIN;
+    dir_lock_shared(dir->d_inode);
+    ret = lookup_locked(dir, name, len, out);
+    dir_unlock_shared(dir->d_inode);
+    d_trim();
+    return ret;
 }
 
 bool vfs_dir_is_empty(struct dentry *root, const char *rel)
@@ -244,7 +281,9 @@ bool vfs_dir_is_empty(struct dentry *root, const char *rel)
     }
     if (ret == 0 && entries && d->d_inode && S_ISDIR(d->d_inode->i_mode))
     {
+        dir_lock_shared(d->d_inode);
         ret = d->d_sb->i_op->readdir(d->d_inode, entries, max);
+        dir_unlock_shared(d->d_inode);
         empty = ret >= 0;
         for (i = 0; i < ret; i++)
             if (strcmp(entries[i].name, ".") && strcmp(entries[i].name, ".."))
@@ -323,7 +362,6 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
     if (fs_root_name(nd->w->root, VFS_PATH_MAX) <= 1)
         nd->w->root[0] = '\0';
 
-    vfs_fs_op_acquire();
     m = lookup_mnt("/");
     child = m ? dget(m->mnt_root) : NULL;
     if (!child)
@@ -491,7 +529,6 @@ out:
     }
     if (nd->path[0] == '\0')
         strcpy(nd->path, "/");
-    vfs_fs_op_release();
     return ret;
 }
 
@@ -542,7 +579,6 @@ int vfs_path_join_last(const struct nameidata *nd, char *out, size_t out_sz)
 
 int vfs_resolve_dirs(const char *path, char *out, size_t out_sz)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct nameidata nd;
     int ret = vfs_path_walk(path, LOOKUP_PARENT, &nd);
 
@@ -562,7 +598,6 @@ int vfs_resolve_dirs(const char *path, char *out, size_t out_sz)
 
 int vfs_follow_symlinks(char *path, size_t size)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct nameidata nd;
     int ret = vfs_path_walk(path, LOOKUP_FOLLOW, &nd);
 
@@ -588,7 +623,6 @@ int vfs_follow_symlinks(char *path, size_t size)
 
 int vfs_stat(const char *path, stat_t *buf)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct nameidata nd;
     int ret;
 
@@ -607,7 +641,6 @@ int vfs_stat(const char *path, stat_t *buf)
 
 int vfs_statx(char *name, int follow, stat_t *buf, struct stat_mount *mnt)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct nameidata nd;
     int ret = vfs_validate_path(name);
 
@@ -620,7 +653,10 @@ int vfs_statx(char *name, int follow, stat_t *buf, struct stat_mount *mnt)
     {
         memcpy(name, nd.path, strlen(nd.path) + 1);
         if (mnt)
-            mnt->id = vfs_path_mount_id(name, &mnt->root);
+        {
+            mnt->id = nd.mnt->mnt_id;
+            mnt->root = nd.dentry == nd.mnt->mnt_root;
+        }
     }
     vfs_path_release(&nd);
     return ret;
@@ -635,7 +671,6 @@ int vfs_lookup_inode(const char *path, struct inode **out)
     ret = vfs_validate_path(path);
     if (ret != 0)
         return ret;
-    vfs_fs_op_acquire();
     ret = vfs_path_walk(path, 0, &nd);
     if (ret == 0)
     {
@@ -643,14 +678,12 @@ int vfs_lookup_inode(const char *path, struct inode **out)
         ihold(*out);
     }
     vfs_path_release(&nd);
-    vfs_fs_op_release();
     return ret;
 }
 
 int vfs_permission(const char *path, int access,
                    const struct ir0_task_cred *cred)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct nameidata nd;
     stat_t st;
     int ret;
@@ -707,19 +740,71 @@ int vfs_name_get(const char *path, unsigned int flags, struct vfs_name *n)
                         &n->dentry);
 }
 
+/* The directory that holds @n. */
+static struct inode *name_dir(const struct vfs_name *n)
+{
+    return n->nd.dentry->d_inode;
+}
+
+/* The directory of @n was locked: what was found before may have changed. */
+static int name_refresh(struct vfs_name *n)
+{
+    if (d_is_dead(n->nd.dentry))
+        return -ENOENT;
+    if (n->mounted)
+        return 0;
+    n->stale = n->dentry;
+    n->dentry = NULL;
+    return lookup_locked(n->nd.dentry, n->nd.last, strlen(n->nd.last),
+                         &n->dentry);
+}
+
+int vfs_name_lock(struct vfs_name *n)
+{
+    /* "/", "." and ".." are no name of the directory they were found in. */
+    if (n->nd.last_type != LAST_NORM)
+        return 0;
+    dir_lock(name_dir(n));
+    n->locked = true;
+    return name_refresh(n);
+}
+
+/* What waits for the directories to be unlocked. */
+static void name_unlocked(struct vfs_name *n)
+{
+    dput(n->stale);
+    n->stale = NULL;
+    d_trim();
+    if (n->made)
+        fsnotify_create(n->path);
+    n->made = false;
+    if (n->gone.valid)
+    {
+        /* The file goes with its last name, before anybody hears of it. */
+        dput(n->dentry);
+        n->dentry = NULL;
+        fsnotify_remove(n->path, &n->gone);
+        n->gone.valid = 0;
+    }
+}
+
+void vfs_name_unlock(struct vfs_name *n)
+{
+    if (!n->locked)
+        return;
+    n->locked = false;
+    dir_unlock(name_dir(n));
+    name_unlocked(n);
+}
+
 void vfs_name_put(struct vfs_name *n)
 {
+    vfs_name_unlock(n);
     dput(n->dentry);
     n->dentry = NULL;
     mntput(n->mounted);
     n->mounted = NULL;
     vfs_path_release(&n->nd);
-}
-
-/* The directory that holds @n. */
-static struct inode *name_dir(const struct vfs_name *n)
-{
-    return n->nd.dentry->d_inode;
 }
 
 /* A new name, or one less, changes the directory: write and search on it. */
@@ -751,8 +836,8 @@ static int name_reload(struct vfs_name *n)
     d_drop_tree(n->dentry);
     dput(n->dentry);
     n->dentry = NULL;
-    return lookup_child(n->nd.dentry, n->nd.last, strlen(n->nd.last), 0,
-                        &n->dentry);
+    return lookup_locked(n->nd.dentry, n->nd.last, strlen(n->nd.last),
+                         &n->dentry);
 }
 
 int vfs_name_make(struct vfs_name *n, mode_t mode, dev_t rdev, const char *target)
@@ -772,8 +857,7 @@ int vfs_name_make(struct vfs_name *n, mode_t mode, dev_t rdev, const char *targe
         ret = name_reload(n);
     if (ret == 0 && !n->dentry->d_inode)
         ret = -ENOENT;
-    if (ret == 0)
-        fsnotify_create(n->path);
+    n->made = ret == 0;
     return ret;
 }
 
@@ -819,10 +903,11 @@ int vfs_name_init_owner(const struct vfs_name *n)
 /* Make @path as the caller asks for it, with every check. */
 static int make_name(const char *path, mode_t mode, dev_t rdev, const char *target)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct vfs_name n;
     int ret = vfs_name_get(path, LOOKUP_PERM, &n);
 
+    if (ret == 0)
+        ret = vfs_name_lock(&n);
     /* Linux filename_create(): "name/" can only be a new directory. */
     if (ret == 0 && n.slash && !S_ISDIR(mode) && !n.dentry->d_inode)
         ret = -ENOENT;
@@ -855,51 +940,61 @@ static int may_delete(const struct vfs_name *n, bool isdir)
     stat_t st;
     int ret = name_dir_writable(n, &dir);
 
-    if (ret == 0)
+    /* What a mount shows there is of another filesystem: not to be asked. */
+    if (ret == 0 && !n->mounted)
         ret = inode_stat(inode, &st);
     if (ret != 0)
         return ret;
-    if ((dir.st_mode & S_ISVTX) && cred->euid != dir.st_uid &&
+    if (!n->mounted && (dir.st_mode & S_ISVTX) && cred->euid != dir.st_uid &&
         !capable_wrt_inode(cred, &st, CAP_FOWNER) && cred->euid != st.st_uid)
         return -EPERM;
     if (isdir && !S_ISDIR(inode->i_mode))
         return -ENOTDIR;
     if (!isdir && S_ISDIR(inode->i_mode))
         return -EISDIR;
-    if (n->mounted)
+    if (n->mounted || vfs_is_mountpoint(n->path))
         return -EBUSY;
     /* An active swap file stays named until swapoff (Linux ETXTBSY). */
     return ir0_swap_path_busy(n->path) ? -ETXTBSY : 0;
 }
 
-/* Remove @n. The caller did the checks. */
+/* Remove @n, locked. The caller did the checks. */
 static int name_drop(struct vfs_name *n)
 {
     struct inode *dir = name_dir(n);
-    struct fsnotify_obj obj;
+    struct inode *inode = n->dentry->d_inode;
     int ret;
 
-    fsnotify_prepare(n->path, &obj);
-    ret = S_ISDIR(n->dentry->d_inode->i_mode) ? inode_rmdir(dir, n->nd.last)
-                                              : inode_unlink(dir, n->nd.last);
+    fsnotify_prepare(inode, &n->gone);
+    if (S_ISDIR(inode->i_mode))
+    {
+        /* Nothing is made in it any more. */
+        dir_lock(inode);
+        ret = inode_rmdir(dir, n->nd.last);
+        if (ret == 0)
+            d_drop_tree(n->dentry);
+        dir_unlock(inode);
+    }
+    else
+    {
+        ret = inode_unlink(dir, n->nd.last);
+        if (ret == 0)
+            d_drop_tree(n->dentry);
+    }
     if (ret != 0)
-        return ret;
-    d_drop_tree(n->dentry);
-    /* The file goes with its last name, before anybody hears of it. */
-    dput(n->dentry);
-    n->dentry = NULL;
-    fsnotify_remove(n->path, &obj);
-    return 0;
+        n->gone.valid = 0;
+    return ret;
 }
 
 int vfs_unlink(const char *path)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct vfs_name n;
     int ret = vfs_name_get(path, LOOKUP_PERM, &n);
 
     if (ret == 0 && n.nd.last_type != LAST_NORM)
         ret = -EISDIR;
+    if (ret == 0)
+        ret = vfs_name_lock(&n);
     if (ret == 0 && vfs_mnt_is_readonly(n.nd.mnt))
         ret = -EROFS;
     if (ret == 0 && !n.dentry->d_inode)
@@ -934,7 +1029,6 @@ static int inode_at(const char *path, struct inode **out)
 
 int vfs_link(const char *oldpath, const char *newpath)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct inode *inode;
     stat_t st;
     int ret;
@@ -958,8 +1052,6 @@ int vfs_link(const char *oldpath, const char *newpath)
 
 int vfs_link_inode(struct inode *inode, const char *newpath)
 {
-    /* One section: the name stays free from the check to the link. */
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct vfs_name n;
     stat_t st;
     int ret;
@@ -967,6 +1059,8 @@ int vfs_link_inode(struct inode *inode, const char *newpath)
     if (!inode)
         return -EBADF;
     ret = vfs_name_get(newpath, LOOKUP_PERM, &n);
+    if (ret == 0)
+        ret = vfs_name_lock(&n);
     if (ret == 0 && n.slash && !n.dentry->d_inode)
         ret = -ENOENT;
     if (ret == 0)
@@ -986,7 +1080,7 @@ int vfs_link_inode(struct inode *inode, const char *newpath)
     {
         inode_state_change(inode, 0, I_ORPHAN | I_LINKABLE);
         d_drop_tree(n.dentry);
-        fsnotify_create(n.path);
+        n.made = true;
     }
     vfs_name_put(&n);
     return ret;
@@ -1005,7 +1099,6 @@ int vfs_mknod(const char *path, mode_t mode, dev_t rdev)
 int vfs_kern_mknod(const char *path, mode_t mode, dev_t rdev, uid_t uid,
                    gid_t gid)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     const struct iattr ia = {
         .ia_valid = ATTR_MODE | ATTR_UID | ATTR_GID,
         .ia_mode = mode & 07777, .ia_uid = uid, .ia_gid = gid
@@ -1014,6 +1107,8 @@ int vfs_kern_mknod(const char *path, mode_t mode, dev_t rdev, uid_t uid,
     stat_t st;
     int ret = vfs_name_get(path, 0, &n);
 
+    if (ret == 0)
+        ret = vfs_name_lock(&n);
     if (ret == 0 && n.dentry->d_inode)
     {
         ret = inode_stat(n.dentry->d_inode, &st);
@@ -1026,17 +1121,18 @@ int vfs_kern_mknod(const char *path, mode_t mode, dev_t rdev, uid_t uid,
         ret = vfs_name_make(&n, mode, rdev, NULL);
     }
     if (ret == 0)
-        ret = vfs_setattr(n.path, &ia);
+        ret = inode_setattr(n.dentry->d_inode, &ia);
     vfs_name_put(&n);
     return ret;
 }
 
 int vfs_kern_symlink(const char *target, const char *path)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct vfs_name n;
     int ret = vfs_name_get(path, 0, &n);
 
+    if (ret == 0)
+        ret = vfs_name_lock(&n);
     if (ret == 0)
         ret = n.dentry->d_inode ? -EEXIST
                                 : vfs_name_make(&n, S_IFLNK | 0777, 0, target);
@@ -1046,10 +1142,11 @@ int vfs_kern_symlink(const char *target, const char *path)
 
 int vfs_kern_unlink(const char *path)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct vfs_name n;
     int ret = vfs_name_get(path, 0, &n);
 
+    if (ret == 0)
+        ret = vfs_name_lock(&n);
     if (ret == 0)
         ret = n.dentry->d_inode && n.nd.last_type == LAST_NORM ? name_drop(&n)
                                                                : -ENOENT;
@@ -1059,7 +1156,6 @@ int vfs_kern_unlink(const char *path)
 
 int vfs_readlink(const char *path, char *buf, size_t buflen)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     int ret;
 
     if (!path || !buf || buflen == 0)
@@ -1087,7 +1183,7 @@ int vfs_readlink(const char *path, char *buf, size_t buflen)
     return ret;
 }
 
-/* Is there anything but "." and ".." in the directory @dir? */
+/* Is there anything but "." and ".." in the directory @dir, locked? */
 static int dir_has_entries(struct inode *dir)
 {
     struct vfs_dirent *ents __free(kfree) = kmalloc(3 * sizeof(*ents));
@@ -1097,7 +1193,7 @@ static int dir_has_entries(struct inode *dir)
 
     if (!ents)
         return -ENOMEM;
-    n = inode_readdir(dir, ents, 3);
+    n = dir->i_sb->i_op->readdir(dir, ents, 3);
     for (i = 0; i < n && !found; i++)
         found = strcmp(ents[i].name, ".") != 0 && strcmp(ents[i].name, "..") != 0;
     return n < 0 ? n : found;
@@ -1109,12 +1205,11 @@ static int may_rename(const struct vfs_name *old, const struct vfs_name *new)
     struct inode *inode = old->dentry->d_inode;
     struct inode *victim = new->dentry->d_inode;
     bool isdir = S_ISDIR(inode->i_mode);
-    size_t len = strlen(old->path);
     stat_t st;
     int ret;
 
     /* A directory cannot become its own descendant. */
-    if (isdir && strncmp(new->path, old->path, len) == 0 && new->path[len] == '/')
+    if (isdir && d_is_below(new->nd.dentry, old->dentry))
         return -EINVAL;
     if (!isdir && (old->slash || (new->slash && !victim)))
         return -ENOTDIR;
@@ -1129,30 +1224,93 @@ static int may_rename(const struct vfs_name *old, const struct vfs_name *new)
                                          ACCESS_WRITE) != 0)
             ret = -EACCES;
     }
-    if (ret == 0 && victim && isdir)
+    /* Nor replace one that holds it. */
+    if (ret == 0 && victim && isdir &&
+        d_is_below(old->nd.dentry, new->dentry))
+        ret = -ENOTEMPTY;
+    return ret;
+}
+
+/*
+ * Move @old to @new, of the same mount and both locked, in place of what is
+ * there. A directory that changes parent, for its "..", and one that is
+ * replaced are locked too: neither is above the other.
+ */
+static int name_move(struct vfs_name *old, struct vfs_name *new)
+{
+    struct inode *inode = old->dentry->d_inode;
+    struct inode *victim = new->dentry->d_inode;
+    bool lock_moved = S_ISDIR(inode->i_mode) && name_dir(old) != name_dir(new);
+    bool lock_victim = victim && S_ISDIR(victim->i_mode);
+    int ret = 0;
+
+    if (lock_moved)
+        dir_lock(inode);
+    if (lock_victim)
     {
+        dir_lock(victim);
         ret = dir_has_entries(victim);
         if (ret > 0)
             ret = -ENOTEMPTY;
     }
+    if (ret == 0)
+        ret = inode_rename(name_dir(old), old->nd.last, name_dir(new),
+                           new->nd.last);
+    if (ret == 0)
+        d_move(old->dentry, new->dentry);
+    if (lock_victim)
+        dir_unlock(victim);
+    if (lock_moved)
+        dir_unlock(inode);
     return ret;
 }
 
-/* Move @old to @new, of the same mount, in place of what is there. */
-static int name_move(struct vfs_name *old, struct vfs_name *new)
+/*
+ * Lock the directories of @old and @new, of one filesystem (Linux
+ * lock_rename()): the one above first, as every other operation does. Only
+ * who has s_vfs_rename_mutex changes which is above.
+ */
+static int lock_rename(struct vfs_name *old, struct vfs_name *new)
 {
-    struct fsnotify_obj obj;
-    struct fsnotify_obj gone;
+    struct inode *first = name_dir(old);
+    struct inode *second = name_dir(new);
+    struct super_block *sb = first->i_sb;
     int ret;
 
-    fsnotify_prepare(old->path, &obj);
-    fsnotify_prepare(new->path, &gone);
-    ret = inode_rename(name_dir(old), old->nd.last, name_dir(new), new->nd.last);
-    if (ret != 0)
-        return ret;
-    d_move(old->dentry, new->dentry);
-    fsnotify_move(old->path, new->path, &obj, &gone);
-    return 0;
+    sb_ops_begin(sb);
+    if (first == second)
+    {
+        dir_lock(first);
+    }
+    else
+    {
+        mutex_lock(&sb->s_vfs_rename_mutex);
+        if (d_is_below(old->nd.dentry, new->nd.dentry) ||
+            (!d_is_below(new->nd.dentry, old->nd.dentry) && second < first))
+        {
+            first = second;
+            second = name_dir(old);
+        }
+        dir_lock(first);
+        dir_lock(second);
+    }
+    ret = name_refresh(old);
+    return ret != 0 ? ret : name_refresh(new);
+}
+
+static void unlock_rename(struct vfs_name *old, struct vfs_name *new)
+{
+    struct super_block *sb = name_dir(old)->i_sb;
+
+    dir_unlock(name_dir(old));
+    if (name_dir(old) != name_dir(new))
+    {
+        dir_unlock(name_dir(new));
+        mutex_unlock(&sb->s_vfs_rename_mutex);
+    }
+    sb_ops_end(sb);
+    name_unlocked(old);
+    name_unlocked(new);
 }
 
 /*
@@ -1162,20 +1320,14 @@ static int name_move(struct vfs_name *old, struct vfs_name *new)
  * directory over a non-empty directory ENOTEMPTY. Two names for the same
  * file leave both in place.
  */
-static int rename_names(struct vfs_name *old, struct vfs_name *new)
+static int rename_locked(struct vfs_name *old, struct vfs_name *new)
 {
     int ret;
 
-    if (old->nd.mnt != new->nd.mnt)
-        return -EXDEV;
-    if (old->nd.last_type != LAST_NORM || new->nd.last_type != LAST_NORM)
-        return -EBUSY;
     if (!old->dentry->d_inode)
         return -ENOENT;
     if (vfs_mnt_is_readonly(old->nd.mnt))
         return -EROFS;
-    if (old->dentry->d_inode == new->dentry->d_inode)
-        return 0;
     ret = may_rename(old, new);
     if (ret != 0)
         return ret;
@@ -1184,9 +1336,36 @@ static int rename_names(struct vfs_name *old, struct vfs_name *new)
     return name_move(old, new);
 }
 
+static int rename_names(struct vfs_name *old, struct vfs_name *new)
+{
+    struct fsnotify_obj obj = { 0 };
+    struct fsnotify_obj gone = { 0 };
+    int ret;
+
+    if (old->nd.mnt != new->nd.mnt)
+        return -EXDEV;
+    if (old->nd.last_type != LAST_NORM || new->nd.last_type != LAST_NORM)
+        return -EBUSY;
+    ret = lock_rename(old, new);
+    /* Two names of one file both stay, and nobody hears of it. */
+    if (ret == 0 && (!old->dentry->d_inode ||
+                     old->dentry->d_inode != new->dentry->d_inode))
+    {
+        if (!old->mounted)
+            fsnotify_prepare(old->dentry->d_inode, &obj);
+        if (!new->mounted)
+            fsnotify_prepare(new->dentry->d_inode, &gone);
+        ret = rename_locked(old, new);
+        if (ret != 0)
+            obj.valid = 0;
+    }
+    unlock_rename(old, new);
+    fsnotify_move(old->path, new->path, &obj, &gone);
+    return ret;
+}
+
 int vfs_rename(const char *oldpath, const char *newpath)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct vfs_name old;
     struct vfs_name new = { 0 };
     int ret = vfs_name_get(oldpath, LOOKUP_PERM, &old);
@@ -1202,7 +1381,6 @@ int vfs_rename(const char *oldpath, const char *newpath)
 
 int vfs_rmdir(const char *path)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct vfs_name n;
     int ret = vfs_name_get(path, LOOKUP_PERM, &n);
 
@@ -1213,6 +1391,8 @@ int vfs_rmdir(const char *path)
         ret = -EINVAL;
     if (ret == 0 && n.nd.last_type == LAST_ROOT)
         ret = -EBUSY;
+    if (ret == 0)
+        ret = vfs_name_lock(&n);
     if (ret == 0 && vfs_mnt_is_readonly(n.nd.mnt))
         ret = -EROFS;
     if (ret == 0 && !n.dentry->d_inode)
@@ -1227,7 +1407,6 @@ int vfs_rmdir(const char *path)
 
 int vfs_readdir(const char *path, struct vfs_dirent *entries, int max)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rpath)
         return -ENOMEM;
@@ -1255,7 +1434,11 @@ int vfs_readdir(const char *path, struct vfs_dirent *entries, int max)
 
         ret = vfs_path_walk(path, LOOKUP_FOLLOW, &nd);
         if (ret == 0)
+        {
+            dir_lock_shared(nd.dentry->d_inode);
             ret = inode_readdir(nd.dentry->d_inode, entries, max);
+            dir_unlock_shared(nd.dentry->d_inode);
+        }
         vfs_path_release(&nd);
     }
     return ret;
@@ -1329,7 +1512,8 @@ int vfs_setattr(const char *path, const struct iattr *ia)
     return ret;
 }
 
-static int chown_inode(struct inode *inode, uid_t owner, gid_t group)
+/* chown(2) of @inode, whose attributes stay while they are judged. */
+static int chown_locked(struct inode *inode, uid_t owner, gid_t group)
 {
     const struct ir0_task_cred *cred = ir0_current_cred();
     struct iattr ia = { 0 };
@@ -1362,7 +1546,18 @@ static int chown_inode(struct inode *inode, uid_t owner, gid_t group)
     return inode_setattr(inode, &ia);
 }
 
-static int chmod_inode(struct inode *inode, mode_t mode)
+static int chown_inode(struct inode *inode, uid_t owner, gid_t group)
+{
+    int ret;
+
+    inode_lock(inode);
+    ret = chown_locked(inode, owner, group);
+    inode_unlock(inode);
+    return ret;
+}
+
+/* chmod(2) of @inode, in the same way: the set-id bits are of its owner. */
+static int chmod_locked(struct inode *inode, mode_t mode)
 {
     struct iattr ia = { .ia_valid = ATTR_MODE };
     stat_t st;
@@ -1379,9 +1574,18 @@ static int chmod_inode(struct inode *inode, mode_t mode)
     return inode_setattr(inode, &ia);
 }
 
+static int chmod_inode(struct inode *inode, mode_t mode)
+{
+    int ret;
+
+    inode_lock(inode);
+    ret = chmod_locked(inode, mode);
+    inode_unlock(inode);
+    return ret;
+}
+
 int vfs_chown(const char *path, uid_t owner, gid_t group)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct inode *inode;
     int ret = inode_at(path, &inode);
 
@@ -1396,7 +1600,6 @@ int vfs_chown(const char *path, uid_t owner, gid_t group)
 
 int vfs_chmod(const char *path, mode_t mode)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct inode *inode;
     int ret = inode_at(path, &inode);
 
@@ -1411,7 +1614,6 @@ int vfs_chmod(const char *path, mode_t mode)
 
 int vfs_fchown(struct vfs_file *f, uid_t owner, gid_t group)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
 
     if (!f)
         return -EBADF;
@@ -1421,7 +1623,6 @@ int vfs_fchown(struct vfs_file *f, uid_t owner, gid_t group)
 
 int vfs_fchmod(struct vfs_file *f, mode_t mode)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
 
     if (!f)
         return -EBADF;
@@ -1448,7 +1649,6 @@ int vfs_truncate_inode(const char *path, struct inode *inode, size_t length)
 /* truncate(2) but for the pages mapped past the end, which want no lock. */
 static int truncate_file(const char *path, size_t length, struct inode **inode)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct nameidata nd;
     stat_t st;
     int ret = vfs_validate_path(path);
@@ -1535,7 +1735,6 @@ static int utimens_attr(const struct timespec times[2], struct iattr *ia,
 
 int vfs_utimens(const char *path, const struct timespec times[2])
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     const struct ir0_task_cred *cred = ir0_current_cred();
     struct iattr ia = { 0 };
     struct inode *inode;
@@ -1552,11 +1751,13 @@ int vfs_utimens(const char *path, const struct timespec times[2])
     /* Linux vfs_utimes(): to keep both is to do nothing. */
     if (ret == 0 && ia.ia_valid != 0)
     {
+        inode_lock(inode);
         ret = inode_stat(inode, &st);
         if (ret == 0)
             ret = utimens_permitted(cred, &st, now);
         if (ret == 0)
             ret = inode_setattr(inode, &ia);
+        inode_unlock(inode);
         if (ret == 0)
             fsnotify_change(path, NULL, IN_ATTRIB);
     }
