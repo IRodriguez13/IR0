@@ -56,6 +56,7 @@ void syscall_capture_frame_at_entry(struct process *p,
 	/* Linux entry_SYSCALL_64 writes both: SYSCALL saves neither. */
 	sf->cs = USER_CODE_SEL;
 	sf->ss = USER_DATA_SEL;
+	sf->ia32 = 0;
 	process_sync_task_user_ip_from_syscall_frame(p);
 }
 

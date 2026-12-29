@@ -2404,6 +2404,7 @@ def check_portable_code_has_no_private_asm_headers():
         "includes/ir0/kexec.h": "#include <asm/kexec.h>",
         "includes/ir0/clone.h": "#include <asm/clone.h>",
         "includes/ir0/mm_struct.h": "#include <asm/mmu.h>",
+        "includes/ir0/compat.h": "#include <asm/compat.h>",
     }
     roots = (ROOT / "includes" / "ir0", ROOT / "kernel", ROOT / "lib",
              ROOT / "mm", ROOT / "net", ROOT / "sched", ROOT / "smp",

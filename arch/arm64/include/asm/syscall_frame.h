@@ -185,6 +185,13 @@ static inline uint64_t syscall_frame_nr(const arch_syscall_frame_t *sf)
 	return sf->x8;
 }
 
+/* Linux AUDIT_ARCH_AARCH64. */
+static inline uint32_t syscall_get_arch(const arch_syscall_frame_t *sf)
+{
+	(void)sf;
+	return 0xC00000B7U;
+}
+
 static inline void syscall_frame_set_nr(arch_syscall_frame_t *sf, uint64_t nr)
 {
 	sf->x8 = nr;

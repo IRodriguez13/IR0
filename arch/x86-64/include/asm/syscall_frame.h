@@ -51,6 +51,12 @@ typedef struct arch_syscall_frame
 	 */
 	uint16_t cs;
 	uint16_t ss;
+	/*
+	 * The system call is of the 32-bit ABI (int $0x80): its number and
+	 * arguments are the low halves of other registers. Says nothing
+	 * outside a system call.
+	 */
+	uint8_t ia32;
 } arch_syscall_frame_t;
 
 static inline uint64_t syscall_frame_ip(const arch_syscall_frame_t *sf)
@@ -87,12 +93,37 @@ static inline void syscall_frame_set_flags(arch_syscall_frame_t *sf,
 		sf->rflags = flags;
 }
 
+/* Linux i386 syscall ABI: 0=ebx, 1=ecx, 2=edx, 3=esi, 4=edi, 5=ebp. */
+static inline uint32_t syscall_frame_arg_ia32(const arch_syscall_frame_t *sf,
+					      unsigned n)
+{
+	switch (n)
+	{
+	case 0:
+		return (uint32_t)sf->rbx;
+	case 1:
+		return (uint32_t)sf->rcx;
+	case 2:
+		return (uint32_t)sf->rdx;
+	case 3:
+		return (uint32_t)sf->rsi;
+	case 4:
+		return (uint32_t)sf->rdi;
+	case 5:
+		return (uint32_t)sf->rbp;
+	default:
+		return 0;
+	}
+}
+
 /* Linux x86-64 syscall ABI: 0=rdi, 1=rsi, 2=rdx, 3=r10, 4=r8, 5=r9. */
 static inline uint64_t syscall_frame_arg(const arch_syscall_frame_t *sf,
 					      unsigned n)
 {
 	if (!sf)
 		return 0;
+	if (sf->ia32)
+		return syscall_frame_arg_ia32(sf, n);
 	switch (n)
 	{
 	case 0:
@@ -112,6 +143,7 @@ static inline uint64_t syscall_frame_arg(const arch_syscall_frame_t *sf,
 	}
 }
 
+/* Of a signal handler too, which is 64-bit code whatever @sf was. */
 static inline void syscall_frame_set_arg(arch_syscall_frame_t *sf,
 					      unsigned n, uint64_t v)
 {
@@ -155,7 +187,7 @@ static inline void syscall_frame_set_return(arch_syscall_frame_t *sf,
 }
 
 /*
- * Linux x86 restart: back over the 2-byte syscall instruction (0f 05) with
+ * Linux x86 restart: back over the syscall instruction, 0f 05 or cd 80, with
  * the syscall number in rax again, so returning re-issues the call.
  */
 static inline void syscall_frame_restart(arch_syscall_frame_t *sf)
@@ -164,10 +196,19 @@ static inline void syscall_frame_restart(arch_syscall_frame_t *sf)
 	sf->rax = sf->orig_rax;
 }
 
-/* The syscall number of the call in @sf (Linux pt_regs orig_ax). */
+/*
+ * The syscall number of the call in @sf (Linux pt_regs orig_ax). It is an
+ * int in the 32-bit ABI: what a tracer writes there as -1 is -1.
+ */
 static inline uint64_t syscall_frame_nr(const arch_syscall_frame_t *sf)
 {
-	return sf->orig_rax;
+	return sf->ia32 ? (uint64_t)(int32_t)sf->orig_rax : sf->orig_rax;
+}
+
+/* Whose numbers those are: Linux AUDIT_ARCH_I386 or AUDIT_ARCH_X86_64. */
+static inline uint32_t syscall_get_arch(const arch_syscall_frame_t *sf)
+{
+	return sf->ia32 ? 0x40000003U : 0xC000003EU;
 }
 
 static inline void syscall_frame_set_nr(arch_syscall_frame_t *sf, uint64_t nr)

@@ -26,6 +26,7 @@
 #include <kernel/printk/printk_syscalls.h>
 #include <fs/epoll_syscalls.h>
 #include <ir0/syscall_table.h>
+#include <ir0/compat.h>
 #include <ir0/elf_loader.h>
 #include <ir0/kexec.h>
 #include <ir0/random.h>
@@ -735,31 +736,55 @@ static int64_t exit_to_user_mode(process_t *p, enum ir0_syscall_id id,
   return (int64_t)syscall_frame_return(&p->syscall_frame);
 }
 
-/**
- * syscall_dispatch - Dispatch system call via table (Linux syscall ABI)
- * @syscall_num: Native Linux ABI syscall number for the active ISA
- * @arg1-arg6: System call arguments captured by the ISA entry backend
- *
- * Returns: System call return value, or -ENOSYS for unknown/unimplemented
- */
-int64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
-                         uint64_t arg3, uint64_t arg4, uint64_t arg5,
-                         uint64_t arg6)
+/* What runs system call @nr: of the native ABI, or of @compat unless NULL. */
+static inline struct compat_syscall
+syscall_lookup(const struct compat_syscall_table *compat, uint64_t nr)
 {
-  int64_t r;
-  enum ir0_syscall_id syscall_id;
+  struct compat_syscall call = { .id = IR0_SYSCALL_UNKNOWN };
 
-  syscall_id = syscall_decode_number(syscall_num);
+  if (!compat)
+    call.id = syscall_decode_number(nr);
+  else if (nr < compat->count)
+    call = compat->calls[nr];
+  return call;
+}
+
+static inline int syscall_is_known(const struct compat_syscall *call)
+{
+  return call->id != IR0_SYSCALL_UNKNOWN || call->handler;
+}
+
+static inline int64_t syscall_invoke(const struct compat_syscall *call,
+				     uint64_t args[6])
+{
+  if (call->adapt)
+  {
+    int err = call->adapt(args);
+
+    if (err != 0)
+      return err;
+  }
+  if (call->handler)
+    return call->handler(args[0], args[1], args[2], args[3], args[4], args[5]);
+  return syscall_handler_invoke(&native_syscall_handlers, call->id, args[0],
+				args[1], args[2], args[3], args[4], args[5]);
+}
+
+static inline int64_t do_syscall(const struct compat_syscall_table *compat,
+				 uint64_t syscall_num, uint64_t args[6])
+{
+  struct compat_syscall call = syscall_lookup(compat, syscall_num);
+  int64_t r;
 
   /*
    * Linux: longjmp from a handler skips rt_sigreturn. Drop stale kernel
    * sigframe bookkeeping when user SP has left the handler stack.
    */
   if (process_get_current() && process_get_current()->mode == USER_MODE &&
-      syscall_id != IR0_SYSCALL_RT_SIGRETURN)
+      call.id != IR0_SYSCALL_RT_SIGRETURN)
     signals_try_abandon_sigframe(process_get_current());
 
-  if (syscall_id == IR0_SYSCALL_UNKNOWN &&
+  if (!syscall_is_known(&call) &&
       !(process_get_current() && process_get_current()->mode == USER_MODE))
     return -ENOSYS;
 
@@ -772,27 +797,23 @@ int64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
       process_get_current()->ptrace)
   {
     arch_syscall_frame_t *sf = &process_get_current()->syscall_frame;
+    unsigned i;
 
     if (ptrace_report_syscall_entry(process_get_current()))
-      return exit_to_user_mode(process_get_current(), syscall_id,
+      return exit_to_user_mode(process_get_current(), call.id,
 			       (int64_t)syscall_frame_return(sf));
     syscall_num = syscall_frame_nr(sf);
-    syscall_id = syscall_decode_number(syscall_num);
-    arg1 = syscall_frame_arg(sf, 0);
-    arg2 = syscall_frame_arg(sf, 1);
-    arg3 = syscall_frame_arg(sf, 2);
-    arg4 = syscall_frame_arg(sf, 3);
-    arg5 = syscall_frame_arg(sf, 4);
-    arg6 = syscall_frame_arg(sf, 5);
+    call = syscall_lookup(compat, syscall_num);
+    for (i = 0; i < 6; i++)
+      args[i] = syscall_frame_arg(sf, i);
   }
-  if (syscall_id == IR0_SYSCALL_UNKNOWN)
-    return exit_to_user_mode(process_get_current(), syscall_id, -ENOSYS);
+  if (!syscall_is_known(&call))
+    return exit_to_user_mode(process_get_current(), call.id, -ENOSYS);
 
   if (process_get_current() && process_get_current()->mode == USER_MODE)
     process_get_current()->in_syscall = 1;
   KTM_TRACE_SYSCALL_ENTER((uint32_t)syscall_num);
-  r = syscall_handler_invoke(&native_syscall_handlers, syscall_id,
-			     arg1, arg2, arg3, arg4, arg5, arg6);
+  r = syscall_invoke(&call, args);
   KTM_TRACE_SYSCALL_RET((uint32_t)syscall_num, (uint32_t)r);
   /*
    * Watchdog on the way out: rate-limited internally, so this bounds how
@@ -805,7 +826,34 @@ int64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
 			 (uint32_t)process_get_current()->task.pid);
 
   if (process_get_current() && process_get_current()->mode == USER_MODE)
-    r = exit_to_user_mode(process_get_current(), syscall_id, r);
+    r = exit_to_user_mode(process_get_current(), call.id, r);
 
   return r;
+}
+
+/**
+ * syscall_dispatch - Dispatch system call via table (Linux syscall ABI)
+ * @syscall_num: Native Linux ABI syscall number for the active ISA
+ * @arg1-arg6: System call arguments captured by the ISA entry backend
+ *
+ * Returns: System call return value, or -ENOSYS for unknown/unimplemented
+ */
+int64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
+                         uint64_t arg3, uint64_t arg4, uint64_t arg5,
+                         uint64_t arg6)
+{
+  uint64_t args[6] = { arg1, arg2, arg3, arg4, arg5, arg6 };
+
+  return do_syscall(NULL, syscall_num, args);
+}
+
+int64_t compat_syscall_dispatch(const struct compat_syscall_table *table)
+{
+  const arch_syscall_frame_t *sf = &process_get_current()->syscall_frame;
+  uint64_t args[6];
+  unsigned i;
+
+  for (i = 0; i < 6; i++)
+    args[i] = syscall_frame_arg(sf, i);
+  return do_syscall(table, syscall_frame_nr(sf), args);
 }

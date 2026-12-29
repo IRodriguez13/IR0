@@ -31,9 +31,6 @@
 	 PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC |                         \
 	 PTRACE_O_TRACEVFORKDONE | PTRACE_O_TRACEEXIT | PTRACE_O_EXITKILL)
 
-/* AUDIT_ARCH_* of a 64-bit little-endian ISA: its ELF machine | these. */
-#define PTRACE_AUDIT_ARCH_64LE 0xC0000000U
-
 /* NT_PRSTATUS: the general registers regset. */
 #define PTRACE_NT_PRSTATUS 1
 
@@ -836,7 +833,7 @@ static int64_t ptrace_syscall_info(process_t *t, uint64_t size, uint64_t udst)
 	unsigned i;
 
 	memset(&info, 0, sizeof(info));
-	info.arch = elf_core_machine() | PTRACE_AUDIT_ARCH_64LE;
+	info.arch = syscall_get_arch(sf);
 	info.instruction_pointer = syscall_frame_ip(sf);
 	info.stack_pointer = syscall_frame_sp(sf);
 	switch (t->ptrace->stop_kind)

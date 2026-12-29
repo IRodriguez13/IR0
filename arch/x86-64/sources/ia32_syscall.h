@@ -15,5 +15,8 @@
 
 #include <stdint.h>
 
-/* @stack: the frame isr_handler64() gets. Returns with interrupts masked. */
+/*
+ * @stack: the frame isr_handler64() gets, left as the task returns through
+ * it. Returns with interrupts masked and the exit work done.
+ */
 void ia32_syscall(uint64_t *stack);

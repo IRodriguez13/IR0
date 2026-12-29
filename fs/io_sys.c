@@ -837,6 +837,15 @@ int64_t sys_lseek(int fd, off_t offset, int whence)
   return f->op->llseek(f, offset, whence);
 }
 
+int64_t sys_llseek(int fd, off_t offset, int64_t *result, int whence)
+{
+  int64_t ret = sys_lseek(fd, offset, whence);
+
+  if (ret < 0)
+    return ret;
+  return copy_to_user(result, &ret, sizeof(ret)) != 0 ? -EFAULT : 0;
+}
+
 /*
  * Linux setfl(): the access mode stays; only O_APPEND, O_NONBLOCK and O_ASYNC
  * change. @arg has the Linux encoding. A pipe2(O_DIRECT) pipe stays in packet

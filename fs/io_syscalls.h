@@ -55,6 +55,8 @@ int64_t sys_close(int fd);
 int64_t sys_close_range(unsigned int fd, unsigned int max_fd,
 			unsigned int flags);
 int64_t sys_lseek(int fd, off_t offset, int whence);
+/* Of a 32-bit ABI, whose registers do not hold the result: it goes there. */
+int64_t sys_llseek(int fd, off_t offset, int64_t *result, int whence);
 int64_t sys_dup(int oldfd);
 /* F_DUPFD: the lowest free descriptor >= @from names the file of @oldfd. */
 int64_t fd_dup_from(int oldfd, int from, int flags);

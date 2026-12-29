@@ -131,9 +131,11 @@ void isr_handler64(uint64_t vector, uint64_t *stack)
 	ktm_stack_watch((uint64_t)(uintptr_t)&vector);
 	if (vector == IA32_SYSCALL_VECTOR)
 	{
+		/* It has done the exit work of a system call. */
 		ia32_syscall(stack);
+		return;
 	}
-	else if (vector < X86_NR_EXCEPTIONS)
+	if (vector < X86_NR_EXCEPTIONS)
 	{
 		/*
 		 * Task context (Linux irqentry_enter(), not irq_enter()): a
