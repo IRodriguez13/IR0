@@ -6,6 +6,14 @@
 BITS 64
 
 extern isr_handler64
+extern debug_trap_kernel
+
+; struct ir0_cpu_local (includes/ir0/percpu.h)
+%define CPU_KERNEL_STACK  8
+%define CPU_ENTRY_SCRATCH 16
+%define MSR_GS_BASE 0xC0000101
+; Above the frame of #DB on its stack (tss.c): the kernel's GS base here.
+%define DB_STACK_GS_BASE 40
 
 section .text
 
@@ -30,7 +38,6 @@ isr%1_64:
 
 ; CPU exceptions (0-31)
 ISR_NOERRCODE 0   ; Divide Error
-ISR_NOERRCODE 1   ; Debug Exception
 ISR_NOERRCODE 2   ; Non-maskable Interrupt
 ISR_NOERRCODE 3   ; Breakpoint
 ISR_NOERRCODE 4   ; Overflow
@@ -117,6 +124,82 @@ ISR_NOERRCODE 236 ; LOCAL_TIMER_VECTOR
 ISR_NOERRCODE 252 ; CALL_FUNCTION_VECTOR
 ISR_NOERRCODE 253 ; RESCHEDULE_VECTOR
 ISR_NOERRCODE 255 ; SPURIOUS_APIC_VECTOR
+
+;
+; Debug Exception, on a stack of its own. After a MOV SS of ring 3 it is put
+; off for one instruction: when that one enters the kernel, #DB finds the
+; first instruction of an entry, the user's GS base in and, after SYSCALL,
+; the user's RSP too (CVE-2018-8897).
+;
+global isr1_64
+isr1_64:
+    cld
+    test byte [rsp + 8], 3  ; CS
+    jz .kernel
+
+    ; From ring 3: on the task's stack as any other (Linux does the same).
+    ; The handler may sleep, and #DB may come again.
+    swapgs
+    mov [gs:CPU_ENTRY_SCRATCH], rax
+    mov rax, rsp
+    mov rsp, [gs:CPU_KERNEL_STACK]
+    push qword [rax + 32]   ; SS
+    push qword [rax + 24]   ; RSP
+    push qword [rax + 16]   ; RFLAGS
+    push qword [rax + 8]    ; CS
+    push qword [rax]        ; RIP
+    push qword 0
+    push qword 1
+    mov rax, [gs:CPU_ENTRY_SCRATCH]
+    jmp isr_common_stub_64.entered
+
+    ; From ring 0, at any instruction: the GS base may be either one, so it
+    ; is written, and written back.
+.kernel:
+    push qword 0
+    push qword 1
+    push rax
+    push rcx
+    push rdx
+    push rbx
+    push rbp
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    mov ecx, MSR_GS_BASE
+    rdmsr
+    mov ebx, eax
+    mov r12d, edx
+    mov eax, [rsp + 14 * 8 + DB_STACK_GS_BASE]
+    mov edx, [rsp + 14 * 8 + DB_STACK_GS_BASE + 4]
+    wrmsr
+    lea rdi, [rsp + 12 * 8]
+    mov rbp, rsp
+    and rsp, -16
+    call debug_trap_kernel
+    mov rsp, rbp
+    mov ecx, MSR_GS_BASE
+    mov eax, ebx
+    mov edx, r12d
+    wrmsr
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rbp
+    pop rbx
+    pop rdx
+    pop rcx
+    pop rax
+    add rsp, 16
+    iretq
 
 ; Common path for every vector
 isr_common_stub_64:

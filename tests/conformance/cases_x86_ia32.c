@@ -857,6 +857,13 @@ int x86_ia32_tracer(void)
 	return CONF_PASS;
 }
 
+int x86_ia32_debugger(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32dbg, "debugger"), 0);
+	return CONF_PASS;
+}
+
 int x86_ia32_auxv(void)
 {
 	EXPECT(ia32_supported(), 0);
@@ -1311,6 +1318,7 @@ X86_ONLY(x86_ia32_siginfo)
 X86_ONLY(x86_ia32_sigaltstack)
 X86_ONLY(x86_ia32_signal_hostile)
 X86_ONLY(x86_ia32_handler_of_64bit)
+X86_ONLY(x86_ia32_debugger)
 X86_ONLY(x86_ia32_tracer)
 X86_ONLY(x86_ia32_auxv)
 X86_ONLY(x86_ia32_regset)

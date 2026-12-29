@@ -1179,10 +1179,7 @@ int x86_sigreturn_no_iopl(void)
 
 int x86_seg_trap_flag(void)
 {
-	/* SIGTRAP where TF is honoured, as on Linux; IR0 drops the flag. */
-	int status = in_child(with_flags, (long)EFL_TF);
-
-	CHECK(exited(status, 7) || died_of(status, SIGTRAP));
+	CHECK(died_of(in_child(with_flags, (long)EFL_TF), SIGTRAP));
 	return CONF_PASS;
 }
 

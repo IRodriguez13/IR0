@@ -905,6 +905,14 @@ snd_timer_periods 23
 snd_proc_sys 3
 x86_ptrace_fpregs 5
 x86_ptrace_xstate 5
+x86_ptrace_singlestep 10
+x86_ptrace_step_handler 5
+x86_ptrace_watchpoint 10
+x86_ptrace_debugreg_bounds 5
+x86_ptrace_pokeuser 5
+x86_movss_watchpoint 50
 x86_int3_code 5
+x86_trap_flag_steps 5
 ptrace_fp_regset 5
+x86_ia32_debugger 10
 core_dump_relro 20

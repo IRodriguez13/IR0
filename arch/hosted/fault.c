@@ -117,16 +117,21 @@ void dump_registers(void)
 }
 
 /* The debug registers are the host's to give: gdb is there instead. */
+int cpu_has_debug_registers(void)
+{
+	return 0;
+}
+
 void debug_reg_write(unsigned int regno, uint64_t value)
 {
 	(void)regno;
 	(void)value;
 }
 
+/* A #DB of the guest is a step: that is all it can ask the host for. */
 uint64_t debug_reg_read(unsigned int regno)
 {
-	(void)regno;
-	return 0;
+	return regno == 6 ? DR6_RESERVED ^ DR_STEP : 0;
 }
 
 void debug_state_init(void)

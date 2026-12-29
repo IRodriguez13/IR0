@@ -15,6 +15,17 @@
 #define TRACEME_	0
 #define PEEKDATA_	2
 #define PEEKUSER_	3
+#define POKEUSER_	6
+#define SINGLESTEP_	9
+#define GETFPREGS_	14
+#define GETFPXREGS_	18
+#define SETFPXREGS_	19
+#define NT_PRXFPREG_	0x46e62b7f
+#define ENOSPC_		28
+#define FPREGS_WORDS	27
+#define FPXREGS_WORDS	128
+#define USER32_END	284
+#define DR32(n)		(252 + 4 * (n))
 #define POKEDATA_	5
 #define CONT_		7
 #define GETREGS_	12
@@ -153,6 +164,65 @@ static void run_tracer(void)
 	CHECK(wait_status(pid) == 42 << 8);
 }
 
+/* The rest of what a 32-bit debugger asks for (struct user32). */
+static void run_debugger(void)
+{
+	uint32_t regs[R_COUNT + 1];
+	uint32_t fp[129];
+	uint32_t got[2] = { 0, GUARD };
+	struct iov io = { fp, 1000 };
+	uint32_t eip;
+	long ret;
+	long pid = SC3(__NR_fork, 0, 0, 0);
+
+	if (pid == 0)
+	{
+		CHECK(pt(TRACEME_, 0, 0, 0) == 0);
+		trap_here();
+	}
+	CHECK(wait_status(pid) == (SIGTRAP_ << 8 | 0x7f));
+
+	fp[FPREGS_WORDS] = GUARD;
+	CHECK(pt(GETFPREGS_, pid, 0, fp) == 0);
+	CHECK((fp[0] & 0xffff) == 0x37f && fp[FPREGS_WORDS] == GUARD);
+	fp[FPXREGS_WORDS] = GUARD;
+	CHECK(pt(GETFPXREGS_, pid, 0, fp) == 0);
+	CHECK((fp[0] & 0xffff) == 0x37f && fp[6] == 0x1f80 &&
+	      fp[FPXREGS_WORDS] == GUARD);
+	/* xmm3, and back in the regset of the same registers. */
+	fp[40 + 3 * 4] = 0xabcdef01;
+	CHECK(pt(SETFPXREGS_, pid, 0, fp) == 0);
+	fp[40 + 3 * 4] = 0;
+	io.len = 512;
+	CHECK(pt(GETREGSET_, pid, NT_PRXFPREG_, &io) == 0);
+	CHECK(io.len == 512 && fp[40 + 3 * 4] == 0xabcdef01);
+
+	CHECK(pt(GETREGS_, pid, 0, regs) == 0);
+	eip = regs[R_EIP];
+	CHECK(pt(POKEUSER_, pid, 4 * R_EBX, (void *)43) == 0);
+	CHECK(pt(PEEKUSER_, pid, 4 * R_EBX, got) == 0);
+	CHECK(got[0] == 43 && got[1] == GUARD);
+	CHECK(pt(POKEUSER_, pid, 4 * R_CS, (void *)8) == -EIO_);
+	CHECK(pt(PEEKUSER_, pid, USER32_END, got) == -EIO_);
+	CHECK(pt(POKEUSER_, pid, 120, 0) == 0);
+	CHECK(pt(POKEUSER_, pid, DR32(4), 0) == -EIO_);
+	ret = pt(POKEUSER_, pid, DR32(3), &words[0]);
+	if (ret != -ENOSPC_)
+	{
+		CHECK(ret == 0);
+		CHECK(pt(PEEKUSER_, pid, DR32(3), got) == 0);
+		CHECK(got[0] == (uint32_t)&words[0] && got[1] == GUARD);
+	}
+
+	/* One MOV of five bytes. */
+	CHECK(pt(SINGLESTEP_, pid, 0, 0) == 0);
+	CHECK(wait_status(pid) == (SIGTRAP_ << 8 | 0x7f));
+	CHECK(pt(GETREGS_, pid, 0, regs) == 0);
+	CHECK(regs[R_EIP] == eip + 5 && regs[R_EAX] == 1);
+	CHECK(pt(CONT_, pid, 0, 0) == 0);
+	CHECK(wait_status(pid) == 43 << 8);
+}
+
 /* /proc/self/auxv is what the kernel put on the stack, in words of 32 bits. */
 static void run_auxv(uint32_t *sp)
 {
@@ -180,6 +250,8 @@ static __attribute__((used, noreturn)) void start_c(uint32_t *sp)
 
 	if (same(what, "tracer"))
 		run_tracer();
+	else if (same(what, "debugger"))
+		run_debugger();
 	else if (same(what, "auxv"))
 		run_auxv(sp);
 	else if (same(what, "trap"))

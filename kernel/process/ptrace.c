@@ -318,10 +318,23 @@ int ptrace_report_syscall_entry(process_t *p)
 void ptrace_report_syscall_exit(process_t *p)
 {
 	struct ptrace_state *ps = ptrace_of(p);
+	siginfo_t info;
 
 	if (!ps)
 	{
 		ptrace_release(p);
+		return;
+	}
+	if (ps->resume == PTRACE_RESUME_STEP)
+	{
+		/* Linux user_single_step_report(): the call was the step. */
+		ps->in_syscall = 0;
+		memset(&info, 0, sizeof(info));
+		info.si_signo = SIGTRAP;
+		info.si_code = TRAP_BRKPT;
+		info._sifields._sigfault.si_addr =
+			(void *)(uintptr_t)syscall_frame_ip(&p->syscall_frame);
+		force_sig_info(p, SIGTRAP, &info);
 		return;
 	}
 	if (!ps->in_syscall)
@@ -331,6 +344,31 @@ void ptrace_report_syscall_exit(process_t *p)
 		return;
 	(void)ptrace_stop(p, ptrace_syscall_stop_code(ps),
 			  PTRACE_STOP_SYSCALL_EXIT);
+	ptrace_release(p);
+}
+
+int ptrace_handler_ends_step(process_t *p)
+{
+	struct ptrace_state *ps = ptrace_of(p);
+
+	if (!ps || ps->resume != PTRACE_RESUME_STEP)
+		return 0;
+	ps->resume = PTRACE_RESUME_CONT;
+	user_disable_single_step(p);
+	return 1;
+}
+
+/* Linux signal_setup_done(): ptrace_notify(SIGTRAP). */
+void ptrace_report_handler(process_t *p)
+{
+	struct ptrace_state *ps = ptrace_of(p);
+
+	if (ps)
+	{
+		ptrace_notify_info(ps, p, SIGTRAP, SIGTRAP);
+		(void)ptrace_stop(p, SIGTRAP, PTRACE_STOP_SIGNAL);
+		ps->has_siginfo = 0;
+	}
 	ptrace_release(p);
 }
 
@@ -521,6 +559,8 @@ static void ptrace_unlink(process_t *t, int sig)
 {
 	struct ptrace_state *ps = t->ptrace;
 
+	if (ps->stopped)
+		user_disable_single_step(t);
 	ps->tracer = 0;
 	ps->resume_sig = sig;
 	ps->resume = PTRACE_RESUME_CONT;
@@ -705,23 +745,44 @@ static process_t *ptrace_get_tracee(process_t *self, pid_t pid, int any_state,
 	}
 	get_task_struct(t);
 	process_registry_unlock(flags);
+	/*
+	 * It says that it stops before it leaves its CPU, which has some of its
+	 * registers until then (Linux wait_task_inactive()).
+	 */
+	if (!any_state)
+		(void)atomic_cond_read_acquire(&t->task.on_cpu, !VAL);
 	return t;
+}
+
+static enum ptrace_resume ptrace_resume_of(long request)
+{
+	if (request == PTRACE_SYSCALL)
+		return PTRACE_RESUME_SYSCALL;
+	return request == PTRACE_SINGLESTEP ? PTRACE_RESUME_STEP :
+					      PTRACE_RESUME_CONT;
 }
 
 static int64_t ptrace_resume(process_t *t, long request, uint64_t data)
 {
 	uint64_t flags;
+	int ret = 0;
 
 	if (data > _NSIG)
 		return -EIO;
 	flags = process_registry_lock();
+	user_disable_single_step(t);
+	if (request == PTRACE_SINGLESTEP)
+		ret = user_enable_single_step(t);
+	if (ret < 0)
+	{
+		process_registry_unlock(flags);
+		return ret;
+	}
 	if (request == PTRACE_DETACH)
 		ptrace_unlink(t, (int)data);
 	else
 	{
-		t->ptrace->resume = request == PTRACE_SYSCALL ?
-				    PTRACE_RESUME_SYSCALL :
-				    PTRACE_RESUME_CONT;
+		t->ptrace->resume = ptrace_resume_of(request);
 		t->ptrace->resume_sig = (int)data;
 		t->ptrace->stopped = 0;
 		wake_up_process(t);
@@ -809,29 +870,6 @@ static int64_t ptrace_regset(process_t *t, int set, uint64_t type,
 		return ret;
 	ret = ptrace_regset_copy(t, view, type, set, iov.iov_base, iov.iov_len);
 	return ret < 0 ? ret : put_regset_len((void *)uiov, (size_t)ret);
-}
-
-/* PTRACE_PEEKUSER: a word of the general registers, 0 past them. */
-static int64_t ptrace_peekuser(process_t *t, uint64_t addr, uint64_t data)
-{
-	const struct user_regset *gregs =
-		user_regset_view(in_compat_syscall())->regsets;
-	uint8_t *regs __free(kfree) = NULL;
-	const size_t size = long_user_bytes();
-	uint64_t word = 0;
-	int n;
-
-	if (addr & (size - 1))
-		return -EIO;
-	regs = kmalloc(USER_REGSET_MAX);
-	if (!regs)
-		return -ENOMEM;
-	n = gregs->get(t, regs);
-	if (n < 0)
-		return n;
-	if (addr < (uint64_t)n)
-		memcpy(&word, regs + addr, size);
-	return copy_to_user((void *)data, &word, size) ? -EFAULT : 0;
 }
 
 /* PTRACE_GET_SYSCALL_INFO for the stop @t is in. */
@@ -952,9 +990,8 @@ static int64_t ptrace_request(process_t *t, long request, uint64_t addr,
 	case PTRACE_POKETEXT:
 	case PTRACE_POKEDATA:
 		return ptrace_poke(t, addr, data);
-	case PTRACE_PEEKUSR:
-		return ptrace_peekuser(t, addr, data);
 	case PTRACE_CONT:
+	case PTRACE_SINGLESTEP:
 	case PTRACE_SYSCALL:
 	case PTRACE_DETACH:
 		return ptrace_resume(t, request, data);

@@ -367,16 +367,20 @@ static void fork_rollback(process_t *child, pid_t child_pid, int enqueued)
 }
 
 /*
- * Linux copy_thread: if clone() passed a child stack, the child resumes with
- * that RSP. A clone wrapper may store data on the new stack for the child
+ * Linux copy_thread: the child has the parent's frame, and if clone() passed
+ * a child stack it resumes with that RSP. A clone wrapper may store data on the new stack for the child
  * to pop (the thread function and its argument). Ignoring the stack makes
  * such a child pop the parent's return address and #SS on attr->__flags (SS:%rbp).
  */
-static void fork_child_set_user_stack(process_t *child, void *stack)
+static void fork_child_set_frame(process_t *child, const process_t *parent,
+				 void *stack)
 {
 	uint64_t sp;
 
-	if (!child || !stack)
+	child->syscall_frame = parent->syscall_frame;
+	/* The step of the parent is not its child's (Linux copy_process()). */
+	user_disable_single_step(child);
+	if (!stack)
 		return;
 
 	sp = (uint64_t)(uintptr_t)stack;
@@ -475,8 +479,7 @@ pid_t fork_with_stack(void *child_stack, unsigned long clone_flags)
 			fork_rollback(child, child_pid, 0);
 			return ret;
 		}
-		child->syscall_frame = parent->syscall_frame;
-		fork_child_set_user_stack(child, child_stack);
+		fork_child_set_frame(child, parent, child_stack);
 	}
 
 	ret = fork_attach_pending_child(child, parent);
@@ -699,8 +702,7 @@ pid_t vfork_process(void *child_stack, unsigned long clone_flags,
 			fork_rollback(child, child_pid, 0);
 			return ret;
 		}
-		child->syscall_frame = parent->syscall_frame;
-		fork_child_set_user_stack(child, child_stack);
+		fork_child_set_frame(child, parent, child_stack);
 		ret = fork_prepare_parent_return(parent, child_pid);
 		if (ret < 0)
 		{
@@ -813,8 +815,7 @@ pid_t clone_thread(unsigned long flags, void *stack, int *parent_tid,
 			fork_rollback(child, child_pid, 0);
 			return cret;
 		}
-		child->syscall_frame = parent->syscall_frame;
-		fork_child_set_user_stack(child, (void *)child_sp);
+		fork_child_set_frame(child, parent, (void *)child_sp);
 	}
 	else
 	{

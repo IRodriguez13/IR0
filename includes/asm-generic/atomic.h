@@ -92,9 +92,10 @@ IR0_ATOMIC_OPS(atomic64, atomic64_t, int64_t)
 /*
  * Linux atomic_cond_read_acquire(): re-read @v with acquire ordering until
  * the condition @c, written in terms of VAL, holds; returns that value.
- * The one sanctioned spin, for lock primitives only (the ticket spinlock,
- * a mutex whose owner is running); everything else that waits sleeps on a
- * wait queue.
+ * The one sanctioned spin, for a wait that another CPU ends in a bounded
+ * number of instructions: the lock primitives (the ticket spinlock, a mutex
+ * whose owner is running) and a stopped task leaving its CPU (ptrace(2));
+ * everything else that waits sleeps on a wait queue.
  */
 #define atomic_cond_read_acquire(v, c)					\
 	__atomic_cond_read_acquire(int, atomic_read_acquire, v, c)

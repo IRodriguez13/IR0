@@ -18,6 +18,7 @@
 #include <ir0/errno.h>
 #include <ir0/context.h>
 #include <asm/pgtable.h>
+#include <asm/processor-flags.h>
 #include <ir0/process.h>
 #include <config.h>
 
@@ -75,10 +76,11 @@ void syscall_restore_exit_regs(struct process *p, uint64_t *exit_frame)
 	/*
 	 * A tracer may have sent the task elsewhere: SYSRET only goes to
 	 * 64-bit code on the flat stack, and to a RIP that is not canonical it
-	 * faults in ring 0 (Linux do_syscall_64()).
+	 * faults in ring 0 (Linux do_syscall_64()). Nor may it load TF: it
+	 * traps before the first instruction, and a step would not advance.
 	 */
 	if (sf->cs != USER_CODE_SEL || sf->ss != USER_DATA_SEL ||
-	    sf->rip >= mm_user_va_end())
+	    sf->rip >= mm_user_va_end() || (sf->rflags & X86_EFLAGS_TF))
 	{
 		process_apply_syscall_frame_to_task(&p->task, sf, sf->rax);
 		switch_to_user_task(&p->task);

@@ -26,6 +26,8 @@
 #include <string.h>
 #include "fpu_xstate.h"
 
+/* A handler starts without them (Linux handle_signal()). */
+#define HANDLER_CLEARS ((uint64_t)(X86_EFLAGS_DF | X86_EFLAGS_RF | X86_EFLAGS_TF))
 /* orig_rax of what is no system call (Linux orig_ax). */
 #define NO_SYSCALL UINT64_MAX
 /* Linux uc_flags: uc_mcontext.fpregs points at XSAVE state. */
@@ -178,8 +180,7 @@ void signal_redirect_irq_frame(uint64_t *frame, void *handler, int sig,
 		return;
 
 	fpu_signal_enter();
-	/* Linux setup_rt_frame(): the handler starts with DF clear. */
-	frame[4] &= ~(uint64_t)X86_EFLAGS_DF;
+	frame[4] &= ~HANDLER_CLEARS;
 	frame[2] = (uint64_t)(uintptr_t)handler;
 	frame[3] = USER_CODE_SEL;
 	frame[6] = handler_ss((uint16_t)frame[6]);
@@ -202,10 +203,9 @@ void signal_set_return(struct arch_syscall_frame *sf, uint64_t restorer)
 	/* The handler's `ret` pops the restorer from SIGFRAME_RETURN_SLOT. */
 	(void)restorer;
 	fpu_signal_enter();
-	/* Linux setup_rt_frame(): the handler starts with DF clear. */
 	if (!sf)
 		return;
-	sf->rflags &= ~(uint64_t)X86_EFLAGS_DF;
+	sf->rflags &= ~HANDLER_CLEARS;
 	sf->cs = USER_CODE_SEL;
 	sf->ss = handler_ss(sf->ss);
 }

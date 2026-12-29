@@ -206,14 +206,13 @@ switch_to_user_task_asm:
     ; DS, ES, FS, GS and the user bases are in place since the switch to
     ; this task (sources/segment.c).
 
-    ; iretq frame: SS, RSP, RFLAGS, CS, RIP. Force IF (0x200) + bit 1 and
-    ; clear TF: saved rflags may be IF=0 under cli.
+    ; iretq frame: SS, RSP, RFLAGS, CS, RIP. Force IF (0x200) + bit 1:
+    ; saved rflags may be IF=0 under cli.
     movzx rax, word [r11 + TASK_ARCH_SS_OFFSET]
     push rax
     push qword [r11 + 0x70]
     mov rax, [r11 + 0x88]
     or rax, 0x202
-    and rax, 0xFFFFFFFFFFFFFEFF
     push rax
     movzx rax, word [r11 + 0x90]
     push rax

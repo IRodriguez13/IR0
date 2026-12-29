@@ -90,9 +90,9 @@ static void x86_fault_from_frame(struct ir0_fault *fault, uint64_t vector,
 		fault->kind = IR0_FAULT_ARITHMETIC;
 		fault->si_code = FPE_FLTINV;
 		break;
-	case X86_TRAP_DB:	/* not consumed by the debug-trap backend */
+	case X86_TRAP_DB:	/* si_code is x86_debug()'s to say */
 		fault->kind = IR0_FAULT_BREAKPOINT;
-		fault->si_code = TRAP_TRACE;
+		fault->addr = fault->ip;
 		break;
 	case X86_TRAP_BP:
 		fault->kind = IR0_FAULT_BREAKPOINT;
@@ -178,19 +178,26 @@ static void x86_exception(uint64_t vector, uint64_t *stack)
 		level, __FILE__, __LINE__, "exception_frame");
 }
 
+static void x86_debug(uint64_t *stack)
+{
+	struct ir0_fault fault;
+
+	if (!exception_frame_is_user(stack))
+	{
+		debug_trap_kernel(stack);
+		return;
+	}
+	x86_fault_from_frame(&fault, X86_TRAP_DB, stack);
+	fault.si_code = debug_trap_user(stack);
+	if (fault.si_code != 0)
+		force_sig_fault(SIGTRAP, &fault, stack);
+}
+
 void x86_exception_handle(uint64_t vector, uint64_t *stack)
 {
 	if (vector == X86_TRAP_DB)
-	{
-		if (!exception_frame_is_user(stack))
-		{
-			ir0_debug_handle_kernel_db(stack);
-			return;
-		}
-		if (ir0_debug_handle_user_db(stack))
-			return;
-	}
-	if (vector == X86_TRAP_PF)
+		x86_debug(stack);
+	else if (vector == X86_TRAP_PF)
 		page_fault_handler_x64(stack);
 	else
 		x86_exception(vector, stack);

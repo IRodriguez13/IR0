@@ -6,5 +6,5 @@
 
 void debug_state_init(void)
 {
-	ir0_debug_trap_init();
+	debug_trap_init();
 }

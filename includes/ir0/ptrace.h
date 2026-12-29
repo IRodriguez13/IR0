@@ -20,6 +20,7 @@ enum ptrace_resume
 {
 	PTRACE_RESUME_CONT,	/* run until the next signal */
 	PTRACE_RESUME_SYSCALL,	/* also stop at each syscall entry and exit */
+	PTRACE_RESUME_STEP,	/* one instruction, or one system call */
 };
 
 /* Where a traced task stopped (PTRACE_GET_SYSCALL_INFO tells them apart). */
@@ -90,6 +91,14 @@ int ptrace_signal(process_t *p, int sig, siginfo_t *info);
 int ptrace_report_syscall_entry(process_t *p);
 void ptrace_report_syscall_exit(process_t *p);
 
+/*
+ * A handler of @p is entered next: the step it was in, if any, ends here, and
+ * the handler's frame does not have it. 1 when ptrace_report_handler() has to
+ * stop @p at the handler, once it is set up.
+ */
+int ptrace_handler_ends_step(process_t *p);
+void ptrace_report_handler(process_t *p);
+
 /* A successful execve of a traced task. */
 void ptrace_report_exec(process_t *p);
 
@@ -129,6 +138,14 @@ void exit_ptrace(process_t *p);
  */
 int64_t ptrace_isa_request(process_t *t, long request, uint64_t addr,
 			   uint64_t data);
+
+/*
+ * PTRACE_SINGLESTEP: @t, that does not run, stops with SIGTRAP after its next
+ * instruction, or -EIO on an ISA without it; and no more (Linux functions of
+ * the same names).
+ */
+int user_enable_single_step(process_t *t);
+void user_disable_single_step(process_t *t);
 
 /*
  * All the registers @type (NT_*) of stopped @t to @ubuf, or from it if @set,

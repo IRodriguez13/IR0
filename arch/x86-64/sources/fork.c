@@ -19,6 +19,7 @@
 #include <ir0/errno.h>
 #include <ir0/fpu_backend.h>
 #include <arch/x86-64/sources/segment.h>
+#include <asm/debug_trap.h>
 
 int fork_prepare_parent_return(struct process *parent, pid_t child_pid)
 {
@@ -51,6 +52,8 @@ int fork_prepare_child_return(struct process *child, struct process *parent)
 		fpu_copy_current(&child->task);
 		segments_fork(&child->task, &parent->task);
 	}
+	/* Linux copy_thread(): nobody watches the child yet. */
+	debugregs_flush(&child->task);
 
 	if (parent && parent->mode == USER_MODE)
 	{

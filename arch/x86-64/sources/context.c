@@ -20,6 +20,7 @@
 #include <ir0/sched.h>
 #include <ir0/fpu_backend.h>
 #include <asm/context.h>
+#include <asm/debug_trap.h>
 
 #include "segment.h"
 #include "tss.h"
@@ -75,6 +76,7 @@ task_t *__switch_to(task_t *prev, task_t *next)
 		panic("__switch_to: user task without kernel stack");
 	fpu_switch(prev, next);
 	segments_switch(prev, next);
+	debugregs_switch(prev, next);
 	if (prev)
 		prev->arch.kctx_valid = 1;
 	return switch_context_x64(prev, next, next_proc->kstack_top);

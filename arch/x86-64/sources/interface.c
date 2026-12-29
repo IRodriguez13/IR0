@@ -209,10 +209,27 @@ void cpuid(uint32_t leaf, uint32_t *eax, uint32_t *ebx, uint32_t *ecx,
 		*edx = d;
 }
 
+int cpu_has_debug_registers(void)
+{
+	return 1;
+}
+
 void debug_reg_write(unsigned int regno, uint64_t value)
 {
 	switch (regno)
 	{
+	case 0:
+		__asm__ volatile("mov %0, %%dr0" :: "r"(value));
+		break;
+	case 1:
+		__asm__ volatile("mov %0, %%dr1" :: "r"(value));
+		break;
+	case 2:
+		__asm__ volatile("mov %0, %%dr2" :: "r"(value));
+		break;
+	case 3:
+		__asm__ volatile("mov %0, %%dr3" :: "r"(value));
+		break;
 	case 6:
 		__asm__ volatile("mov %0, %%dr6" :: "r"(value));
 		break;

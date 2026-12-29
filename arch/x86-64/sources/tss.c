@@ -12,11 +12,15 @@
  */
 
 #include <ir0/cpu.h>
+#include <ir0/percpu.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include "gdt.h"
 #include "tss.h"
+
+/* Of the stack of #DB. */
+#define DB_STACK_WORDS 512
 
 static tss_t cpu_tss[NR_CPUS] __attribute__((aligned(64)));
 
@@ -28,6 +32,12 @@ static uint8_t kernel_stack[32768] __attribute__((aligned(4096)));
  * one per CPU, as two CPUs can fault at once.
  */
 static uint8_t df_ist_stack[NR_CPUS][8192] __attribute__((aligned(16)));
+
+/*
+ * #DB runs on IST2 (isr_stubs_64.asm). Above its frame, that ends at a
+ * multiple of 16, the GS base the kernel has on this CPU.
+ */
+static uint64_t db_ist_stack[NR_CPUS][DB_STACK_WORDS] __attribute__((aligned(16)));
 
 tss_t *tss_of_cpu(unsigned int cpu)
 {
@@ -44,6 +54,9 @@ void tss_init_cpu(unsigned int cpu, uint64_t rsp0)
     memset(tss, 0, sizeof(*tss));
     tss->rsp0 = rsp0;
     tss->ist1 = (uint64_t)(uintptr_t)(df_ist_stack[cpu] + sizeof(df_ist_stack[cpu]) - 16);
+    db_ist_stack[cpu][DB_STACK_WORDS - 2] =
+        (uint64_t)(uintptr_t)cpu_local_by_id(cpu);
+    tss->ist2 = (uint64_t)(uintptr_t)&db_ist_stack[cpu][DB_STACK_WORDS - 2];
     /* No I/O permission bitmap: the offset points past the TSS. */
     tss->iopb_offset = sizeof(tss_t);
     gdt_set_tss(cpu, (uint64_t)(uintptr_t)tss);

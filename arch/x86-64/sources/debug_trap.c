@@ -1,16 +1,25 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/*
- * x86 Trap Flag / #DB hygiene implementation.
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * This file is part of the IR0 Operating System.
+ * Distributed under the terms of the GNU General Public License v3.0.
+ * See the LICENSE file in the project root for full license information.
+ *
+ * File: debug_trap.c
+ * Description: #DB and the debug registers of a task (Linux
+ *              arch/x86/kernel/hw_breakpoint.c, ptrace.c and exc_debug_*()).
  */
 
 #include <asm/debug_trap.h>
-#include <ir0/oops.h>
-#include <ir0/ktm/klog.h>
-#include <ir0/cpu.h>
-#include <ir0/process.h>
-#include <string.h>
 #include <asm/debugreg.h>
 #include <asm/processor-flags.h>
+#include <ir0/cpu.h>
+#include <ir0/errno.h>
+#include <ir0/paging.h>
+#include <ir0/process.h>
+#include <ir0/signals.h>
 
 /*
  * What a program may have, and all a signal frame or a tracer can ask for
@@ -21,124 +30,220 @@
 	 X86_EFLAGS_SF | X86_EFLAGS_TF | X86_EFLAGS_DF | X86_EFLAGS_OF |       \
 	 X86_EFLAGS_NT | X86_EFLAGS_RF | X86_EFLAGS_AC | X86_EFLAGS_ID)
 
-static void ir0_debug_clear_dr6_dr7(void);
-
-static void debug_trap_tag_once(const char *tag)
-{
-	static char seen[384];
-	size_t i;
-	size_t len;
-
-	if (!tag)
-		return;
-
-	len = 0;
-	while (tag[len])
-		len++;
-
-	for (i = 0; i + len + 1 <= sizeof(seen); i++)
-	{
-		if (seen[i] == '\0')
-		{
-			size_t j;
-
-			for (j = 0; j <= len; j++)
-				seen[i + j] = tag[j];
-			klog_smoke(tag);
-			return;
-		}
-	}
-}
-
-void ir0_debug_trap_init(void)
-{
-	ir0_debug_clear_dr6_dr7();
-	debug_trap_tag_once("DEBUG_TRAP_GATED_BY_FLAG_OK");
-	debug_trap_tag_once("STEP_C_DEBUG_TRAP_GATING_OK");
-}
-
-static int ir0_debug_single_step_active(void)
-{
-#if IR0_ENABLE_SINGLE_STEP
-	return 1;
-#else
-	return 0;
-#endif
-}
+#define DR_SLOTS 4U
+/* DR7: the two enable bits of a slot, and its type and length. */
+#define DR7_ENABLE(slot) (3ULL << ((slot) * 2U))
+#define DR7_ANY_ENABLE 0xffULL
+#define DR7_CONTROL_SHIFT 16U
+#define DR7_CONTROL_BITS 4U
+#define DR7_TYPE(control) ((control) & 3U)
+#define DR7_LEN(control) ((control) >> 2)
+#define DR7_TYPE_EXECUTE 0U
+#define DR7_TYPE_IO 2U
+/* Exact matches, for all slots (Linux DR_GLOBAL_SLOWDOWN). */
+#define DR7_GLOBAL_EXACT (1ULL << 9)
 
 uint64_t ir0_rflags_sanitize_user(uint64_t rflags)
 {
-	uint64_t out;
+	return (rflags & X86_EFLAGS_USER) | X86_EFLAGS_FIXED | X86_EFLAGS_IF;
+}
 
-	/*
-	 * Always force IF for ring-3. Context-switch save under cli can
-	 * stash IF=0 into task.arch.rflags; returning that to user mode leaves
-	 * the CPU deaf to IRQs (no IRQ1, no keyboard).
-	 */
-	out = (rflags & X86_EFLAGS_USER) | 2ULL | 0x200ULL;
-	if (!ir0_debug_single_step_active())
-		out &= ~IR0_RFLAGS_TF;
+static unsigned int dr7_control(uint64_t dr7, unsigned int slot)
+{
+	return (unsigned int)(dr7 >> (DR7_CONTROL_SHIFT +
+				      slot * DR7_CONTROL_BITS)) & 0xfU;
+}
+
+/* Of the task's DR7 only what the slots in use say reaches the CPU. */
+static uint64_t dr7_hardware(uint64_t dr7)
+{
+	uint64_t out = 0;
+	unsigned int i;
+
+	for (i = 0; i < DR_SLOTS; i++)
+	{
+		if (!(dr7 & DR7_ENABLE(i)))
+			continue;
+		out |= DR7_ENABLE(i) | DR7_GLOBAL_EXACT;
+		out |= (uint64_t)dr7_control(dr7, i)
+		       << (DR7_CONTROL_SHIFT + i * DR7_CONTROL_BITS);
+	}
 	return out;
 }
 
-static void ir0_debug_clear_dr6_dr7(void)
+void debug_trap_init(void)
 {
-	debug_reg_write(6, 0);
+	debug_reg_write(6, DR6_RESERVED);
 	debug_reg_write(7, 0);
 }
 
-static void ir0_debug_read_dr6_dr7(uint64_t *dr6, uint64_t *dr7)
+void debugregs_switch(const struct task *prev, const struct task *next)
 {
-	if (dr6)
-		*dr6 = debug_reg_read(6);
-	if (dr7)
-		*dr7 = debug_reg_read(7);
+	const arch_task_context_t *a = &next->arch;
+
+	if (a->dr7 & DR7_ANY_ENABLE)
+	{
+		/* None may match with the address of another. */
+		debug_reg_write(7, 0);
+		debug_reg_write(0, a->dr0);
+		debug_reg_write(1, a->dr1);
+		debug_reg_write(2, a->dr2);
+		debug_reg_write(3, a->dr3);
+		debug_reg_write(7, dr7_hardware(a->dr7));
+	}
+	else if (prev && (prev->arch.dr7 & DR7_ANY_ENABLE))
+		debug_reg_write(7, 0);
 }
 
-int ir0_debug_handle_user_db(uint64_t *stack)
+void debugregs_flush(struct task *t)
 {
-	uint64_t rip_before;
-	uint64_t rflags_before;
-	uint64_t rflags_after;
+	arch_task_context_t *a = &t->arch;
 
-	if (!stack)
-		return 0;
-
-	if (ir0_debug_single_step_active())
-		return 0;
-
-	rip_before = stack[2];
-	rflags_before = stack[4];
-	rflags_after = ir0_rflags_sanitize_user(rflags_before);
-	stack[4] = rflags_after;
-
-	ir0_debug_clear_dr6_dr7();
-
-	if ((rflags_before & IR0_RFLAGS_TF) && !(rflags_after & IR0_RFLAGS_TF))
-		debug_trap_tag_once("RFLAGS_TF_CLEAR_ON_USER_RETURN_OK");
-
-	debug_trap_tag_once("NO_SPURIOUS_USER_DB_OK");
-	(void)rip_before;
-	return 1;
+	if ((a->dr7 & DR7_ANY_ENABLE) && t == &process_get_current()->task)
+		debug_reg_write(7, 0);
+	a->dr0 = 0;
+	a->dr1 = 0;
+	a->dr2 = 0;
+	a->dr3 = 0;
+	a->dr6 = 0;
+	a->dr7 = 0;
 }
 
-void ir0_debug_handle_kernel_db(uint64_t *stack)
+static uint64_t *task_dr_address(struct task *t, unsigned int slot)
 {
-	process_t *cur = process_get_current();
-	uint64_t rip = stack ? stack[2] : 0;
-	uint64_t rflags = stack ? stack[4] : 0;
-	uint64_t dr6 = 0;
-	uint64_t dr7 = 0;
+	uint64_t *const dr[DR_SLOTS] = { &t->arch.dr0, &t->arch.dr1,
+					 &t->arch.dr2, &t->arch.dr3 };
 
-	ir0_debug_read_dr6_dr7(&dr6, &dr7);
+	return dr[slot];
+}
 
-	klog_info_fmt("DEBUG_TRAP",
-		      "[DEBUG_TRAP][KERNEL_DB] rip=0x%llx rflags=0x%llx tf=0x%llx dr6=0x%llx dr7=0x%llx pid=0x%x",
-		      (unsigned long long)rip, (unsigned long long)rflags,
-		      (unsigned long long)((rflags & IR0_RFLAGS_TF) ? 1ULL : 0ULL),
-		      (unsigned long long)dr6, (unsigned long long)dr7,
-		      (unsigned)(cur ? (uint32_t)cur->task.pid : 0));
+uint64_t ptrace_get_debugreg(struct task *t, unsigned int regno)
+{
+	if (regno < DR_SLOTS)
+		return *task_dr_address(t, regno);
+	if (regno == 6)
+		return t->arch.dr6 ^ DR6_RESERVED;
+	return regno == 7 ? t->arch.dr7 : 0;
+}
 
-	panicex("KERNEL_DEBUG_EXCEPTION_UNEXPECTED", PANIC_HARDWARE_FAULT,
-	        __FILE__, __LINE__, __func__);
+/*
+ * Linux hw_breakpoint_arch_parse(): may slot @slot of @dr7 match at @addr?
+ * Never in the kernel: a match there would be the whole system's.
+ */
+static int slot_valid(uint64_t dr7, unsigned int slot, uint64_t addr)
+{
+	const unsigned int control = dr7_control(dr7, slot);
+	/* Encoded 0, 1, 2, 3 for 1, 2, 8 and 4 bytes. */
+	static const uint8_t len_of[] = { 1, 2, 8, 4 };
+	const unsigned int len = len_of[DR7_LEN(control)];
+
+	if (!(dr7 & DR7_ENABLE(slot)))
+		return 1;
+	if (DR7_TYPE(control) == DR7_TYPE_IO ||
+	    (DR7_TYPE(control) == DR7_TYPE_EXECUTE && len != 1))
+		return 0;
+	return (addr & (len - 1U)) == 0;
+}
+
+int ptrace_set_debugreg(struct task *t, unsigned int regno, uint64_t val)
+{
+	unsigned int i;
+
+	/* There is no DR4 or DR5. */
+	if (regno > 7 || regno == 4 || regno == 5)
+		return -EIO;
+	if (regno == 6)
+	{
+		t->arch.dr6 = val ^ DR6_RESERVED;
+		return 0;
+	}
+	if (val != 0 && !cpu_has_debug_registers())
+		return -ENOSPC;
+	if (regno < DR_SLOTS)
+	{
+		if (val >= mm_user_va_end() ||
+		    !slot_valid(t->arch.dr7, regno, val))
+			return -EINVAL;
+		*task_dr_address(t, regno) = val;
+		return 0;
+	}
+	for (i = 0; i < DR_SLOTS; i++)
+	{
+		if (!slot_valid(val, i, *task_dr_address(t, i)))
+			return -EINVAL;
+	}
+	t->arch.dr7 = val;
+	return 0;
+}
+
+/* DR6 with the bits that mean something set; the CPU never clears it. */
+static uint64_t read_reset_dr6(void)
+{
+	const uint64_t dr6 = debug_reg_read(6) ^ DR6_RESERVED;
+
+	debug_reg_write(6, DR6_RESERVED);
+	return dr6;
+}
+
+/* The slots of @t in @dr6: it has bits of slots not in use too. */
+static uint64_t slots_matched(const struct task *t, uint64_t dr6)
+{
+	uint64_t matched = 0;
+	unsigned int i;
+
+	for (i = 0; i < DR_SLOTS; i++)
+	{
+		if ((dr6 & (1ULL << i)) && (t->arch.dr7 & DR7_ENABLE(i)))
+			matched |= 1ULL << i;
+	}
+	return matched;
+}
+
+int debug_trap_user(uint64_t *stack)
+{
+	struct task *t = &process_get_current()->task;
+	const uint64_t dr6 = read_reset_dr6();
+	uint64_t matched = slots_matched(t, dr6);
+	unsigned int i;
+
+	/* No reason at all: the program's own INT1. */
+	if (dr6 == 0)
+		return TRAP_BRKPT;
+	for (i = 0; i < DR_SLOTS; i++)
+	{
+		if (!(matched & (1ULL << i)) ||
+		    DR7_TYPE(dr7_control(t->arch.dr7, i)) != DR7_TYPE_EXECUTE)
+			continue;
+		/*
+		 * An instruction breakpoint comes before its instruction, that
+		 * RF lets run after it. The step before it goes first.
+		 */
+		if (dr6 & DR_STEP)
+			matched &= ~(1ULL << i);
+		else
+			stack[4] |= X86_EFLAGS_RF;
+	}
+	t->arch.dr6 = (dr6 & DR_STEP) | matched;
+	if (dr6 & DR_STEP)
+		return TRAP_TRACE;
+	return matched ? TRAP_HWBKPT : 0;
+}
+
+/*
+ * The kernel has touched what the program watches, in a system call; or the
+ * program's MOV SS put the trap off to the first instruction of the kernel.
+ * On the stack of #DB, the GS base set, whatever the kernel was at: nothing
+ * here may sleep or take a lock. The tracer reads it in DR6, and there is no
+ * signal (Linux exc_debug_kernel()).
+ */
+void debug_trap_kernel(uint64_t *stack)
+{
+	struct process *p = process_get_current();
+	const uint64_t dr6 = read_reset_dr6();
+
+	if (p)
+		p->task.arch.dr6 |= slots_matched(&p->task, dr6);
+	/* No entry leaves TF set. */
+	if (dr6 & DR_STEP)
+		stack[4] &= ~X86_EFLAGS_TF;
 }

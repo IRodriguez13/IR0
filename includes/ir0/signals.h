@@ -417,6 +417,12 @@ struct ir0_fault;
 int signal_deliver_fault(int sig, const struct ir0_fault *fault,
 			 void *irq_frame);
 
+/*
+ * Linux force_sig_info_to_task(): @sig becomes pending for current @p, and
+ * its default action does when it is blocked or ignored.
+ */
+void force_sig_info(process_t *p, int sig, const siginfo_t *info);
+
 /**
  * force_sig_fault - Synchronous fault: run the handler or apply the default
  * action. Returns only when a handler will run (Linux force_sig_fault()).

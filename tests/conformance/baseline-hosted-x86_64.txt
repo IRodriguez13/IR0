@@ -159,3 +159,6 @@ x86_ia32_tracer TCONF  # hosted runs programs of the native ABI only
 x86_ia32_auxv TCONF  # hosted runs programs of the native ABI only
 x86_ia32_regset TCONF  # hosted runs programs of the native ABI only
 x86_ia32_core_dump TCONF  # hosted runs programs of the native ABI only
+x86_ia32_debugger TCONF  # hosted runs programs of the native ABI only
+x86_ptrace_watchpoint TCONF  # the debug registers are the host's
+x86_movss_watchpoint TCONF  # the debug registers are the host's

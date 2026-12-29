@@ -243,11 +243,7 @@ static int fault_si_code(const struct ir0_fault *fault)
 	return fault->addr != 0 ? SEGV_MAPERR : 0;
 }
 
-/*
- * Linux force_sig_info_to_task(): @sig becomes pending for current @p, and
- * its default action does when it is blocked or ignored.
- */
-static void force_sig_info(process_t *p, int sig, const siginfo_t *info)
+void force_sig_info(process_t *p, int sig, const siginfo_t *info)
 {
 	struct k_sigaction *ka = &p->sighand->action[sig];
 	uint64_t flags = process_registry_lock();
@@ -1651,9 +1647,11 @@ static int handle_signal(process_t *p, int sig, const struct k_sigaction *ka,
 			 const struct sigcontext *interrupted)
 {
 	arch_syscall_frame_t *regs = &p->syscall_frame;
+	const int stepping = p->ptrace && ptrace_handler_ends_step(p);
 	struct sigcontext ctx;
 
-	if (interrupted)
+	/* The frame has what a tracer changed in a stop since. */
+	if (interrupted && !p->ptrace)
 		ctx = *interrupted;
 	else
 		signal_fill_sigcontext_from_syscall_frame(&ctx, regs,
@@ -1668,6 +1666,8 @@ static int handle_signal(process_t *p, int sig, const struct k_sigaction *ka,
 
 	signals_apply_handler_mask(p, sig, ka);
 	p->restore_sigmask = 0;
+	if (stepping)
+		ptrace_report_handler(p);
 	return 1;
 }
 

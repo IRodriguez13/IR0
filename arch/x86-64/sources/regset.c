@@ -22,11 +22,13 @@
 #include <ir0/regset.h>
 #include <ir0/signal_irq.h>
 #include <ir0/signals.h>
+#include <asm/processor-flags.h>
 #include <linux/elf.h>
 #include <string.h>
 
 /* struct sigcontext starts with the first 21 of them, in the same order. */
 #define SIGCONTEXT_GREGS 21
+#define FLAGS_SLOT 18
 #define FS_BASE_SLOT 21
 #define FXSAVE_BYTES 512U
 /* Of the FXSAVE area, free for software: a signal frame marks it there. */
@@ -43,6 +45,8 @@ int genregs_get(struct process *t, void *to)
 	if (!ctx)
 		return -ENOMEM;
 	memcpy(regs, &ctx->r15, SIGCONTEXT_GREGS * sizeof(uint64_t));
+	if (t->task.arch.forced_tf)
+		regs[FLAGS_SLOT] &= ~X86_EFLAGS_TF;
 	regs[FS_BASE_SLOT] = process_tls_get(t);
 	segments_get_regs(&t->task, regs);
 	memcpy(to, regs, sizeof(regs));
@@ -64,6 +68,11 @@ int genregs_set(struct process *t, const void *from)
 	ret = segments_set_regs(&t->task, regs);
 	if (ret < 0)
 		return ret;
+	/* Linux set_flags(): a TF the tracer gives is the program's. */
+	if (ctx->rflags & X86_EFLAGS_TF)
+		t->task.arch.forced_tf = 0;
+	else if (t->task.arch.forced_tf)
+		ctx->rflags |= X86_EFLAGS_TF;
 	signal_fill_syscall_frame_from_sigcontext(&t->syscall_frame, ctx);
 	if (regs[FS_BASE_SLOT] != process_tls_get(t))
 		process_tls_set(t, regs[FS_BASE_SLOT]);

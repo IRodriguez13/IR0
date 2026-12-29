@@ -100,6 +100,8 @@ void set_personality(struct process *p, int compat)
 	p->syscall_frame.cs = cs;
 	p->syscall_frame.ss = USER_DATA_SEL;
 	p->syscall_frame.ia32 = 0;
+	p->task.arch.forced_tf = 0;
+	debugregs_flush(&p->task);
 	if (compat)
 		segments_start_ia32(&p->task);
 }
