@@ -118,7 +118,7 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
         ret = S_ISDIR(dir->i_mode) ? inode_stat(dir, &st) : -ENOTDIR;
     }
     /* Linux do_tmpfile(): mnt_want_write(), then vfs_tmpfile(). */
-    if (ret == 0 && vfs_mount_is_readonly(nd.path))
+    if (ret == 0 && vfs_mnt_is_readonly(nd.mnt))
         ret = -EROFS;
     if (ret == 0 && generic_permission(cred, &st,
                                        ACCESS_WRITE | ACCESS_EXEC) != 0)
@@ -198,7 +198,7 @@ static int may_open(const struct vfs_name *n, int flags)
         return 0;
     if (!S_ISREG(inode->i_mode) && !S_ISDIR(inode->i_mode))
         return -ESTALE;
-    if (accmode != IR0_O_RDONLY && vfs_mount_is_readonly(n->path))
+    if (accmode != IR0_O_RDONLY && vfs_mnt_is_readonly(n->mounted ? n->mounted : n->nd.mnt))
         return -EROFS;
     if (accmode == IR0_O_RDONLY || accmode == IR0_O_RDWR)
         acc |= ACCESS_READ;

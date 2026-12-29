@@ -148,6 +148,7 @@ int vfs_validate_path(const char *path);
 
 struct dentry;
 struct nd_walk;
+struct vfs_mount;
 
 /* What a name ends in (Linux LAST_*): a component, or no name of its own. */
 enum last_type
@@ -173,6 +174,8 @@ struct nameidata
 	 * exist), or with LOOKUP_PARENT its directory.
 	 */
 	struct dentry *dentry;
+	/* The mount @dentry was found in, with a reference (Linux path.mnt). */
+	struct vfs_mount *mnt;
 	enum last_type last_type;
 	/* Walk state. */
 	unsigned int flags;
@@ -196,7 +199,7 @@ struct vfs_name
 	struct nameidata nd;	/* LOOKUP_PARENT: the directory */
 	struct dentry *dentry;	/* what is there; no d_inode: the name is free */
 	const char *path;	/* the whole resolved name, in nd's buffers */
-	int mounted;		/* a mount covers it */
+	struct vfs_mount *mounted; /* what covers it, with a reference */
 	int slash;		/* written "name/": a directory is meant */
 };
 

@@ -1424,7 +1424,8 @@ static int vfs_umount_locked(const char *path, int flags)
     }
     if (!vfs_unhash_idle(victim))
         return -EBUSY;
-    vfs_mount_free(victim);
+    /* A walk that left it just now can have opened a file: then it waits. */
+    vfs_mount_drop(victim);
     propagate_umount(find_mount(mount_path), mount_path, scratch);
     return 0;
 }

@@ -54,6 +54,8 @@ struct nd_walk
     char root[VFS_PATH_MAX];
     unsigned short plen[NAMEI_DEPTH];
     struct dentry *stack[NAMEI_DEPTH];
+    /* The mount entered at that directory, held; NULL: that of the one above. */
+    struct vfs_mount *mnt[NAMEI_DEPTH];
 };
 
 /*
@@ -84,15 +86,30 @@ static struct dentry *nd_top(const struct nameidata *nd)
     return nd->w->stack[nd->depth - 1];
 }
 
-/* Enter @d (its reference is taken over) as the new current directory. */
-static int nd_push(struct nameidata *nd, struct dentry *d)
+/* The mount of the current directory. */
+static struct vfs_mount *nd_mnt(const struct nameidata *nd)
+{
+    int i = nd->depth - 1;
+
+    while (!nd->w->mnt[i])
+        i--;
+    return nd->w->mnt[i];
+}
+
+/*
+ * Enter @d as the new current directory, the root of the mount @m unless
+ * that is NULL. Both references are taken over.
+ */
+static int nd_push(struct nameidata *nd, struct dentry *d, struct vfs_mount *m)
 {
     if (nd->depth >= NAMEI_DEPTH)
     {
         dput(d);
+        mntput(m);
         return -ENAMETOOLONG;
     }
     nd->w->plen[nd->depth] = (unsigned short)strlen(nd->path);
+    nd->w->mnt[nd->depth] = m;
     nd->w->stack[nd->depth++] = d;
     return 0;
 }
@@ -112,6 +129,7 @@ static void nd_pop(struct nameidata *nd)
     if (nd->depth <= 1)
         return;
     dput(nd->w->stack[--nd->depth]);
+    mntput(nd->w->mnt[nd->depth]);
     nd->path[nd->w->plen[nd->depth - 1]] = '\0';
 }
 
@@ -284,6 +302,7 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
     nd->last[0] = '\0';
     nd->last_type = LAST_ROOT;
     nd->dentry = NULL;
+    nd->mnt = NULL;
     nd->flags = flags;
     nd->links = 0;
     nd->depth = 0;
@@ -307,8 +326,13 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
     vfs_fs_op_acquire();
     m = lookup_mnt("/");
     child = m ? dget(m->mnt_root) : NULL;
-    mntput(m);
-    ret = child ? nd_push(nd, child) : -ENODEV;
+    if (!child)
+    {
+        mntput(m);
+        ret = -ENODEV;
+        goto out;
+    }
+    ret = nd_push(nd, child, m);
     if (ret != 0)
         goto out;
 
@@ -329,8 +353,8 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
             /* The walk ended on a directory ("/" or a trailing ".."). */
             if (!(flags & LOOKUP_PARENT))
             {
-                nd->dentry = nd_top(nd);
-                nd->depth--;
+                nd->mnt = mntget(nd_mnt(nd));
+                nd->dentry = dget(nd_top(nd));
             }
             break;
         }
@@ -383,9 +407,9 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
             /* A mount point: the walk goes on in the mounted filesystem. */
             m->mnt_expiry_mark = 0;
             child = dget(m->mnt_root);
-            mntput(m);
             if (!child)
             {
+                mntput(m);
                 ret = -ENODEV;
                 goto out;
             }
@@ -404,6 +428,7 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
             if (++nd->links > VFS_MAXSYMLINKS)
             {
                 dput(child);
+                mntput(m);
                 ret = -ELOOP;
                 goto out;
             }
@@ -413,6 +438,7 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
             else if (ret > 0)
                 ret = 0;
             dput(child);
+            mntput(m);
             nd->path[nd->w->plen[nd->depth - 1]] = '\0';
             /* The target keeps the trailing slash: it too is a directory. */
             if (ret == 0)
@@ -425,6 +451,7 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
         if (is_last)
         {
             nd->dentry = child;
+            nd->mnt = m ? m : mntget(nd_mnt(nd));
             if (!inode)
                 ret = -ENOENT;
             else if (slash && !S_ISDIR(inode->i_mode))
@@ -434,30 +461,33 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
         if (!inode)
         {
             dput(child);
+            mntput(m);
             ret = -ENOENT;
             goto out;
         }
         if (!S_ISDIR(inode->i_mode))
         {
             dput(child);
+            mntput(m);
             ret = -ENOTDIR;
             goto out;
         }
-        ret = nd_push(nd, child);
+        ret = nd_push(nd, child, m);
         if (ret != 0)
             goto out;
     }
 
 out:
+    /* LOOKUP_PARENT: the last directory is the result. */
+    if ((flags & LOOKUP_PARENT) && ret == 0)
+    {
+        nd->mnt = mntget(nd_mnt(nd));
+        nd->dentry = dget(nd_top(nd));
+    }
     while (nd->depth > 0)
     {
-        struct dentry *d = nd->w->stack[--nd->depth];
-
-        /* LOOKUP_PARENT keeps the last directory as the result. */
-        if ((flags & LOOKUP_PARENT) && !nd->dentry && ret == 0)
-            nd->dentry = d;
-        else
-            dput(d);
+        dput(nd->w->stack[--nd->depth]);
+        mntput(nd->w->mnt[nd->depth]);
     }
     if (nd->path[0] == '\0')
         strcpy(nd->path, "/");
@@ -469,6 +499,8 @@ void vfs_path_release(struct nameidata *nd)
 {
     dput(nd->dentry);
     nd->dentry = NULL;
+    mntput(nd->mnt);
+    nd->mnt = NULL;
     nd_walk_put(nd->w);
     nd->w = NULL;
     nd->path = NULL;
@@ -481,16 +513,14 @@ int kern_path(const char *path, struct path *out)
 
     out->mnt = NULL;
     out->dentry = NULL;
-    /* The mount is found under the same lock as the walk that entered it. */
-    vfs_fs_op_acquire();
     ret = vfs_path_walk(path, LOOKUP_FOLLOW, &nd);
     if (ret == 0)
     {
         out->dentry = nd.dentry;
+        out->mnt = nd.mnt;
         nd.dentry = NULL;
-        out->mnt = vfs_find_mount(nd.path);
+        nd.mnt = NULL;
     }
-    vfs_fs_op_release();
     vfs_path_release(&nd);
     return ret;
 }
@@ -642,7 +672,6 @@ int vfs_permission(const char *path, int access,
 
 int vfs_name_get(const char *path, unsigned int flags, struct vfs_name *n)
 {
-    struct vfs_mount *m;
     size_t len;
     int ret;
 
@@ -668,14 +697,11 @@ int vfs_name_get(const char *path, unsigned int flags, struct vfs_name *n)
     if (ret != 0)
         return ret;
     n->path = n->nd.w->todo;
-    m = lookup_mnt(n->path);
-    if (m)
-        n->dentry = dget(m->mnt_root);
-    mntput(m);
-    if (n->dentry)
+    n->mounted = lookup_mnt(n->path);
+    if (n->mounted)
     {
-        n->mounted = 1;
-        return 0;
+        n->dentry = dget(n->mounted->mnt_root);
+        return n->dentry ? 0 : -ENODEV;
     }
     return lookup_child(n->nd.dentry, n->nd.last, strlen(n->nd.last), 0,
                         &n->dentry);
@@ -685,6 +711,8 @@ void vfs_name_put(struct vfs_name *n)
 {
     dput(n->dentry);
     n->dentry = NULL;
+    mntput(n->mounted);
+    n->mounted = NULL;
     vfs_path_release(&n->nd);
 }
 
@@ -712,7 +740,7 @@ int vfs_name_may_make(const struct vfs_name *n)
 
     if (n->dentry->d_inode)
         return -EEXIST;
-    if (vfs_mount_is_readonly(n->nd.path))
+    if (vfs_mnt_is_readonly(n->nd.mnt))
         return -EROFS;
     return name_dir_writable(n, &dir);
 }
@@ -872,7 +900,7 @@ int vfs_unlink(const char *path)
 
     if (ret == 0 && n.nd.last_type != LAST_NORM)
         ret = -EISDIR;
-    if (ret == 0 && vfs_mount_is_readonly(n.nd.path))
+    if (ret == 0 && vfs_mnt_is_readonly(n.nd.mnt))
         ret = -EROFS;
     if (ret == 0 && !n.dentry->d_inode)
         ret = -ENOENT;
@@ -1136,23 +1164,15 @@ static int name_move(struct vfs_name *old, struct vfs_name *new)
  */
 static int rename_names(struct vfs_name *old, struct vfs_name *new)
 {
-    struct vfs_mount *from;
-    struct vfs_mount *to;
-    bool same;
     int ret;
 
-    from = vfs_find_mount(old->nd.path);
-    to = vfs_find_mount(new->nd.path);
-    same = from == to;
-    mntput(from);
-    mntput(to);
-    if (!same)
+    if (old->nd.mnt != new->nd.mnt)
         return -EXDEV;
     if (old->nd.last_type != LAST_NORM || new->nd.last_type != LAST_NORM)
         return -EBUSY;
     if (!old->dentry->d_inode)
         return -ENOENT;
-    if (vfs_mount_is_readonly(old->nd.path))
+    if (vfs_mnt_is_readonly(old->nd.mnt))
         return -EROFS;
     if (old->dentry->d_inode == new->dentry->d_inode)
         return 0;
@@ -1193,7 +1213,7 @@ int vfs_rmdir(const char *path)
         ret = -EINVAL;
     if (ret == 0 && n.nd.last_type == LAST_ROOT)
         ret = -EBUSY;
-    if (ret == 0 && vfs_mount_is_readonly(n.nd.path))
+    if (ret == 0 && vfs_mnt_is_readonly(n.nd.mnt))
         ret = -EROFS;
     if (ret == 0 && !n.dentry->d_inode)
         ret = -ENOENT;
@@ -1445,7 +1465,7 @@ static int truncate_file(const char *path, size_t length, struct inode **inode)
     if (ret == 0 && inode_permission(nd.dentry->d_inode, ir0_current_cred(),
                                      &st, ACCESS_WRITE) != 0)
         ret = -EACCES;
-    if (ret == 0 && vfs_mount_is_readonly(nd.path))
+    if (ret == 0 && vfs_mnt_is_readonly(nd.mnt))
         ret = -EROFS;
     if (ret == 0)
         ret = vfs_truncate_inode(nd.path, nd.dentry->d_inode, length);

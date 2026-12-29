@@ -92,5 +92,5 @@ void d_move(struct dentry *dentry, struct dentry *target);
 int dentry_path(const struct dentry *dentry, const struct dentry *root,
 		char *buf, size_t size);
 
-/* Forget every cached name of @sb (umount, shrink_dcache_sb()). */
+/* Forget the cached names of @sb that nothing uses (umount). */
 void d_prune_sb(struct super_block *sb);

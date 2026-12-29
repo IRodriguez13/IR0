@@ -428,23 +428,29 @@ int dentry_path(const struct dentry *dentry, const struct dentry *root,
 
 void d_prune_sb(struct super_block *sb)
 {
-	struct dentry *kill = NULL;
+	struct dentry *kill;
 	struct dentry *d;
 	struct dentry *next;
 	unsigned long flags;
 
 	if (!sb)
 		return;
-	flags = ir0_spin_lock_irqsave(&dcache_lock);
-	for (d = dcache_lru_head; d; d = next)
+	/* A directory is free once the names in it went: one level a turn. */
+	do
 	{
-		next = d->d_lru_next;
-		if (d->d_sb == sb && d_unhash(d))
+		kill = NULL;
+		flags = ir0_spin_lock_irqsave(&dcache_lock);
+		for (d = dcache_lru_head; d; d = next)
 		{
-			d->d_hnext = kill;
-			kill = d;
+			next = d->d_lru_next;
+			if (d->d_sb == sb && d->d_count == 1)
+			{
+				(void)d_unhash(d);
+				d->d_hnext = kill;
+				kill = d;
+			}
 		}
-	}
-	ir0_spin_unlock_irqrestore(&dcache_lock, flags);
-	d_kill_list(kill);
+		ir0_spin_unlock_irqrestore(&dcache_lock, flags);
+		d_kill_list(kill);
+	} while (kill);
 }
