@@ -36,6 +36,9 @@
 #define FM_PAGE ((size_t)IR0_MM_PAGE_SIZE)
 /* Low bit of a cached frame: a mapping stored to it since it was read. */
 #define FM_DIRTY ((uintptr_t)1)
+/* A write back took it: read-only in every mapping, or about to be. */
+#define FM_WRITEBACK ((uintptr_t)2)
+#define FM_FLAGS (FM_DIRTY | FM_WRITEBACK)
 /* Pages read at a miss, the window around it (Linux fault_around_bytes). */
 #define FM_READ_AROUND 16U
 /* Pages given back in one hold of filemap_lock, with interrupts off. */
@@ -57,6 +60,9 @@ struct filemap
 	unsigned int synced; /* the last sync that wrote it back */
 	uint64_t nr_pages;
 	uint64_t nr_dirty;
+	uint64_t nr_writeback;
+	/* One write back at a time. Before mmap_lock and i_map_mutex. */
+	struct mutex wb_mutex;
 	struct page_tree pages;
 	struct filemap **list; /* the one it is on, or NULL */
 	struct filemap *next;
@@ -78,6 +84,8 @@ static struct filemap *filemap_mapped;
 static struct filemap *filemap_idle;
 /* Pages of the caches in filemap_idle. */
 static uint64_t filemap_idle_pages;
+/* Pages of all caches that the files do not have yet. */
+static uint64_t filemap_dirty_pages;
 static ir0_spinlock_t filemap_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 static uint64_t fm_pages(size_t bytes)
@@ -87,7 +95,7 @@ static uint64_t fm_pages(size_t bytes)
 
 static uint8_t *fm_page_va(uintptr_t entry)
 {
-	return (uint8_t *)phys_to_virt(entry & ~FM_DIRTY);
+	return (uint8_t *)phys_to_virt(entry & ~FM_FLAGS);
 }
 
 /* The cache of @inode, or NULL. filemap_lock or i_map_mutex held, or it is mapped. */
@@ -124,13 +132,26 @@ static void fm_move(struct filemap *fm, struct filemap **list)
 	fm->next->prev = fm;
 }
 
+/* Page @index, resident, has the marks of @now in place of those of @was. */
+static void fm_mark(struct filemap *fm, uint64_t index, uintptr_t was,
+		    uintptr_t now)
+{
+	const long dirty = (long)(now & FM_DIRTY) - (long)(was & FM_DIRTY);
+	const long taken = !!(now & FM_WRITEBACK) - !!(was & FM_WRITEBACK);
+	const long behind = !!(now & FM_FLAGS) - !!(was & FM_FLAGS);
+
+	if (was == now)
+		return;
+	(void)page_tree_store(&fm->pages, index, now);
+	fm->nr_dirty += (uint64_t)dirty;
+	fm->nr_writeback += (uint64_t)taken;
+	filemap_dirty_pages += (uint64_t)behind;
+}
+
 /* The bytes of page @index changed, but not in the file. filemap_lock held. */
 static void fm_set_dirty(struct filemap *fm, uint64_t index, uintptr_t page)
 {
-	if (page & FM_DIRTY)
-		return;
-	(void)page_tree_store(&fm->pages, index, page | FM_DIRTY);
-	fm->nr_dirty++;
+	fm_mark(fm, index, page, page | FM_DIRTY);
 }
 
 static struct inode *fm_vma_inode(const struct mmap_region *vma)
@@ -171,7 +192,7 @@ static int fm_get_page(struct inode *inode, uint64_t index, uintptr_t *phys,
 		ret = page ? 0 : -EAGAIN;
 		if (page)
 		{
-			*phys = page & ~FM_DIRTY;
+			*phys = page & ~FM_FLAGS;
 			pmm_frame_get(*phys);
 			*size = fm->size;
 			/* The files used last go last. */
@@ -304,10 +325,7 @@ static int filemap_fault(struct mmap_region *vma, uint64_t pgoff,
 	return ret;
 }
 
-/*
- * The page stays dirty until the last mapping goes: a write back does not
- * take the write permission from the entries that have it.
- */
+/* The first store to a page since it was last clean. */
 static int filemap_page_mkwrite(struct mmap_region *vma, uint64_t pgoff)
 {
 	struct filemap *fm;
@@ -323,45 +341,59 @@ static int filemap_page_mkwrite(struct mmap_region *vma, uint64_t pgoff)
 	return page ? 0 : -EFAULT;
 }
 
-/* Write page @index back to the file if it is dirty and still in it: 0 or -errno. */
-static int fm_write_page(struct filemap *fm, uint64_t index)
+/*
+ * Write page @index back to the file if it has one of @marks and is still in
+ * it: 0 or -errno, and then it is dirty again. A store that comes meanwhile
+ * marks it anew.
+ */
+static int fm_write_page(struct filemap *fm, uint64_t index, uintptr_t marks)
 {
 	size_t off = (size_t)index * FM_PAGE;
 	size_t done = 0;
+	unsigned long flags;
 	uintptr_t page;
 	size_t size;
 	int ret = 0;
 
 	down_write(&fm->inode->i_data_sem);
+	flags = ir0_spin_lock_irqsave(&filemap_lock);
 	page = page_tree_load(&fm->pages, index);
+	if (page & marks)
+		fm_mark(fm, index, page, page & ~marks);
+	ir0_spin_unlock_irqrestore(&filemap_lock, flags);
+	if (!(page & marks))
+		goto out;
 	/* Never past the end the backend has: the cache does not extend it. */
-	if (page & FM_DIRTY)
-		ret = vfs_pagecache_size(fm->inode, &size);
-	if ((page & FM_DIRTY) && ret == 0)
+	ret = vfs_pagecache_size(fm->inode, &size);
+	if (ret == 0 && size > fm->size)
+		size = fm->size;
+	if (ret == 0 && size > off)
+		ret = vfs_pagecache_write(fm->inode, fm_page_va(page),
+					  size - off < FM_PAGE ? size - off : FM_PAGE,
+					  (off_t)off, &done);
+	if (ret != 0)
 	{
-		if (size > fm->size)
-			size = fm->size;
-		if (size > off)
-			ret = vfs_pagecache_write(fm->inode, fm_page_va(page),
-						  size - off < FM_PAGE ?
-							  size - off : FM_PAGE,
-						  (off_t)off, &done);
+		flags = ir0_spin_lock_irqsave(&filemap_lock);
+		page = page_tree_load(&fm->pages, index);
+		fm_set_dirty(fm, index, page);
+		ir0_spin_unlock_irqrestore(&filemap_lock, flags);
 	}
+out:
 	up_write(&fm->inode->i_data_sem);
 	return ret;
 }
 
 /*
- * Write the pages that mappings stored to back to the file: 0, or the first
+ * Write the pages that have one of @marks back to the file: 0, or the first
  * -errno, after which it goes on. i_map_mutex held.
  */
-static int fm_write_back(struct filemap *fm)
+static int fm_write_back(struct filemap *fm, uintptr_t marks)
 {
 	uint64_t i = 0;
 	uintptr_t page;
 	int ret = 0;
 
-	if (READ_ONCE(fm->nr_dirty) == 0)
+	if (READ_ONCE(fm->nr_dirty) == 0 && READ_ONCE(fm->nr_writeback) == 0)
 		return 0;
 	vfs_pagecache_lock(fm->inode);
 	for (;; i++)
@@ -372,9 +404,9 @@ static int fm_write_back(struct filemap *fm)
 		ir0_spin_unlock_irqrestore(&filemap_lock, flags);
 		if (!page)
 			break;
-		if (page & FM_DIRTY)
+		if (page & marks)
 		{
-			int err = fm_write_page(fm, i);
+			int err = fm_write_page(fm, i, marks);
 
 			ret = ret ? ret : err;
 		}
@@ -383,26 +415,33 @@ static int fm_write_back(struct filemap *fm)
 	return ret;
 }
 
-/* The file has what its pages have, and nobody can store to them. */
-static void fm_set_clean(struct filemap *fm)
+/*
+ * Take the dirty pages for a write back: how many pages from *@first on they
+ * are in.
+ */
+static uint64_t fm_take_dirty(struct filemap *fm, uint64_t *first)
 {
-	unsigned long flags;
-	uintptr_t page;
+	uint64_t end = 0;
 	uint64_t i;
 
-	for (i = 0; fm->nr_dirty; i++)
+	*first = 0;
+	for (i = 0; READ_ONCE(fm->nr_dirty) != 0; i++)
 	{
-		flags = ir0_spin_lock_irqsave(&filemap_lock);
-		page = page_tree_next(&fm->pages, &i);
+		unsigned long flags = ir0_spin_lock_irqsave(&filemap_lock);
+		uintptr_t page = page_tree_next(&fm->pages, &i);
+
 		if (page & FM_DIRTY)
 		{
-			(void)page_tree_store(&fm->pages, i, page & ~FM_DIRTY);
-			fm->nr_dirty--;
+			fm_mark(fm, i, page, (page & ~FM_DIRTY) | FM_WRITEBACK);
+			if (end == 0)
+				*first = i;
+			end = i + 1;
 		}
 		ir0_spin_unlock_irqrestore(&filemap_lock, flags);
 		if (!page)
 			break;
 	}
+	return end - *first;
 }
 
 /*
@@ -417,9 +456,9 @@ static unsigned int fm_drop_some(struct filemap *fm, uint64_t *index,
 
 	for (; n < most && (page = page_tree_next(&fm->pages, index)) != 0; n++)
 	{
+		fm_mark(fm, *index, page, page & ~FM_FLAGS);
 		(void)page_tree_store(&fm->pages, *index, 0);
-		pmm_free_frame(page & ~FM_DIRTY);
-		fm->nr_dirty -= page & FM_DIRTY;
+		pmm_free_frame(page & ~FM_FLAGS);
 		(*index)++;
 	}
 	fm->nr_pages -= n;
@@ -532,10 +571,9 @@ static void filemap_vma_close(struct mmap_region *vma)
 	mutex_lock(&inode->i_map_mutex);
 	fm = fm_of(inode);
 	last = --fm->users == 0;
-	if (last && fm_write_back(fm) == 0 && fm->nr_pages &&
+	if (last && fm_write_back(fm, FM_FLAGS) == 0 && fm->nr_pages &&
 	    !(inode->i_sb->s_flags & SB_NOCACHE) && mm_cache_may_grow())
 	{
-		fm_set_clean(fm);
 		flags = ir0_spin_lock_irqsave(&filemap_lock);
 		fm_move(fm, &filemap_idle);
 		ir0_spin_unlock_irqrestore(&filemap_lock, flags);
@@ -604,6 +642,7 @@ static int fm_make(struct inode *inode, struct filemap **out)
 	if (!fm)
 		return -ENOMEM;
 	fm->inode = inode;
+	mutex_init(&fm->wb_mutex);
 	/* A write that ends after the look at the size sees the cache. */
 	vfs_pagecache_lock(inode);
 	down_read(&inode->i_data_sem);
@@ -651,14 +690,37 @@ out:
 	return ret;
 }
 
-void filemap_writeback(struct inode *inode)
+/*
+ * Linux folio_clear_dirty_for_io(): a page is taken first and loses its write
+ * permission after. A store before that is in what is written; one after it
+ * faults, and marks the page dirty again. The other way round, a store in
+ * between would be in a page that passes for clean.
+ */
+int filemap_writeback(struct inode *inode)
 {
-	if (!inode)
-		return;
-	mutex_lock(&inode->i_map_mutex);
-	if (fm_of(inode))
-		(void)fm_write_back(fm_of(inode));
-	mutex_unlock(&inode->i_map_mutex);
+	struct filemap *fm = inode ? READ_ONCE(inode->i_mapping) : NULL;
+	uint64_t first;
+	uint64_t count;
+	int ret = 0;
+
+	if (!fm)
+		return 0;
+	mutex_lock(&fm->wb_mutex);
+	count = fm_take_dirty(fm, &first);
+	if (count)
+	{
+		mapping_wrprotect_range(inode, first, count);
+		mutex_lock(&inode->i_map_mutex);
+		ret = fm_write_back(fm, FM_WRITEBACK);
+		mutex_unlock(&inode->i_map_mutex);
+	}
+	mutex_unlock(&fm->wb_mutex);
+	return ret;
+}
+
+uint64_t nr_dirty_file_pages(void)
+{
+	return READ_ONCE(filemap_dirty_pages);
 }
 
 /* A mapped file that sync @sync did not write yet, referenced, or NULL. */
@@ -690,7 +752,7 @@ void filemap_writeback_all(void)
 	last_sync++;
 	while ((inode = fm_next_to_sync(last_sync)) != NULL)
 	{
-		filemap_writeback(inode);
+		(void)filemap_writeback(inode);
 		iput(inode);
 	}
 	mutex_unlock(&sync_mutex);
@@ -734,7 +796,7 @@ void filemap_sync_read(struct inode *inode, void *buf, size_t done,
 	flags = ir0_spin_lock_irqsave(&filemap_lock);
 	fm = fm_of(inode);
 	/* Clean pages have what the file has. */
-	if (fm && fm->nr_dirty)
+	if (fm && (fm->nr_dirty || fm->nr_writeback))
 		fm_copy(fm, buf, done, (size_t)offset, 0);
 	ir0_spin_unlock_irqrestore(&filemap_lock, flags);
 }

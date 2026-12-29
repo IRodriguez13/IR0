@@ -85,11 +85,7 @@ long sys_mremap(void *addr, size_t old_len, size_t new_len, int flags,
 
 int sys_msync(void *addr, size_t len, int flags)
 {
-	mm_struct_t *mm = lock_current_mm();
-	int ret = mm_msync(addr, len, flags);
-
-	unlock_mm(mm);
-	return ret;
+	return mm_msync(addr, len, flags);
 }
 
 int sys_madvise(void *addr, size_t len, int advice)

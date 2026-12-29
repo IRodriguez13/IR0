@@ -112,7 +112,8 @@ int proc_meminfo_read(char *buf, size_t count)
 		       (unsigned long long)(global_node_page_state(NR_FILE_PAGES) * page_kb),
 		       (unsigned long long)(swap.totalswap_pages * page_kb),
 		       (unsigned long long)(swap.freeswap_pages * page_kb),
-		       (unsigned long long)(nr_dirty_buffer_pages() * page_kb),
+		       (unsigned long long)((nr_dirty_buffer_pages() + nr_dirty_file_pages()) *
+					    page_kb),
 		       (unsigned long long)(global_node_page_state(NR_SHMEM) * page_kb),
 		       (unsigned long long)((uint64_t)heap_used / BYTES_PER_KB));
 	if (len < 0)

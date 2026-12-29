@@ -442,13 +442,15 @@ long mm_mremap(uintptr_t addr, size_t old_len, size_t new_len, int flags,
 /*
  * msync(2) (Linux mm/msync.c): write back the shared file mappings in
  * [addr, addr + len) for MS_SYNC. The pages are the file for every reader, so
- * MS_ASYNC has nothing to do. A range with unmapped pages is ENOMEM.
+ * MS_ASYNC has nothing to do. A range with unmapped pages is ENOMEM. Takes
+ * mmap_lock, and not around the write: that takes those of who maps the file.
  */
 int mm_msync(void *addr, size_t len, int flags)
 {
 	uintptr_t start = (uintptr_t)addr;
 	uintptr_t end;
 	uintptr_t va;
+	mm_struct_t *mm;
 	int unmapped = 0;
 	int ret = 0;
 
@@ -471,9 +473,12 @@ int mm_msync(void *addr, size_t len, int flags)
 	if (!mm_user_range_mappable(process_get_current(), start, len))
 		return -ENOMEM;
 
+	mm = process_get_current()->mm;
+	mmap_write_lock(mm);
 	for (va = start; va < end;)
 	{
 		struct mmap_region *mr = find_vma(process_get_current(), va);
+		struct file *file;
 
 		if (!mr)
 		{
@@ -481,13 +486,19 @@ int mm_msync(void *addr, size_t len, int flags)
 			va += PAGE_SIZE_4KB;
 			continue;
 		}
-		if ((flags & MS_SYNC) && (mr->flags & MAP_SHARED) && mr->file &&
-		    mr->file->op->fsync)
-			ret = mr->file->op->fsync(mr->file);
+		va = (uintptr_t)mr->addr + mr->length;
+		if (!(flags & MS_SYNC) || !(mr->flags & MAP_SHARED) || !mr->file ||
+		    !mr->file->op->fsync)
+			continue;
+		file = get_file(mr->file);
+		mmap_write_unlock(mm);
+		ret = file->op->fsync(file);
+		fput(file);
 		if (ret != 0)
 			return ret;
-		va = (uintptr_t)mr->addr + mr->length;
+		mmap_write_lock(mm);
 	}
+	mmap_write_unlock(mm);
 	return unmapped ? -ENOMEM : 0;
 }
 

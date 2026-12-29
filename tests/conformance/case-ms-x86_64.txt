@@ -513,6 +513,7 @@ procfs_loadavg_runqueue 11700
 procfs_maps_whole 38
 procfs_meminfo_dirty_goes 1523
 procfs_meminfo_shmem 28
+procfs_meminfo_msync_cleans 400
 procfs_meminfo_read_stays 60
 procfs_meminfo_unmapped_goes 800
 procfs_meminfo_unmapped_stays 400

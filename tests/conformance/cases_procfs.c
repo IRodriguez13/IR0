@@ -865,6 +865,54 @@ int procfs_meminfo_read_stays(void)
 }
 
 /*
+ * What a mapping stored to is Dirty until msync(2), which leaves it clean and
+ * mapped; what is stored after that is not lost, be it while the next one runs.
+ */
+int procfs_meminfo_msync_cleans(void)
+{
+	const long size = 2 * 1024 * 1024;
+	volatile long *p;
+	long fd, a, i, pid, last = 0, dirty;
+	int status;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	OK(fd, conf_creat("dirtyme", ""));
+	EXPECT(S2(SYS_ftruncate, fd, size), 0);
+	S0(SYS_sync);
+	OK(a, S6(SYS_mmap, 0, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+	p = (volatile long *)a;
+	for (i = 0; i < size; i += 4096)
+		*(volatile char *)(a + i) = 1;
+	OK(dirty, meminfo("Dirty:"));
+	CHECK(dirty >= size / 1024);
+	EXPECT(S3(SYS_msync, a, size, MS_SYNC), 0);
+	OK(dirty, meminfo("Dirty:"));
+	rt_diag("dirty_kb_after_msync=", dirty);
+	CHECK(dirty < size / 1024 / 2);
+
+	/* One counts in the first page; the other writes it back all the time. */
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		for (i = 1; i <= 2000000; i++)
+			p[1] = i;
+		S1(SYS_exit, 0);
+	}
+	for (i = 0; i < 200; i++)
+		EXPECT(S3(SYS_msync, a, 4096, MS_SYNC), 0);
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT(status, 0);
+	EXPECT(S3(SYS_msync, a, 4096, MS_SYNC), 0);
+	EXPECT(S2(SYS_munmap, a, size), 0);
+	EXPECT(drop_caches("1"), 1);
+	EXPECT(S4(SYS_pread64, fd, &last, sizeof(last), sizeof(long)), (long)sizeof(last));
+	EXPECT(last, 2000000);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/*
  * Pages of files that nobody maps are memory to be had: a program gets more
  * than is free, with nobody killed.
  */

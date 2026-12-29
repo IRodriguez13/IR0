@@ -46,8 +46,11 @@ int generic_file_mmap(struct file *f, struct mmap_region *vma);
  */
 int filemap_read(struct inode *inode, struct iov_iter *to, off_t offset,
 		 size_t *done);
-/* Write the cache of @inode, if it has one, back to the file system. */
-void filemap_writeback(struct inode *inode);
+/*
+ * What mappings stored to @inode goes back to the file system: 0 or -errno. The
+ * caller holds no mmap_lock and no lock that is taken inside one.
+ */
+int filemap_writeback(struct inode *inode);
 void filemap_writeback_all(void);
 
 /*
@@ -68,5 +71,7 @@ void filemap_unmap_truncated(struct inode *inode, size_t length);
 void filemap_evict(struct inode *inode);
 /* Clean pages of files that nobody maps: memory that can be had at once. */
 uint64_t nr_idle_file_pages(void);
+/* Pages that mappings stored to and the files do not have. */
+uint64_t nr_dirty_file_pages(void);
 /* At boot: the pages above are given back when memory is short. */
 void filemap_init(void);

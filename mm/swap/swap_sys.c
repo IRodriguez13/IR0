@@ -36,7 +36,7 @@ static int swap_file_header(const char *path, struct ir0_swap_header_info *info)
 	rc = vfs_open(path, IR0_O_RDWR, 0, &file);
 	if (rc == 0)
 	{
-		filemap_writeback(file->inode);
+		(void)filemap_writeback(file->inode);
 		rc = vfs_pread(file, page, IR0_SWAP_PAGE_SIZE, 0);
 		vfs_close(file);
 		if (rc >= 0)
