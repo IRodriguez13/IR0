@@ -2776,3 +2776,220 @@ int drm_virtgpu_capset_race(void)
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
+
+/* The file @name of the connector directory @dir in @buf: its length. */
+static long connector_read(const char *dir, const char *name, char *buf, size_t cap)
+{
+	char path[96] = "/sys/class/drm/";
+	long fd;
+	long n;
+
+	rt_cat(path, sizeof(path), dir);
+	rt_cat(path, sizeof(path), "/");
+	rt_cat(path, sizeof(path), name);
+	fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC, 0);
+	if (fd < 0)
+		return fd;
+	n = S3(SYS_read, fd, buf, cap - 1);
+	S1(SYS_close, fd);
+	buf[n > 0 ? n : 0] = 0;
+	return n;
+}
+
+static int connector_is(const char *dir, const char *name, const char *want)
+{
+	char buf[256];
+
+	return connector_read(dir, name, buf, sizeof(buf)) > 0 && rt_streq(buf, want);
+}
+
+static long connector_force(const char *dir, const char *word)
+{
+	char path[96] = "/sys/class/drm/";
+	long fd;
+	long n;
+
+	rt_cat(path, sizeof(path), dir);
+	rt_cat(path, sizeof(path), "/status");
+	fd = S4(SYS_openat, AT_FDCWD, path, O_WRONLY | O_CLOEXEC, 0);
+	if (fd < 0)
+		return fd;
+	n = S3(SYS_write, fd, word, rt_strlen(word));
+	S1(SYS_close, fd);
+	return n;
+}
+
+/* What sysfs says of connector @id of card @card is what its ioctls say. */
+static int connector_same(long fd, int card, unsigned int id)
+{
+	struct drm_mode_get_connector conn = { 0 };
+	struct drm_mode_modeinfo modes[DRM_MODES];
+	char dir[32] = "card";
+	char text[32] = "";
+	static char want[4096];
+	static char got[4096];
+	char devt[16] = "226:";
+	unsigned int i;
+
+	conn.connector_id = id;
+	conn.count_modes = DRM_MODES;
+	conn.modes_ptr = (unsigned long)modes;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn), 0);
+	CHECK(conn.count_modes <= DRM_MODES);
+	EXPECT(conn.connector_type, 15 /* Virtual */);
+	rt_catn(dir, sizeof(dir), card);
+	rt_cat(dir, sizeof(dir), "-Virtual-");
+	rt_catn(dir, sizeof(dir), (long)conn.connector_type_id);
+
+	CHECK(connector_is(dir, "status", conn.connection == DRM_MODE_CONNECTED
+						  ? "connected\n" : "disconnected\n"));
+	CHECK(connector_is(dir, "enabled", conn.encoder_id ? "enabled\n" : "disabled\n"));
+	rt_catn(text, sizeof(text), (long)id);
+	rt_cat(text, sizeof(text), "\n");
+	CHECK(connector_is(dir, "connector_id", text));
+	want[0] = 0;
+	for (i = 0; i < conn.count_modes; i++)
+	{
+		rt_cat(want, sizeof(want), modes[i].name);
+		rt_cat(want, sizeof(want), "\n");
+	}
+	CHECK(connector_read(dir, "modes", got, sizeof(got)) >= 0);
+	CHECK(rt_streq(got, want));
+
+	/* udev's view: below its card, with a type of its own and no node. */
+	CHECK(connector_is(dir, "uevent", "DEVTYPE=drm_connector\n"));
+	EXPECT(connector_read(dir, "dev", got, sizeof(got)), -ENOENT);
+	rt_catn(devt, sizeof(devt), card);
+	rt_cat(devt, sizeof(devt), "\n");
+	CHECK(connector_is(dir, "device/dev", devt));
+	return CONF_PASS;
+}
+
+/* /sys/class/drm/card<N>-<connector> (Linux drm_sysfs.c) of every card. */
+int drm_connector_sysfs(void)
+{
+	int seen = 0;
+	int card;
+
+	for (card = 0; card < 4; card++)
+	{
+		struct drm_mode_card_res res = { 0 };
+		unsigned int crtcs[4], connectors[4], encoders[4];
+		char path[32] = "/dev/dri/card";
+		unsigned int i;
+		long fd;
+
+		rt_catn(path, sizeof(path), card);
+		fd = S4(SYS_openat, AT_FDCWD, path, O_RDWR | O_CLOEXEC, 0);
+		if (fd == -ENOENT)
+			continue;
+		CHECK(fd >= 0);
+		res.count_crtcs = res.count_connectors = res.count_encoders = 4;
+		res.crtc_id_ptr = (unsigned long)crtcs;
+		res.connector_id_ptr = (unsigned long)connectors;
+		res.encoder_id_ptr = (unsigned long)encoders;
+		EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
+		for (i = 0; i < res.count_connectors && i < 4; i++)
+		{
+			int rc = connector_same(fd, card, connectors[i]);
+
+			if (rc != CONF_PASS)
+				return rc;
+			seen++;
+		}
+		EXPECT(S1(SYS_close, fd), 0);
+	}
+	return seen ? CONF_PASS : CONF_TCONF;
+}
+
+static int connector_states(long fd, long nl, const char *dir)
+{
+	struct drm_mode_card_res res = { 0 };
+	struct drm_mode_get_connector conn = { 0 };
+	struct drm_mode_create_dumb create = { 0 };
+	struct drm_mode_fb_cmd fb = { 0 };
+	struct drm_mode_crtc set = { 0 };
+	struct drm_mode_modeinfo mode;
+	unsigned int crtcs[4], connectors[4], encoders[4];
+	char buf[64];
+
+	res.count_crtcs = res.count_connectors = res.count_encoders = 4;
+	res.crtc_id_ptr = (unsigned long)crtcs;
+	res.connector_id_ptr = (unsigned long)connectors;
+	res.encoder_id_ptr = (unsigned long)encoders;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
+	conn.connector_id = connectors[0];
+	EXPECT(drm_get_connector(fd, &conn, &mode), 0);
+
+	/* A CRTC on it or not. */
+	EXPECT(drm_crtc_off(fd, crtcs[0]), 0);
+	CHECK(connector_is(dir, "enabled", "disabled\n"));
+	CHECK(connector_is(dir, "dpms", "Off\n"));
+	create.width = mode.hdisplay;
+	create.height = mode.vdisplay;
+	create.bpp = 32;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CREATE_DUMB, &create), 0);
+	fb.width = mode.hdisplay;
+	fb.height = mode.vdisplay;
+	fb.pitch = create.pitch;
+	fb.bpp = 32;
+	fb.depth = 24;
+	fb.handle = create.handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ADDFB, &fb), 0);
+	set.crtc_id = crtcs[0];
+	set.fb_id = fb.fb_id;
+	set.set_connectors_ptr = (unsigned long)connectors;
+	set.count_connectors = 1;
+	set.mode = mode;
+	set.mode_valid = 1;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_SETCRTC, &set), 0);
+	CHECK(connector_is(dir, "enabled", "enabled\n"));
+	CHECK(connector_is(dir, "dpms", "On\n"));
+
+	/* status takes the word of the user, and says so to udev. */
+	EXPECT(connector_force(dir, "maybe"), -EINVAL);
+	EXPECT(connector_force(dir, "off\n"), 4);
+	CHECK(drm_wait_hotplug(nl));
+	CHECK(connector_is(dir, "status", "disconnected\n"));
+	EXPECT(connector_read(dir, "modes", buf, sizeof(buf)), 0);
+	conn.count_encoders = conn.count_props = 0;
+	EXPECT(drm_get_connector(fd, &conn, &mode), 0);
+	CHECK(conn.connection != DRM_MODE_CONNECTED && conn.count_modes == 0);
+	EXPECT(connector_force(dir, "on"), 2);
+	CHECK(drm_wait_hotplug(nl));
+	CHECK(connector_is(dir, "status", "connected\n"));
+	EXPECT(connector_force(dir, "detect"), 6);
+	CHECK(connector_is(dir, "status", "connected\n"));
+	conn.count_encoders = conn.count_props = 0;
+	EXPECT(drm_get_connector(fd, &conn, &mode), 0);
+	CHECK(conn.count_modes >= 1 && mode.hdisplay == set.mode.hdisplay);
+	return CONF_PASS;
+}
+
+/* The files of a connector follow what happens to it. */
+int drm_connector_sysfs_changes(void)
+{
+	struct
+	{
+		unsigned short family;
+		unsigned short pad;
+		unsigned int pid;
+		unsigned int groups;
+	} addr = { AF_NETLINK, 0, 0, UEVENT_KERNEL_GROUP };
+	const char *dir = "card0-Virtual-1";
+	long fd = S4(SYS_openat, AT_FDCWD, "/dev/dri/card0", O_RDWR | O_CLOEXEC, 0);
+	long nl;
+	int rc;
+
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	OK(nl, S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_KOBJECT_UEVENT_));
+	EXPECT(S3(SYS_bind, nl, &addr, sizeof(addr)), 0);
+	rc = connector_states(fd, nl, dir);
+	/* As it was, for the cases that follow. */
+	(void)connector_force(dir, "detect");
+	EXPECT(S1(SYS_close, nl), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return rc;
+}

@@ -19,6 +19,8 @@ drm_atomic_modeset 46
 drm_bochs_flush_rate 162
 drm_bochs_vga 39
 drm_card_version 15
+drm_connector_sysfs 40
+drm_connector_sysfs_changes 60
 drm_cursor 23
 drm_dumb_buffer 14
 drm_fbdev_emulation 315

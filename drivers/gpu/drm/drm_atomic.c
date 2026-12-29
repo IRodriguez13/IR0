@@ -721,8 +721,13 @@ void drm_atomic_commit(struct drm_atomic_state *state)
 
 	for (i = 0; i < c->num_connector; i++)
 	{
-		if (state->connector_set[i])
-			c->connectors[i]->state = state->connectors[i];
+		struct drm_connector *conn = c->connectors[i];
+
+		if (!state->connector_set[i])
+			continue;
+		if (conn->state.crtc && !state->connectors[i].crtc)
+			conn->dpms = DRM_MODE_DPMS_OFF;
+		conn->state = state->connectors[i];
 	}
 	for (i = 0; i < c->num_crtc; i++)
 	{
@@ -741,6 +746,15 @@ void drm_atomic_commit(struct drm_atomic_state *state)
 		drm_property_blob_get(state->crtcs[i].mode_blob);
 		crtc->state = state->crtcs[i];
 		drm_property_blob_put(state->dev, old_blob);
+	}
+	/* Linux drm_atomic_helper_update_legacy_modeset_state(). */
+	for (i = 0; i < c->num_connector; i++)
+	{
+		struct drm_connector *conn = c->connectors[i];
+
+		if (conn->state.crtc)
+			conn->dpms = conn->state.crtc->state.active ? DRM_MODE_DPMS_ON
+								    : DRM_MODE_DPMS_OFF;
 	}
 	for (i = 0; i < c->num_plane; i++)
 	{

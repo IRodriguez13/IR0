@@ -16,6 +16,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+struct class;
 struct mmap_region;
 
 #define DRM_FILE_MAX_HANDLES 64
@@ -85,6 +86,13 @@ int drm_mode_set_config(struct drm_crtc *crtc, struct drm_framebuffer *fb,
 void drm_client_restore(struct drm_device *dev);
 
 int drm_mode_config_props_init(struct drm_device *dev);
+
+/* /sys/class/drm, of the cards and their connectors. */
+extern struct class drm_class;
+/* cardN-<name> of every connector of @dev, once cardN is there. */
+void drm_sysfs_connectors_add(struct drm_device *dev);
+/* The user's word on @connector; a hotplug event if its status changed. */
+void drm_connector_force(struct drm_connector *connector, enum drm_connector_force force);
 
 void drm_crtc_vblank_init(struct drm_crtc *crtc);
 void drm_crtc_vblank_on(struct drm_crtc *crtc, const struct drm_display_mode *mode);

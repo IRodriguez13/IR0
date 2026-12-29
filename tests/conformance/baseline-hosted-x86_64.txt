@@ -39,6 +39,8 @@ drm_virtgpu_sync_merge TCONF  # hosted has no GPU
 drm_virtgpu_capset_race TCONF  # hosted has no GPU
 drm_bochs_vga TCONF  # hosted has no GPU
 drm_bochs_flush_rate TCONF  # hosted has no GPU
+drm_connector_sysfs TCONF  # hosted has no GPU
+drm_connector_sysfs_changes TCONF  # hosted has no GPU
 fs_sys_class_device_links TCONF  # hosted has no framebuffer
 net_tcp_echo_over_nic TCONF  # hosted has no NIC
 net_every_nic_answers TCONF  # hosted has no NIC

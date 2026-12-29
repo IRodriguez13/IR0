@@ -755,6 +755,7 @@ LIB_OBJS = \
     drivers/tty/vt/vt_ioctl.o \
     drivers/tty/tty_smoke.o \
     drivers/gpu/drm/drm_drv.o \
+    drivers/gpu/drm/drm_sysfs.o \
     drivers/gpu/drm/drm_ioctl.o \
     drivers/gpu/drm/drm_kms.o \
     drivers/gpu/drm/drm_gem.o \

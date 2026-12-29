@@ -17,6 +17,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+struct device;
 struct drm_clip_rect;
 struct drm_device;
 struct drm_file;
@@ -177,6 +178,14 @@ struct drm_encoder
 
 #define DRM_CONNECTOR_MAX_MODES 32
 
+/* What the user says of a connector, whatever the device says (Linux). */
+enum drm_connector_force
+{
+	DRM_FORCE_UNSPECIFIED,
+	DRM_FORCE_OFF,
+	DRM_FORCE_ON,
+};
+
 struct drm_connector
 {
 	struct drm_mode_object base;
@@ -190,6 +199,12 @@ struct drm_connector
 	unsigned int mode_count;
 	struct drm_connector_state state;
 	unsigned int index;
+	struct device *kdev;		/* /sys/class/drm/cardN-<name> */
+	int dpms;			/* DRM_MODE_DPMS_* */
+	/* status and mode_count are these two unless @force says otherwise. */
+	uint32_t probed_status;
+	unsigned int probed_count;
+	enum drm_connector_force force;
 };
 
 /*

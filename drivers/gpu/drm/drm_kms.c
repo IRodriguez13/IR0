@@ -138,6 +138,7 @@ int drm_output_init(struct drm_device *dev, struct drm_output *out,
 	out->connector.connector_type = DRM_MODE_CONNECTOR_VIRTUAL;
 	out->connector.connector_type_id = config->num_connector + 1;
 	out->connector.status = connector_status_disconnected;
+	out->connector.probed_status = connector_status_disconnected;
 	out->connector.encoder = &out->encoder;
 	out->connector.index = config->num_connector;
 	config->connectors[config->num_connector++] = &out->connector;
@@ -192,25 +193,6 @@ static void drm_cvt_mode(struct drm_display_mode *mode, uint32_t width,
 	snprintf(mode->name, sizeof(mode->name), "%ux%u", hdisplay, height);
 }
 
-void drm_connector_set_mode(struct drm_connector *connector, uint32_t width,
-			    uint32_t height)
-{
-	mutex_lock(&drm_modeset_lock);
-	if (!width || !height)
-	{
-		connector->status = connector_status_disconnected;
-		connector->mode_count = 0;
-	}
-	else
-	{
-		drm_cvt_mode(&connector->modes[0], width, height);
-		connector->modes[0].type |= DRM_MODE_TYPE_PREFERRED;
-		connector->mode_count = 1;
-		connector->status = connector_status_connected;
-	}
-	mutex_unlock(&drm_modeset_lock);
-}
-
 /* The sizes of the VESA DMT modes at 60 Hz, larger first as Linux sorts them. */
 static const struct
 {
@@ -227,23 +209,94 @@ static const struct
 _Static_assert(sizeof(drm_dmt_sizes) / sizeof(drm_dmt_sizes[0]) < DRM_CONNECTOR_MAX_MODES,
 	       "the preferred mode and every DMT size fit a connector");
 
-void drm_add_modes_noedid(struct drm_connector *connector)
+/*
+ * Add to the @count modes of @connector the sizes up to @width x @height, at
+ * 60 Hz. Returns how many it has.
+ */
+static unsigned int drm_add_dmt_modes(struct drm_connector *connector, unsigned int count,
+				      uint32_t width, uint32_t height)
 {
-	const struct drm_mode_config *config = &connector->dev->mode_config;
+	unsigned int first = count;
 	unsigned int i;
 
-	mutex_lock(&drm_modeset_lock);
-	for (i = 0; connector->mode_count && i < sizeof(drm_dmt_sizes) / sizeof(drm_dmt_sizes[0]); i++)
+	for (i = 0; i < sizeof(drm_dmt_sizes) / sizeof(drm_dmt_sizes[0]); i++)
 	{
 		uint32_t w = drm_dmt_sizes[i].width;
 		uint32_t h = drm_dmt_sizes[i].height;
 
-		if (w > config->max_width || h > config->max_height ||
-		    connector->mode_count == DRM_CONNECTOR_MAX_MODES ||
-		    (w == connector->modes[0].hdisplay && h == connector->modes[0].vdisplay))
+		if (w > width || h > height || count == DRM_CONNECTOR_MAX_MODES ||
+		    (first && w == connector->modes[0].hdisplay &&
+		     h == connector->modes[0].vdisplay))
 			continue;
-		drm_cvt_mode(&connector->modes[connector->mode_count++], w, h);
+		drm_cvt_mode(&connector->modes[count++], w, h);
 	}
+	return count;
+}
+
+/* What userspace sees of what the device said. drm_modeset_lock held. */
+static void drm_connector_update(struct drm_connector *connector)
+{
+	connector->status = connector->probed_status;
+	connector->mode_count = connector->probed_count;
+	if (connector->force == DRM_FORCE_OFF)
+	{
+		connector->status = connector_status_disconnected;
+		connector->mode_count = 0;
+	}
+	else if (connector->force == DRM_FORCE_ON)
+	{
+		connector->status = connector_status_connected;
+		/* Linux drm_helper_probe_single_connector_modes(). */
+		if (!connector->mode_count)
+			connector->mode_count = drm_add_dmt_modes(connector, 0, 1024, 768);
+	}
+}
+
+void drm_connector_force(struct drm_connector *connector, enum drm_connector_force force)
+{
+	uint32_t before;
+	bool changed;
+
+	mutex_lock(&drm_modeset_lock);
+	before = connector->status;
+	connector->force = force;
+	drm_connector_update(connector);
+	changed = connector->status != before;
+	mutex_unlock(&drm_modeset_lock);
+	if (changed)
+		(void)drm_sysfs_hotplug_event(connector->dev);
+}
+
+void drm_connector_set_mode(struct drm_connector *connector, uint32_t width,
+			    uint32_t height)
+{
+	mutex_lock(&drm_modeset_lock);
+	if (!width || !height)
+	{
+		connector->probed_status = connector_status_disconnected;
+		connector->probed_count = 0;
+	}
+	else
+	{
+		drm_cvt_mode(&connector->modes[0], width, height);
+		connector->modes[0].type |= DRM_MODE_TYPE_PREFERRED;
+		connector->probed_count = 1;
+		connector->probed_status = connector_status_connected;
+	}
+	drm_connector_update(connector);
+	mutex_unlock(&drm_modeset_lock);
+}
+
+void drm_add_modes_noedid(struct drm_connector *connector)
+{
+	const struct drm_mode_config *config = &connector->dev->mode_config;
+
+	mutex_lock(&drm_modeset_lock);
+	if (connector->probed_count)
+		connector->probed_count = drm_add_dmt_modes(connector, connector->probed_count,
+							    config->max_width,
+							    config->max_height);
+	drm_connector_update(connector);
 	mutex_unlock(&drm_modeset_lock);
 }
 
