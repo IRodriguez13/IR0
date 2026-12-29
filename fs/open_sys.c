@@ -11,31 +11,47 @@
 #include <ir0/capability.h>
 #include <ir0/cpu.h>
 #include <ir0/err.h>
+#include <ir0/dcache.h>
 #include <ir0/file.h>
+#include <ir0/fs_struct.h>
 #include <ir0/kmem.h>
 #include <ir0/path_user.h>
 #include <ir0/shmem.h>
 #include "pipe_file.h"
 
 
+int file_name_now(const struct file *f, char *buf, size_t size)
+{
+  const struct vfs_file *vf = file_vfs(f);
+  const char *name = file_path(f);
+  struct path path;
+  int len;
+
+  if (vf && vf->f_dentry)
+  {
+    if (d_is_dead(vf->f_dentry))
+      return -ENOENT;
+    path.mnt = vf->f_mnt;
+    path.dentry = vf->f_dentry;
+    len = d_absolute_path(&path, buf, size);
+    return len < 0 ? len : 0;
+  }
+  if (strlen(name) >= size)
+    return -ENAMETOOLONG;
+  strcpy(buf, name);
+  return 0;
+}
+
 /* The directory @dirfd names, as a resolved name (Linux path_init()). */
 static int fs_dirfd_base_path(int dirfd, char *base, size_t base_sz)
 {
   struct file *f __free(fput) = fget(dirfd);
-  const char *path;
-  stat_t st;
 
   if (!f)
     return -EBADF;
-  path = file_path(f);
-  if (path[0] != '/')
+  if (!file_vfs(f) || !file_vfs(f)->f_dentry)
     return -ENOTDIR;
-  if (vfs_stat(path, &st) != 0 || !S_ISDIR(st.st_mode))
-    return -ENOTDIR;
-  if (strlen(path) >= base_sz)
-    return -ENAMETOOLONG;
-  strcpy(base, path);
-  return 0;
+  return file_name_now(f, base, base_sz);
 }
 
 int ir0_user_name_at(int dirfd, const char *user_path, char *name, size_t size)
@@ -576,19 +592,14 @@ int64_t sys_openat(int dirfd, const char *pathname, int flags, mode_t mode)
 int fs_resolve_at_empty(int dirfd, char *resolved, size_t resolved_sz)
 {
   struct file *f __free(fput) = NULL;
-  const char *path;
 
   if (dirfd == IR0_AT_FDCWD)
     return ir0_resolve_user_path(".", resolved, resolved_sz);
 
   f = fget(dirfd);
-  path = f ? file_path(f) : "";
-  if (path[0] == '\0')
+  if (!f || file_path(f)[0] == '\0')
     return -EBADF;
-  if (strlen(path) >= resolved_sz)
-    return -ENAMETOOLONG;
-  strcpy(resolved, path);
-  return 0;
+  return file_name_now(f, resolved, resolved_sz);
 }
 
 /*

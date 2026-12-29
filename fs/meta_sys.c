@@ -9,6 +9,7 @@
 
 #include "fs_syscalls_internal.h"
 #include <ir0/file.h>
+#include <ir0/fs_struct.h>
 #include <ir0/inode.h>
 #include <ir0/path_user.h>
 #include <ir0/shmem.h>
@@ -566,11 +567,22 @@ int64_t sys_flock(int fd, int operation)
 int64_t sys_fchdir(int fd)
 {
   struct file *f __free(fput) = fget(fd);
+  struct vfs_file *vf = f ? file_vfs(f) : NULL;
+  struct path path;
+  stat_t st;
+  int rc;
 
   if (!f)
     return -EBADF;
-  if (file_path(f)[0] != '/')
+  if (!vf || !vf->f_dentry)
     return -ENOTDIR;
-  /* A kernel string: not sys_chdir(), which takes a user pointer. */
-  return ir0_chdir_resolved(file_path(f));
+  rc = inode_stat(vf->inode, &st);
+  if (rc != 0)
+    return rc;
+  if (inode_permission(vf->inode, ir0_current_cred(), &st, ACCESS_EXEC) != 0)
+    return -EACCES;
+  path.mnt = vf->f_mnt;
+  path.dentry = vf->f_dentry;
+  set_fs_pwd(&path);
+  return 0;
 }

@@ -1640,6 +1640,44 @@ int dir_getdents64_umount(void)
 	return CONF_PASS;
 }
 
+/* openat(2) and fchdir(2) of an open directory go to it, not to its old name. */
+int dir_openat_moved(void)
+{
+	char cwd[256];
+	char link[32];
+	struct stat st;
+	long dir;
+	long fd;
+	long n;
+
+	OK(dir, dir_with("om", "a"));
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "om", AT_FDCWD, "on"), 0);
+	OK(fd, S4(SYS_openat, dir, "a", O_RDONLY, 0));
+	EXPECT(S1(SYS_close, fd), 0);
+	/* Another directory takes the name. */
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "om", 0755), 0);
+	EXPECT(S4(SYS_newfstatat, dir, "a", &st, 0), 0);
+	EXPECT(S3(SYS_mkdirat, dir, "c", 0755), 0);
+	EXPECT(S4(SYS_faccessat, AT_FDCWD, "on/c", F_OK, 0), 0);
+	EXPECT(S3(SYS_unlinkat, dir, "c", AT_REMOVEDIR), 0);
+	EXPECT(S3(SYS_unlinkat, dir, "a", 0), 0);
+	link[0] = '\0';
+	rt_cat(link, sizeof(link), "/proc/self/fd/");
+	rt_catn(link, sizeof(link), dir);
+	n = S4(SYS_readlinkat, AT_FDCWD, link, cwd, sizeof(cwd));
+	CHECK(n > 3 && rt_memeq(cwd + n - 3, "/on", 3));
+	EXPECT(S1(SYS_fchdir, dir), 0);
+	n = S2(SYS_getcwd, cwd, sizeof(cwd));
+	CHECK(n > 4 && rt_memeq(cwd + n - 4, "/on", 4));
+	EXPECT(S1(SYS_chdir, ".."), 0);
+
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "on", AT_REMOVEDIR), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "on", 0755), 0);
+	EXPECT_ERR(S4(SYS_openat, dir, "x", O_RDWR | O_CREAT, 0600), ENOENT);
+	EXPECT(S1(SYS_close, dir), 0);
+	return CONF_PASS;
+}
+
 int dir_getdents64_not_dir(void)
 {
 	char buf[256];

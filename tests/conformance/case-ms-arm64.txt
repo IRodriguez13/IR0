@@ -18,6 +18,7 @@ dir_getdents64_umount 30
 dir_getdents64_not_dir 30
 dir_mkdir_rmdir 30
 dir_openat_dirfd 31
+dir_openat_moved 30
 drm_atomic_modeset 63
 drm_bochs_flush_rate 26
 drm_bochs_vga 27

@@ -1613,7 +1613,9 @@ int proc_pid_fd_link_target_read(char *buf, size_t count, pid_t pid, int fd_num)
 		return -ENOENT;
 
 	len = f->op->dname ? f->op->dname(f, buf, count) : -ENOENT;
-	if (len < 0 && file_path(f)[0] != '\0')
+	if (len < 0 && file_path(f)[0] == '/' && file_name_now(f, buf, count) == 0)
+		len = (int)strlen(buf);
+	else if (len < 0 && file_path(f)[0] != '\0')
 		len = snprintf(buf, count, "%s", file_path(f));
 	else if (len < 0)
 		len = snprintf(buf, count, "anon_inode:%s", f->op->name);

@@ -241,6 +241,11 @@ static inline int file_writable(const struct file *f)
 
 /* The name @f was opened by; empty for an anonymous file. */
 const char *file_path(const struct file *f);
+/*
+ * The name that leads to @f: of a directory the one it has now, -ENOENT once
+ * removed; of another file the one it was opened by.
+ */
+int file_name_now(const struct file *f, char *buf, size_t size);
 
 /*
  * lseek(2) for a class that keeps its position in @f->offset, over @size

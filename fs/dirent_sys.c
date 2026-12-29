@@ -8,8 +8,6 @@
  */
 
 #include "fs_syscalls_internal.h"
-#include <ir0/dcache.h>
-#include <ir0/fs_struct.h>
 
 /* Linux getdents (NR 78) — legacy filldir layout: d_type at reclen-1. */
 struct linux_dirent {
@@ -247,7 +245,6 @@ static int64_t getdents_scratch(struct file *f, void *dirent, size_t count,
   struct vfs_file *vf = file_vfs(f);
   struct vfs_dirent *entries;
   const char *dir_path = scr->resolved_dir;
-  struct path path;
   int entry_count;
   int cached = 0;
   int may_cache;
@@ -257,16 +254,12 @@ static int64_t getdents_scratch(struct file *f, void *dirent, size_t count,
 
   if (!vf || !vf->f_dentry)
     return -ENOTDIR;
-  if (d_is_dead(vf->f_dentry))
-    return -ENOENT;
-  rc = inode_stat(vf->inode, &st);
+  /* For the numbers that the backend does not give. */
+  rc = file_name_now(f, scr->resolved_dir, GETDENTS_RESOLVED_MAX);
   if (rc != 0)
     return rc;
-  /* The name it has now, for the numbers that the backend does not give. */
-  path.mnt = vf->f_mnt;
-  path.dentry = vf->f_dentry;
-  rc = d_absolute_path(&path, scr->resolved_dir, GETDENTS_RESOLVED_MAX);
-  if (rc < 0)
+  rc = inode_stat(vf->inode, &st);
+  if (rc != 0)
     return rc;
 
   /*
