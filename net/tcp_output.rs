@@ -264,17 +264,18 @@ pub fn retransmit_head(t: &mut Tcb, out: &mut Outbox<'_>) {
 /// Linux tcp_retransmit_timer() and tcp_probe_timer().
 pub fn timeout(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
     t.rexmit_at = None;
-    let unsent = t.tx.len() > t.nxt.wrapping_sub(t.tx_seq) as usize;
+    if t.wnd == 0 && t.synced() && (t.una.wrapping_sub(t.tx_seq) as usize) < t.tx.len() {
+        // A zero window: a segment that the peer has to answer, with its
+        // window, and that takes no sequence number (Linux
+        // tcp_xmit_probe_skb()). What was in flight goes again once it opens.
+        t.nxt = t.una;
+        t.rtt_sample = None;
+        segment(t, t.una.wrapping_sub(1), ACK, 0, 0, out);
+        t.rto = (t.rto * 2).min(RTO_MAX);
+        t.rexmit_at = Some(now.wrapping_add(t.rto));
+        return;
+    }
     if t.una == t.max_sent {
-        // Nothing in flight: probe a zero window with one byte.
-        if t.wnd == 0 && unsent && t.synced() {
-            let off = t.nxt.wrapping_sub(t.tx_seq) as usize;
-            if segment(t, t.nxt, ACK, off, 1, out) {
-                sent(t, t.nxt.wrapping_add(1), now);
-            }
-            t.rto = (t.rto * 2).min(RTO_MAX);
-            t.rexmit_at = Some(now.wrapping_add(t.rto));
-        }
         return;
     }
     // A peer that keeps a zero window is not lost.

@@ -693,6 +693,63 @@ static int tcp_small_window_test(struct net_device *dev, ip4_addr_t me)
 	return fails;
 }
 
+/*
+ * A window of zero is probed until it opens, however often the peer says
+ * that it is still closed: the segment that opens it can be lost.
+ */
+static int tcp_zero_window_test(struct net_device *dev, ip4_addr_t me)
+{
+	union sock_kaddr a;
+	struct socket *c;
+	uint8_t f[128];
+	uint32_t iss;
+	int fails = 0;
+	int k;
+	size_t n;
+
+	c = sock_new(SOCK_STREAM, 40002);
+	NC_CHECK(c != NULL);
+	if (!c)
+		return fails;
+	__builtin_memset(&a, 0, sizeof(a));
+	a.sin.sin_family = AF_INET;
+	a.sin.sin_port = htons(80);
+	a.sin.sin_addr = ADDR(10, 0, 2, 2);
+	NC_CHECK(c->ops->connect(c, &a, sizeof(a.sin), 1) == -115);
+	iss = get32(sent + 38);
+	peer_wnd = 0;
+	TCP_IN(80, 40002, 1000, iss + 1, 0x12, "", 0);
+	k = nsent;
+	NC_CHECK(sock_io(c, 1, "hello", 5, 0, 0, 0) == 5);
+	NC_CHECK(nsent == k);
+	for (int i = 0; i < 4; i++)
+	{
+		k = nsent;
+		rust_test_clock_advance(20000);
+		net_rx_drain();
+		NC_CHECK(nsent == k + 1);
+		TCP_IN(80, 40002, 1001, iss + 1, 0x10, "", 0);
+		NC_CHECK(nsent == k + 1);
+	}
+	/* Open: all of it, from the first byte. */
+	peer_wnd = 0xffff;
+	TCP_IN(80, 40002, 1001, iss + 1, 0x10, "", 0);
+	NC_CHECK(nsent == k + 2 && get32(sent + 38) == iss + 1);
+	NC_CHECK(get16(sent + 16) == 45 && __builtin_memcmp(sent + 54, "hello", 5) == 0);
+	/* Closed again with the FIN in flight: that takes no window. */
+	TCP_IN(80, 40002, 1001, iss + 6, 0x10, "", 0);
+	c->ops->release(c);
+	peer_wnd = 0;
+	TCP_IN(80, 40002, 1001, iss + 6, 0x10, "", 0);
+	k = nsent;
+	rust_test_clock_advance(130000);
+	net_rx_drain();
+	NC_CHECK(nsent == k + 1 && get32(sent + 38) == iss + 6 && sent[47] == 0x11);
+	TCP_IN(80, 40002, 1001, iss + 7, 0x04, "", 0);
+	peer_wnd = 0xffff;
+	return fails;
+}
+
 /* The gateway of the default route, 0 without one. */
 static int default_gw_cb(const struct ip_route_info *r, void *ctx)
 {
@@ -900,6 +957,7 @@ int rust_netcore_test(void)
 	NC_CHECK(net_send(&dev, 0x0800, bcast, big, 1501) < 0);
 	fails += tcp_test(&dev, cfg.local);
 	fails += tcp_small_window_test(&dev, cfg.local);
+	fails += tcp_zero_window_test(&dev, cfg.local);
 	/* ip=dhcp: DISCOVER from 0.0.0.0:68, then the lease is the address. */
 	{
 		struct inet_ifa_conf got;
