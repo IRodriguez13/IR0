@@ -402,6 +402,9 @@ static int vfs_open_file(const struct path *dir, const char *name, int flags,
         }
     }
     vfs_name_put(&n);
+    /* A name for O_PATH is no open. */
+    if (ret == 0 && !(flags & IR0_O_PATH))
+        fsnotify_file(f, IN_OPEN);
     if (ret == 0)
         *out = f;
     else if (f)
@@ -453,7 +456,10 @@ int vfs_open_exec(const struct path *dir, const char *name,
 	}
 	path_put(&file);
 	if (ret == 0)
+	{
+		fsnotify_file(f, IN_OPEN);
 		*out = f;
+	}
 	else if (f)
 		(void)vfs_close(f);
 	return ret;
@@ -760,7 +766,7 @@ int vfs_close(struct vfs_file *f)
 {
 	if (!f)
 		return -EBADF;
-	if (f->inode && !S_ISDIR(f->inode->i_mode))
+	if (f->inode && !(f->flags & IR0_O_PATH))
 		fsnotify_file(f, (f->flags & IR0_O_ACCMODE) == IR0_O_RDONLY ?
 					IN_CLOSE_NOWRITE :
 					IN_CLOSE_WRITE);

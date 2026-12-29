@@ -1004,3 +1004,4 @@ restart_select_after_stop 2712
 select_high_fds 3
 procfs_deleted_names 3
 procfs_sysctl_read_only 3
+notify_dir_open_close 4

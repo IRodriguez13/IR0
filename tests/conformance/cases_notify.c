@@ -271,3 +271,36 @@ int notify_wait(void)
 	OK(r, S3(SYS_unlinkat, AT_FDCWD, "nw", AT_REMOVEDIR));
 	return CONF_PASS;
 }
+
+/* A directory is opened and closed too; a name for O_PATH is not an open. */
+int notify_dir_open_close(void)
+{
+	struct notify_log log;
+	long root;
+	long fd;
+	long d;
+	long r;
+
+	OK(r, S3(SYS_mkdirat, AT_FDCWD, "no", 0755));
+	OK(r, S3(SYS_mkdirat, AT_FDCWD, "no/s", 0755));
+	OK(fd, S1(SYS_inotify_init1, IN_NONBLOCK));
+	OK(root, S3(SYS_inotify_add_watch, fd, "no",
+		    IN_OPEN | IN_CLOSE_NOWRITE | IN_CLOSE_WRITE));
+	OK(d, S4(SYS_openat, AT_FDCWD, "no/s", O_RDONLY | O_DIRECTORY, 0));
+	EXPECT(S1(SYS_close, d), 0);
+	OK(d, S4(SYS_openat, AT_FDCWD, "no", O_RDONLY | O_DIRECTORY, 0));
+	EXPECT(S1(SYS_close, d), 0);
+	OK(d, S4(SYS_openat, AT_FDCWD, "no/s", O_PATH, 0));
+	EXPECT(S1(SYS_close, d), 0);
+	OK(r, notify_drain(fd, &log));
+	rt_diag("events", log.n);
+	CHECK(log.n == 4);
+	CHECK(notify_is(&log, 0, IN_OPEN | IN_ISDIR, "s"));
+	CHECK(notify_is(&log, 1, IN_CLOSE_NOWRITE | IN_ISDIR, "s"));
+	CHECK(notify_is(&log, 2, IN_OPEN | IN_ISDIR, ""));
+	CHECK(notify_is(&log, 3, IN_CLOSE_NOWRITE | IN_ISDIR, ""));
+	EXPECT(S1(SYS_close, fd), 0);
+	OK(r, S3(SYS_unlinkat, AT_FDCWD, "no/s", AT_REMOVEDIR));
+	OK(r, S3(SYS_unlinkat, AT_FDCWD, "no", AT_REMOVEDIR));
+	return CONF_PASS;
+}
