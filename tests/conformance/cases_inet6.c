@@ -1691,6 +1691,47 @@ int inet6_raw_icmpv6(void)
 	return CONF_PASS;
 }
 
+/*
+ * What a raw socket sends by lo carries the checksum its caller wrote: a
+ * wrong one drops the datagram there too, as only a segment whose checksum
+ * the kernel itself left undone (CHECKSUM_PARTIAL) goes unchecked. Privileged.
+ */
+int inet6_lo_raw_bad_checksum(void)
+{
+	struct sockaddr_in6 to = lo6(0);
+	struct sockaddr_in6 port = lo6(0);
+	uint8_t dg[8 + 4] = { 0x0f, 0xa0 };
+	uint8_t got[64];
+	uint16_t sum;
+	long raw;
+	long udp;
+
+	OK(udp, S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0));
+	EXPECT(S3(SYS_bind, udp, &port, sizeof(port)), 0);
+	EXPECT(name6(udp, &port, 0), 0);
+	OK(raw, S3(SYS_socket, AF_INET6, SOCK_RAW, IPPROTO_UDP));
+	rt_copy(dg + 2, &port.sin6_port, 2);
+	dg[5] = sizeof(dg);
+	rt_copy(dg + 8, "bad!", 4);
+	sum = (uint16_t)(csum6_lo(IPPROTO_UDP, dg, sizeof(dg)) ^ 0x0101);
+	dg[6] = (uint8_t)(sum >> 8);
+	dg[7] = (uint8_t)sum;
+	EXPECT(S6(SYS_sendto, raw, dg, sizeof(dg), 0, &to, sizeof(to)), (long)sizeof(dg));
+	dg[6] = 0;
+	dg[7] = 0;
+	rt_copy(dg + 8, "good", 4);
+	sum = csum6_lo(IPPROTO_UDP, dg, sizeof(dg));
+	dg[6] = (uint8_t)(sum >> 8);
+	dg[7] = (uint8_t)sum;
+	EXPECT(S6(SYS_sendto, raw, dg, sizeof(dg), 0, &to, sizeof(to)), (long)sizeof(dg));
+	EXPECT(recv_wait(udp, got, sizeof(got)), 4);
+	CHECK(rt_memeq(got, "good", 4));
+	EXPECT(S6(SYS_recvfrom, udp, got, sizeof(got), MSG_DONTWAIT, 0, 0), -EAGAIN);
+	EXPECT(S1(SYS_close, raw), 0);
+	EXPECT(S1(SYS_close, udp), 0);
+	return CONF_PASS;
+}
+
 #define IPV6_DONTFRAG_ 62
 #define IPV6_MTU_DISCOVER_ 23
 #define IPV6_PMTUDISC_DONT_ 0
