@@ -489,6 +489,9 @@ static uint16_t tcp_sum(const uint8_t *seg, size_t len, ip4_addr_t src,
 	return (uint16_t)~sum;
 }
 
+/* The window that the peer's segments announce. */
+static uint16_t peer_wnd = 0xffff;
+
 /* A TCP segment from 10.0.2.2:@sport to @dst:@dport. */
 static size_t tcp_frame(uint8_t *f, ip4_addr_t dst, uint16_t sport,
 			uint16_t dport, uint32_t seq, uint32_t ack, uint8_t flags,
@@ -514,7 +517,8 @@ static size_t tcp_frame(uint8_t *f, ip4_addr_t dst, uint16_t sport,
 	put32(t + 8, ack);
 	t[12] = 5 << 4;
 	t[13] = flags;
-	t[14] = t[15] = 0xff;
+	t[14] = peer_wnd >> 8;
+	t[15] = peer_wnd & 0xff;
 	__builtin_memcpy(t + 20, data, dlen);
 	sum = tcp_sum(t, 20 + dlen, ADDR(10, 0, 2, 2), dst);
 	t[16] = sum >> 8;
@@ -639,6 +643,53 @@ static int tcp_test(struct net_device *dev, ip4_addr_t me)
 	k = nsent;
 	TCP_IN(5556, 9999, 500, 0, 0x02, "", 0);
 	NC_CHECK(nsent == k + 1 && sent[47] == 0x14 && get32(sent + 42) == 501);
+	return fails;
+}
+
+/*
+ * A peer whose window takes less than a segment, with more and a FIN to
+ * send: a fast retransmit sends what was sent, and nothing that was not.
+ */
+static int tcp_small_window_test(struct net_device *dev, ip4_addr_t me)
+{
+	union sock_kaddr a;
+	struct socket *c;
+	uint8_t f[128];
+	uint32_t iss;
+	int fails = 0;
+	int k;
+	size_t n;
+
+	c = sock_new(SOCK_STREAM, 40001);
+	NC_CHECK(c != NULL);
+	if (!c)
+		return fails;
+	__builtin_memset(&a, 0, sizeof(a));
+	a.sin.sin_family = AF_INET;
+	a.sin.sin_port = htons(80);
+	a.sin.sin_addr = ADDR(10, 0, 2, 2);
+	NC_CHECK(c->ops->connect(c, &a, sizeof(a.sin), 1) == -115);
+	iss = get32(sent + 38);
+	peer_wnd = 10;
+	TCP_IN(80, 40001, 1000, iss + 1, 0x12, "", 0);
+	NC_CHECK(sock_io(c, 1, "0123456789abcdefghijklmnopqrst", 30, 0, 0, 0) == 30);
+	NC_CHECK(get16(sent + 16) == 40 + 10);
+	c->ops->release(c);
+	/* 10 in flight, 20 and the FIN wait: the 10 again. */
+	k = nsent;
+	for (int i = 0; i < 3; i++)
+		TCP_IN(80, 40001, 1001, iss + 1, 0x10, "", 0);
+	NC_CHECK(nsent == k + 1 && get32(sent + 38) == iss + 1);
+	NC_CHECK(get16(sent + 16) == 40 + 10 && !(sent[47] & 1));
+	/* The window opens: the rest, then the FIN. */
+	peer_wnd = 0xffff;
+	TCP_IN(80, 40001, 1001, iss + 11, 0x10, "", 0);
+	NC_CHECK(nsent == k + 3 && get32(sent + 38) == iss + 31 && sent[47] == 0x11);
+	/* Only the FIN in flight: it goes again too. */
+	for (int i = 0; i < 4; i++)
+		TCP_IN(80, 40001, 1001, iss + 31, 0x10, "", 0);
+	NC_CHECK(nsent == k + 4 && get32(sent + 38) == iss + 31 && sent[47] == 0x11);
+	TCP_IN(80, 40001, 1001, iss + 32, 0x04, "", 0);
 	return fails;
 }
 
@@ -848,6 +899,7 @@ int rust_netcore_test(void)
 	NC_CHECK(__builtin_memcmp(sent, want, sizeof(want)) == 0);
 	NC_CHECK(net_send(&dev, 0x0800, bcast, big, 1501) < 0);
 	fails += tcp_test(&dev, cfg.local);
+	fails += tcp_small_window_test(&dev, cfg.local);
 	/* ip=dhcp: DISCOVER from 0.0.0.0:68, then the lease is the address. */
 	{
 		struct inet_ifa_conf got;

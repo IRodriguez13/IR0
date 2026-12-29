@@ -252,7 +252,9 @@ pub fn retransmit_head(t: &mut Tcb, out: &mut Outbox<'_>) {
     t.rtt_sample = None;
     let off = t.una.wrapping_sub(t.tx_seq) as usize;
     if off < t.tx.len() {
-        let n = (t.mss as usize).min(t.tx.len() - off);
+        // Only what was sent: the ACK of a byte past max_sent is refused.
+        let flight = t.max_sent.wrapping_sub(t.una) as usize;
+        let n = (t.mss as usize).min(t.tx.len() - off).min(flight);
         segment(t, t.una, ACK, off, n, out);
     } else if t.fin_queued && t.una == t.fin_seq() {
         segment(t, t.una, FIN | ACK, 0, 0, out);
