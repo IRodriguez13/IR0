@@ -96,6 +96,9 @@ uint64_t mm_pte_mapping_flags(uint64_t e);
 void mm_pte_mark_cow(uint64_t *e);
 /* No more writes through *@e, every other bit kept (Linux pte_wrprotect()). */
 void mm_pte_wrprotect(uint64_t *e);
+/* Leaf @e with its accessed bit set, or clear (Linux pte_mkyoung(), pte_mkold()). */
+uint64_t mm_pte_mkyoung(uint64_t e);
+uint64_t mm_pte_mkold(uint64_t e);
 
 /*
  * One read of *@e that the compiler neither splits nor repeats (Linux
@@ -131,6 +134,12 @@ static inline int pte_write(uint64_t e)
 static inline int pte_cow(uint64_t e)
 {
 	return (mm_pte_mapping_flags(e) & IR0_MM_MAP_COW) != 0;
+}
+
+/* Accessed since the bit was last cleared. */
+static inline int pte_young(uint64_t e)
+{
+	return (mm_pte_mapping_flags(e) & IR0_MM_MAP_ACCESSED) != 0;
 }
 
 static inline int pte_protnone(uint64_t e)

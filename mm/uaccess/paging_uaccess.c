@@ -163,6 +163,8 @@ static int paging_resolve_user_page(address_space_root_t root, uintptr_t page,
 		if (!uaccess_pte_ok(pte, write))
 			return -EFAULT;
 	}
+	/* As the program's own access would. */
+	ptep_set_young(pte);
 	*phys_out = paging_entry_pfn(*pte);
 	return 0;
 }

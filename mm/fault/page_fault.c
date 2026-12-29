@@ -75,7 +75,7 @@ static int pf_user_spurious(const struct page_fault_info *info, process_t *p,
 	uint64_t *pte;
 
 	pte = paging_get_pte(process_pgd(p), page);
-	if (!pte || !pte_user(*pte) || pte_protnone(*pte) ||
+	if (!pte || !pte_user(*pte) || pte_protnone(*pte) || !pte_young(*pte) ||
 	    (info->write && !pte_write(*pte)) ||
 	    (info->exec && !mm_pte_executable(*pte)))
 		return 0;

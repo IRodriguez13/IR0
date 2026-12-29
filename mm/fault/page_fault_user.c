@@ -258,6 +258,9 @@ static enum pf_result do_handle_mm_fault(process_t *p, uintptr_t addr,
 	 * page_table_lock before anything is installed.
 	 */
 	entry = pte ? ptep_get(pte) : 0;
+	/* Reclaim made it old, and this CPU does not mark it by itself. */
+	if (pte_user(entry) && !pte_young(entry))
+		ptep_set_young(pte);
 	/* Mapped by another thread's fault since this one was taken (Linux spurious fault). */
 	if (pte_user(entry) && !pte_protnone(entry) &&
 	    (!(access & PF_ACCESS_WRITE) || pte_write(entry)) &&

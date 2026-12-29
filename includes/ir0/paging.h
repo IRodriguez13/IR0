@@ -145,12 +145,22 @@ uint64_t *paging_get_pte(address_space_root_t root, uintptr_t vaddr);
  */
 int unmap_page_in_directory(address_space_root_t root, uintptr_t virt_addr);
 
+/* The first address at or after @va with a leaf table; 0 past the top. */
+uintptr_t paging_next_leaf_table(address_space_root_t root, uintptr_t va);
+
+/*
+ * The accessed bit of leaf @pte, that its CPU sets on its own or by a fault
+ * (Linux ptep_test_and_clear_young()). Atomic against that and against whoever
+ * holds page_table_lock; the mmap_lock is held. The TLB is not flushed: a page
+ * can pass for unused as long as its entry stays there, which is not long.
+ */
+void ptep_set_young(uint64_t *pte);
+int ptep_test_and_clear_young(uint64_t *pte);
+
 /*
  * Unmap every user page (present or swapped out) in [@start, @end) of @root,
  * skipping unmapped subtrees. Holes are not an error (munmap(2)).
  */
-/* The first address at or after @va with a leaf table; 0 past the top. */
-uintptr_t paging_next_leaf_table(address_space_root_t root, uintptr_t va);
 void unmap_user_region_in_directory(address_space_root_t root, uintptr_t start,
 				    uintptr_t end);
 

@@ -345,6 +345,17 @@ void mm_pte_wrprotect(uint64_t *e)
 		*e &= ~PTE_W;
 }
 
+/* With A clear the next access faults, and the handler sets it. */
+uint64_t mm_pte_mkyoung(uint64_t e)
+{
+	return e | PTE_A;
+}
+
+uint64_t mm_pte_mkold(uint64_t e)
+{
+	return e & ~PTE_A;
+}
+
 uint64_t mm_make_table_pte(uintptr_t phys, int user)
 {
 	(void)user;

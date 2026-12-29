@@ -16,6 +16,7 @@
 #include <ir0/paging.h>
 #include "paging_internal.h"
 #include <string.h>
+#include <ir0/atomic.h>
 #include <ir0/cacheflush.h>
 #include <ir0/pmm.h>
 #include <ir0/tlb_sync.h>
@@ -728,6 +729,26 @@ int unmap_page_in_directory(address_space_root_t root, uintptr_t virt_addr)
 	const uintptr_t page = virt_addr & (uintptr_t)PAGE_FRAME_MASK;
 
 	return unmap_range(root, page, page + PAGE_SIZE_4KB, 0) ? 0 : -1;
+}
+
+void ptep_set_young(uint64_t *pte)
+{
+	uint64_t old = ptep_get(pte);
+
+	/* Changed meanwhile, it is not the entry that was used. */
+	if (mm_pte_present(old) && !pte_young(old))
+		(void)cmpxchg(pte, old, mm_pte_mkyoung(old));
+}
+
+int ptep_test_and_clear_young(uint64_t *pte)
+{
+	uint64_t old = ptep_get(pte);
+
+	if (!mm_pte_present(old) || !pte_young(old))
+		return 0;
+	/* It fails when the CPU marks the page dirty now: it is in use. */
+	(void)cmpxchg(pte, old, mm_pte_mkold(old));
+	return 1;
 }
 
 /*

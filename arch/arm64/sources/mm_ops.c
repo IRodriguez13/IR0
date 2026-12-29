@@ -232,6 +232,20 @@ void mm_pte_wrprotect(uint64_t *e)
 		*e |= A64_PTE_AP_RO;
 }
 
+/*
+ * AF (DDI 0487 D8.5.1): an access through an entry without it takes an Access
+ * flag fault, whose handler sets it, unless the walker does (FEAT_HAFDBS).
+ */
+uint64_t mm_pte_mkyoung(uint64_t e)
+{
+	return e | A64_PTE_AF;
+}
+
+uint64_t mm_pte_mkold(uint64_t e)
+{
+	return e & ~A64_PTE_AF;
+}
+
 uint64_t mm_make_table_pte(uintptr_t phys, int user)
 {
 	uint64_t e = ((uint64_t)phys & A64_PTE_PFN_MASK) | A64_PTE_VALID | A64_PTE_TABLE;

@@ -122,6 +122,16 @@ void mm_pte_wrprotect(uint64_t *e)
 		*e &= ~(uint64_t)IR0_MM_MAP_WRITE;
 }
 
+uint64_t mm_pte_mkyoung(uint64_t e)
+{
+	return e | IR0_MM_MAP_ACCESSED;
+}
+
+uint64_t mm_pte_mkold(uint64_t e)
+{
+	return e & ~(uint64_t)IR0_MM_MAP_ACCESSED;
+}
+
 uint64_t mm_make_table_pte(uintptr_t phys, int user)
 {
 	uint64_t e = ((uint64_t)phys & X86_PTE_PFN_MASK) | X86_PTE_PRESENT | X86_PTE_RW;
