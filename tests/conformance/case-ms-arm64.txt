@@ -658,6 +658,7 @@ smp_name_storm 495
 smp_open_against_mknod 830
 fs_search_revoked 60
 fs_acl_refuses 40
+fs_acl_grants 35
 smp_log_lines_whole 400
 smp_lookup_storm 1100
 smp_out_of_memory 1533

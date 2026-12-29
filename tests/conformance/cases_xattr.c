@@ -273,3 +273,70 @@ int fs_acl_refuses(void)
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "acl", AT_REMOVEDIR), 0);
 	return CONF_PASS;
 }
+
+/* What user 1000 does not get, one bit for each thing the ACL gives. */
+static int acl_user_lacks(void)
+{
+	static char names[1024];
+	int lacks = 0;
+	int found = 0;
+	long at;
+	long fd;
+	long n;
+
+	if (S2(SYS_setgroups, 0, 0) != 0 || S3(SYS_setresgid, 1000, 1000, 1000) != 0 ||
+	    S3(SYS_setresuid, 1000, 1000, 1000) != 0)
+		return 255;
+	fd = S4(SYS_openat, AT_FDCWD, "acl/dir", O_RDONLY | O_DIRECTORY, 0);
+	if (fd < 0)
+		lacks |= 1;
+	n = S3(SYS_getdents64, fd, names, sizeof(names));
+	/* struct linux_dirent64: ino, off, reclen, type, name. */
+	for (at = 0; at < n; at += *(unsigned short *)(names + at + 16))
+		found |= names[at + 19] == 'i' && names[at + 20] == '\0';
+	if (!found)
+		lacks |= 2;
+	if (S5(SYS_linkat, AT_FDCWD, "acl/file", AT_FDCWD, "acl/out/link", 0) != 0)
+		lacks |= 4;
+	return lacks;
+}
+
+/* The mode gives nothing to anyone but root, the ACL all to user 1000. */
+int fs_acl_grants(void)
+{
+	struct acl_blob acl;
+	struct stat st;
+	int status = 0;
+	long pid;
+	long fd;
+	int i;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "acl", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "acl", "tmpfs", 0, 0), 0);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "acl", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "acl/out", 0777), 0);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "acl/out", 0777), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "acl/dir", 0700), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "acl/dir/i", O_RDWR | O_CREAT, 0600));
+	EXPECT(S1(SYS_close, fd), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "acl/file", O_RDWR | O_CREAT, 0600));
+	EXPECT(S1(SYS_close, fd), 0);
+	acl_fill(&acl, 1000);
+	for (i = 0; i < 5; i++)
+		acl.e[i].perm = i == 2 || i == 4 ? 0 : 7;
+	EXPECT(S5(SYS_setxattr, "acl/dir", "system.posix_acl_access",
+		  &acl, (long)sizeof(acl), 0), 0);
+	EXPECT(S5(SYS_setxattr, "acl/file", "system.posix_acl_access",
+		  &acl, (long)sizeof(acl), 0), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(acl_user_lacks());
+	EXPECT(conf_child_status(pid, &status, 5000), pid);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "acl/file", &st, 0), 0);
+	EXPECT(st.st_nlink, 2);
+	EXPECT(S2(SYS_umount2, "acl", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "acl", AT_REMOVEDIR), 0);
+	return CONF_PASS;
+}
