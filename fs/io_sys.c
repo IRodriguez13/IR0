@@ -33,6 +33,7 @@
 #include <ir0/spinlock.h>
 #include <ir0/shmem.h>
 #include <ir0/timekeeping.h>
+#include <limits.h>
 
 /* Linux SEEK_MAX: whence values lseek(2) knows (SEEK_SET .. SEEK_HOLE). */
 #define LSEEK_WHENCE_MAX 4
@@ -440,6 +441,13 @@ void io_temp_sigmask_end(int applied, uint64_t saved_mask, int64_t ret)
   set_current_blocked(saved_mask);
 }
 
+int io_timeout_ms(const struct timespec *ts)
+{
+  if (ts->tv_sec >= INT_MAX / 1000)
+    return INT_MAX;
+  return (int)(ts->tv_sec * 1000 + (ts->tv_nsec + 999999L) / 1000000L);
+}
+
 int64_t sys_ppoll(struct pollfd *user_fds, unsigned int nfds,
 		  const struct timespec *timeout, const sigset_t *sigmask,
 		  size_t sigsetsize)
@@ -459,11 +467,7 @@ int64_t sys_ppoll(struct pollfd *user_fds, unsigned int nfds,
       return -EFAULT;
     if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000L)
       return -EINVAL;
-    if (ts.tv_sec > 2147483)
-      timeout_ms = 2147483647;
-    else
-      timeout_ms = (int)(ts.tv_sec * 1000 +
-			 (ts.tv_nsec + 999999L) / 1000000L);
+    timeout_ms = io_timeout_ms(&ts);
   }
 
   rc = io_temp_sigmask_begin(sigmask, sigsetsize, &mask_applied, &saved_mask);
@@ -475,6 +479,15 @@ int64_t sys_ppoll(struct pollfd *user_fds, unsigned int nfds,
   return ret;
 }
 
+
+/*
+ * The bytes of a set of @nfds descriptors, whole longs (Linux FDS_BYTES()):
+ * the program may have no more than that.
+ */
+static size_t fd_set_bytes(int nfds)
+{
+  return ((size_t)nfds + IR0_NFDBITS - 1) / IR0_NFDBITS * sizeof(ir0_fd_mask);
+}
 
 /**
  * io_select_timeout_ms - select(2) core with kernel timeout_ms.
@@ -488,6 +501,7 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
   fd_set ke;
   struct pollfd *pfds __free(kfree) = NULL;
   unsigned int npoll = 0;
+  size_t bytes;
   uint64_t expire;
   int ready;
   unsigned int i;
@@ -503,59 +517,17 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
    */
   if (nfds < 0 || nfds > IR0_FD_SETSIZE)
     return -EINVAL;
-  if (!user_r && !user_w && !user_e && !has_timeout)
-    return -EINVAL;
   if (!has_timeout)
     timeout_ms = -1;
+  bytes = fd_set_bytes(nfds);
 
   IR0_FD_ZERO(&kr);
   IR0_FD_ZERO(&kw);
   IR0_FD_ZERO(&ke);
-
-  if (user_r)
-  {
-    if (copy_from_user(&kr, user_r, sizeof(fd_set)) != 0)
-      return -EFAULT;
-  }
-  if (user_w)
-  {
-    if (copy_from_user(&kw, user_w, sizeof(fd_set)) != 0)
-      return -EFAULT;
-  }
-  if (user_e)
-  {
-    if (copy_from_user(&ke, user_e, sizeof(fd_set)) != 0)
-      return -EFAULT;
-  }
-
-  if (nfds == 0)
-  {
-    if (!has_timeout)
-      return -EINVAL;
-    if (timeout_ms == 0)
-      return 0;
-    if (timeout_ms < 0)
-    {
-      for (;;)
-      {
-        int64_t ret = syscall_sleep_ms_locked(1000);
-
-        if (ret < 0)
-          return ret == -ERESTARTSYS ? -EINTR : ret;
-        if (signal_pending(process_get_current()))
-          return -EINTR;
-      }
-    }
-    {
-      int64_t slept = syscall_sleep_ms_locked((uint64_t)timeout_ms);
-
-      if (slept < 0)
-        return slept == -ERESTARTSYS ? -EINTR : slept;
-      if (signal_pending(process_get_current()))
-        return -EINTR;
-      return 0;
-    }
-  }
+  if ((user_r && copy_from_user(&kr, user_r, bytes) != 0) ||
+      (user_w && copy_from_user(&kw, user_w, bytes) != 0) ||
+      (user_e && copy_from_user(&ke, user_e, bytes) != 0))
+    return -EFAULT;
 
   for (fd = 0; fd < nfds; fd++)
   {
@@ -665,11 +637,11 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
     }
   }
 
-  if (user_r && copy_to_user(user_r, &kr, sizeof(fd_set)) != 0)
+  if (user_r && copy_to_user(user_r, &kr, bytes) != 0)
     return -EFAULT;
-  if (user_w && copy_to_user(user_w, &kw, sizeof(fd_set)) != 0)
+  if (user_w && copy_to_user(user_w, &kw, bytes) != 0)
     return -EFAULT;
-  if (user_e && copy_to_user(user_e, &ke, sizeof(fd_set)) != 0)
+  if (user_e && copy_to_user(user_e, &ke, bytes) != 0)
     return -EFAULT;
 
   return (int64_t)ready;
@@ -682,6 +654,7 @@ int64_t sys_select(int nfds, fd_set *user_r, fd_set *user_w, fd_set *user_e,
                    struct timeval *user_tv)
 {
   struct timeval tv;
+  struct timespec ts;
   int timeout_ms = -1;
   int has_timeout = 0;
   uint64_t start_ms = 0;
@@ -691,9 +664,14 @@ int64_t sys_select(int nfds, fd_set *user_r, fd_set *user_w, fd_set *user_e,
   {
     if (copy_from_user(&tv, user_tv, sizeof(tv)) != 0)
       return -EFAULT;
-    if (tv.tv_sec < 0 || tv.tv_usec < 0 || tv.tv_usec >= 1000000)
+    /* Linux kern_select(): the microseconds may be more than a second. */
+    if (tv.tv_sec < 0 || tv.tv_usec < 0)
       return -EINVAL;
-    timeout_ms = (int)(tv.tv_sec * 1000 + tv.tv_usec / 1000);
+    ts.tv_sec = tv.tv_sec + tv.tv_usec / 1000000;
+    ts.tv_nsec = tv.tv_usec % 1000000 * 1000;
+    if (ts.tv_sec < 0)
+      return -EINVAL;
+    timeout_ms = io_timeout_ms(&ts);
     has_timeout = 1;
     start_ms = clock_get_uptime_milliseconds();
   }

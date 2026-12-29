@@ -15,10 +15,13 @@
 #include "conf.h"
 
 #include <sys/eventfd.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <poll.h>
 #include <sys/epoll.h>
 #include <sys/select.h>
+#include <signal.h>
+#include <sys/time.h>
 #include <sys/socket.h>
 #include <sys/signalfd.h>
 #include <sys/timerfd.h>
@@ -222,6 +225,57 @@ int select_pipe_hup_ebadf(void)
 	FD_ZERO(&rd);
 	FD_SET(fd[0], &rd);
 	EXPECT_ERR(S6(SYS_pselect6, fd[0] + 1, &rd, 0, 0, &ts, 0), EBADF);
+	return CONF_PASS;
+}
+
+static void select_alarm(int sig)
+{
+	(void)sig;
+}
+
+/*
+ * select waits for a signal without sets, and with a time whose
+ * milliseconds are more than an int holds.
+ */
+int select_long_waits(void)
+{
+	struct itimerval soon = { { 0, 0 }, { 0, 30000 } };
+	struct timespec ts = { 4294967, 296000000 };	/* 1 << 32 ms */
+
+	EXPECT(rt_sigaction(SIGALRM, select_alarm, 0, 0), 0);
+	EXPECT(S3(SYS_setitimer, ITIMER_REAL, &soon, 0), 0);
+	EXPECT_ERR(S6(SYS_pselect6, 0, 0, 0, 0, 0, 0), EINTR);
+	EXPECT(S3(SYS_setitimer, ITIMER_REAL, &soon, 0), 0);
+	EXPECT_ERR(S6(SYS_pselect6, 0, 0, 0, 0, &ts, 0), EINTR);
+	return CONF_PASS;
+}
+
+/* A set has the longs that nfds needs, and no byte after them is touched. */
+int select_set_bytes(void)
+{
+	struct timespec ts = { 0, 0 };
+	unsigned long *set;
+	int fd[2];
+	char *map;
+	long r;
+
+	OK(r, S6(SYS_mmap, 0, 8192, 3, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	map = (char *)r;
+	EXPECT(S2(SYS_munmap, map + 4096, 4096), 0);
+	OK(r, S2(SYS_pipe2, fd, 0));
+	CHECK(fd[1] < 64);
+	set = (unsigned long *)(map + 4096) - 1;
+	*set = 1UL << fd[1];
+	EXPECT(S6(SYS_pselect6, fd[1] + 1, 0, set, 0, &ts, 0), 1);
+	CHECK(*set == 1UL << fd[1]);
+	set = (unsigned long *)map;
+	set[0] = 1UL << fd[0];
+	set[1] = 0x5a5a;
+	EXPECT(S6(SYS_pselect6, fd[1] + 1, set, 0, 0, &ts, 0), 0);
+	CHECK(set[0] == 0 && set[1] == 0x5a5a);
+	S1(SYS_close, fd[0]);
+	S1(SYS_close, fd[1]);
+	EXPECT(S2(SYS_munmap, map, 4096), 0);
 	return CONF_PASS;
 }
 

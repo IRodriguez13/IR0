@@ -30,6 +30,8 @@ int64_t sys_ppoll(struct pollfd *user_fds, unsigned int nfds,
 		  size_t sigsetsize);
 int64_t sys_select(int nfds, fd_set *user_r, fd_set *user_w, fd_set *user_e,
 		   struct timeval *user_tv);
+/* @ts, valid, in ms: rounded up, INT_MAX at most. */
+int io_timeout_ms(const struct timespec *ts);
 int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
 			     fd_set *user_e, int timeout_ms, int has_timeout);
 int io_temp_sigmask_begin(const void *user_sigmask, size_t sigsetsize,

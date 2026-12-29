@@ -1029,7 +1029,7 @@ int64_t sys_pselect6(int nfds, fd_set *readfds, fd_set *writefds,
 			io_temp_sigmask_end(applied, saved_mask, -EINVAL);
 			return -EINVAL;
 		}
-		timeout_ms = (int)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+		timeout_ms = io_timeout_ms(&ts);
 		has_timeout = 1;
 		start_ms = clock_get_uptime_milliseconds();
 	}
