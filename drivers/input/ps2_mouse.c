@@ -99,7 +99,7 @@ static int32_t ps2_mouse_register_input(void)
     return 0;
 }
 
-static int32_t ps2_mouse_hw_init(void)
+static int32_t ps2_mouse_probe(void)
 {
     /* Initialize mouse state */
     mouse_state.x = 0;
@@ -188,6 +188,27 @@ static int32_t ps2_mouse_hw_init(void)
     mouse_state.initialized = true;
     ps2_mouse_pkt_reset(&pkt_state, expected_packet_size);
     return ps2_mouse_register_input();
+}
+
+/*
+ * The keyboard is off meanwhile: both share one output buffer, and a key would
+ * be read as an answer of the mouse. Without a mouse its port is off too: what
+ * it sent would raise no interrupt, and stop the keyboard there.
+ */
+static int32_t ps2_mouse_hw_init(void)
+{
+	int32_t ret;
+
+	ps2_controller_write_command(PS2_CMD_DISABLE_PORT1);
+	i8042_flush();
+	ret = ps2_mouse_probe();
+	if (ret != 0)
+	{
+		ps2_controller_write_command(PS2_CMD_DISABLE_PORT2);
+		i8042_flush();
+	}
+	ps2_controller_write_command(PS2_CMD_ENABLE_PORT1);
+	return ret;
 }
 
 /* Driver registration structures */

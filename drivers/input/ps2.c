@@ -20,6 +20,21 @@
 #include <ir0/resource_registry.h>
 #include <asm/io.h>
 
+void i8042_flush(void)
+{
+	int i;
+
+	for (i = 0; i < I8042_BUFFER_SIZE; i++)
+	{
+		const uint8_t status = inb(PS2_STATUS_PORT);
+
+		/* All ones: there is no controller. */
+		if (status == PS2_STATUS_NOBODY || !(status & PS2_STATUS_OUTPUT_FULL))
+			return;
+		(void)inb(PS2_DATA_PORT);
+	}
+}
+
 /* Internal hardware initialization function */
 static int32_t ps2_hw_init(void)
 {
@@ -31,8 +46,7 @@ static int32_t ps2_hw_init(void)
     outb(PS2_COMMAND_PORT, PS2_CMD_DISABLE_PORT1);
     outb(PS2_COMMAND_PORT, PS2_CMD_DISABLE_PORT2);
     
-    /* Flush output buffer */
-    inb(PS2_DATA_PORT);
+    i8042_flush();
     
     /* Set configuration byte */
     outb(PS2_COMMAND_PORT, PS2_CMD_READ_CONFIG);
@@ -49,10 +63,7 @@ static int32_t ps2_hw_init(void)
         return -1; /* PS/2 controller test failed */
     }
     
-    /* Enable port 1 */
-    outb(PS2_COMMAND_PORT, PS2_CMD_ENABLE_PORT1);
-    
-    /* Test port 1 */
+    /* Test port 1, still off: a key would be read as the answer. */
     outb(PS2_COMMAND_PORT, PS2_CMD_TEST_PORT1);
     if (inb(PS2_DATA_PORT) != PS2_RESP_PORT_TEST_OK) 
     {
@@ -65,6 +76,7 @@ static int32_t ps2_hw_init(void)
     config |= PS2_CFG_INT1;  /* Enable IRQ1 */
     outb(PS2_COMMAND_PORT, PS2_CMD_WRITE_CONFIG);
     outb(PS2_DATA_PORT, config);
+    outb(PS2_COMMAND_PORT, PS2_CMD_ENABLE_PORT1);
     resource_register_ioport(PS2_DATA_PORT, 0x6F, "keyboard");
     
     return 0;

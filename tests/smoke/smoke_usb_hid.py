@@ -10,6 +10,10 @@ keys and moves the pointer through QMP and compares.
 --hotplug boots once more. The guest (tests/conformance/usb_hotplug.c)
 counts the devices and reads what lsusb reads of each; this script plugs
 a keyboard, types, unplugs it and plugs it again.
+
+--ps2 boots with the i8042 instead, whose keyboard and mouse share one output
+buffer: no key is lost nor doubled, and those typed while the guest starts do
+not hide the mouse.
 """
 
 from __future__ import annotations
@@ -31,12 +35,13 @@ import ir0_conformance as conf  # noqa: E402
 import ktm_host_safety as safety  # noqa: E402
 
 EV_KEY, EV_REL, EV_ABS = 1, 2, 3
-KEY_A, KEY_LEFTSHIFT, KEY_F12, BTN_LEFT = 30, 42, 88, 0x110
+KEY_A, KEY_LEFTSHIFT, KEY_B, KEY_F12, BTN_LEFT = 30, 42, 48, 88, 0x110
 REL_X, REL_Y, REL_WHEEL = 0, 1, 8
 ABS_X, ABS_Y = 0, 1
 ALL = ["usb-kbd", "usb-mouse", "usb-tablet"]
 # How long the guest may take to read what it was sent.
 EVENTS_S = 30
+PS2_ROUNDS = 50
 # The interrupt lines of a PC; a message has a number above them.
 PCI_LINES = 16
 # name -> controller, devices: MSI-X at high speed, then MSI and the shared
@@ -49,7 +54,8 @@ LAYOUTS = {
 SPEED = {"msix": "480 Mb/s", "msi": "12 Mb/s", "intx": "12 Mb/s"}
 IRQ_RE = re.compile(r"USBIN irq (\d+)")
 DEV_RE = re.compile(r"USBIN dev (\d+) (.+?)\s*$", re.M)
-EV_RE = re.compile(r"USBIN ev (\d+) (\d+) (\d+) (-?\d+)\s*$", re.M)
+# A line of the kernel's log may follow in place of the end of the line.
+EV_RE = re.compile(r"USBIN ev (\d+) (\d+) (\d+) (-?\d+)(?=\s*$|\[#)", re.M)
 TYPED = [(KEY_LEFTSHIFT, 1), (KEY_A, 1), (KEY_A, 0), (KEY_LEFTSHIFT, 0)]
 LAST = [(KEY_F12, 1), (KEY_F12, 0)]
 HP_DEV_RE = re.compile(r"USBHP devices (\d+)\s*$", re.M)
@@ -128,11 +134,12 @@ def judge(text: str, want: list[tuple[int, int]]) -> list[str]:
     def node(word: str) -> int:
         found = [n for n, name in names.items() if word in name.lower()]
         if len(found) != 1:
-            errors.append(f"{len(found)} USB event nodes named *{word}*, want 1: {names}")
+            errors.append(f"{len(found)} event nodes named *{word}*, want 1: {names}")
             return -1
         return found[0]
 
-    kbd, mouse, tablet = node("keyboard"), node("mouse"), node("tablet")
+    # The kernel names an AT keyboard too, also where there is no i8042.
+    kbd, mouse, tablet = node("usb keyboard"), node("usb mouse"), node("usb tablet")
     keys = [(c, v) for n, t, c, v in events if n == kbd and t == EV_KEY and v != 2]
     if keys != want:
         errors.append(f"keyboard sent {keys}, want {want}")
@@ -271,6 +278,62 @@ def boot_hotplug(args: argparse.Namespace, disk: Path, tmp: Path) -> list[str]:
         qemu.wait()
 
 
+def boot_ps2(args: argparse.Namespace, disk: Path, tmp: Path) -> list[str]:
+    log = args.log.with_name(f"{args.log.stem}-ps2{args.log.suffix}")
+    log.write_text("")
+    sock = tmp / "ps2.qmp"
+    argv = ["qemu-system-x86_64", "-m", "256M", "-cdrom", str(args.iso),
+            "-no-reboot", "-display", "none", "-nic", "none", "-serial", f"file:{log}",
+            "-drive", f"file={disk},format=raw,if=ide,index=0,snapshot=on",
+            "-qmp", f"unix:{sock},server=on,wait=off", "-smp", str(args.smp)]
+    if args.accel:
+        argv += ["-accel", args.accel]
+    want = [(code, value) for _ in range(PS2_ROUNDS) for code, value in TYPED]
+    qemu = subprocess.Popen(argv, stdin=subprocess.DEVNULL)
+
+    def keys(seen: str) -> list[tuple[int, int]]:
+        return [(c, v) for _n, t, c, v in (tuple(map(int, m)) for m in EV_RE.findall(seen))
+                if t == EV_KEY and v != 2 and c != KEY_B]
+
+    try:
+        qmp = Qmp(sock, time.monotonic() + 10)
+        early = time.monotonic() + args.timeout
+        while "USBIN ready" not in safety.read_log_text(log):
+            if time.monotonic() > early or qemu.poll() is not None:
+                return [f"the guest never got ready (log {log})"]
+            # Not in the menu of GRUB, where a key stops the countdown.
+            if safety.read_log_text(log):
+                for down in (True, False):
+                    qmp.key("b", down)
+            time.sleep(0.05)
+        for done in range(1, PS2_ROUNDS + 1):
+            for code, down in (("shift", True), ("a", True), ("a", False), ("shift", False)):
+                qmp.cmd("input-send-event", events=[
+                    {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": code}}},
+                    {"type": "rel", "data": {"axis": "x", "value": 3}}])
+                time.sleep(0.01)
+            # The queue of an event node holds 21 keys: a reader that falls
+            # behind loses them, as in Linux, and that is not the test.
+            if not wait_for(log, lambda seen: len(keys(seen)) >= done * len(TYPED),
+                            qemu, EVENTS_S):
+                return [f"keys missing in round {done}: "
+                        f"{keys(safety.read_log_text(log))[-len(TYPED):]}"]
+        for down in (True, False):
+            qmp.key("f12", down)
+        done = wait_for(log, lambda seen: "USBIN done" in seen, qemu, EVENTS_S)
+        got = keys(safety.read_log_text(log))
+        errors = [] if done else ["the guest never saw F12 go up"]
+        names = [name.lower() for _n, name in DEV_RE.findall(safety.read_log_text(log))]
+        if [sum(word in name for name in names) for word in ("keyboard", "mouse")] != [1, 1]:
+            errors.append(f"the devices are {names}, want a keyboard and a mouse")
+        if got != want + LAST:
+            errors.append(f"the keyboard sent {len(got)} changes of keys, want {len(want + LAST)}")
+        return errors
+    finally:
+        qemu.kill()
+        qemu.wait()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--iso", type=Path, required=True)
@@ -278,6 +341,7 @@ def main() -> int:
     ap.add_argument("--log", type=Path, required=True)
     ap.add_argument("--layout", action="append", choices=list(LAYOUTS))
     ap.add_argument("--hotplug", action="store_true")
+    ap.add_argument("--ps2", action="store_true")
     ap.add_argument("--smp", type=int, default=2)
     ap.add_argument("--accel", default="")
     ap.add_argument("--timeout", type=float, default=120)
@@ -295,6 +359,12 @@ def main() -> int:
         if args.hotplug:
             errors = boot_hotplug(args, disk, tmp)
             print(f"  {'✗' if errors else '✓'} usb-hotplug: plug, type, unplug, plug")
+            for error in errors:
+                print(f"      {error}")
+            return int(bool(errors))
+        if args.ps2:
+            errors = boot_ps2(args, disk, tmp)
+            print(f"  {'✗' if errors else '✓'} ps2: {4 * PS2_ROUNDS} changes of keys, with the mouse moving")
             for error in errors:
                 print(f"      {error}")
             return int(bool(errors))

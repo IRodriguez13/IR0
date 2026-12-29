@@ -52,6 +52,14 @@
 #define PS2_STATUS_AUXDATA      0x20
 #define PS2_STATUS_TIMEOUT      0x40
 #define PS2_STATUS_PARITY_ERROR 0x80
+/*
+ * What the bus reads where no controller answers: a PC with only USB input,
+ * or one whose firmware made an i8042 up until the kernel took the USB
+ * controller. It looks full for ever.
+ */
+#define PS2_STATUS_NOBODY       0xFFU
+/* Bytes that a controller may hold (Linux). */
+#define I8042_BUFFER_SIZE       16
 
 // PS/2 Configuration Byte bits
 #define PS2_CFG_INT1            (1 << 0)
@@ -100,6 +108,8 @@
 
 // Function prototypes
 void ps2_init(void);
+/* Drop what the controller holds, of either port. */
+void i8042_flush(void);
 bool ps2_send_command(uint8_t command);
 uint8_t ps2_read_data(void);
 

@@ -5,7 +5,7 @@
  *
  * File: usb_input.c
  * Description: /sbin/init of the USB HID smoke (tests/smoke/smoke_usb_hid.py):
- *              names every event node on the USB bus, then prints each event
+ *              names every event node of USB and PS/2, then prints each event
  *              it reads from them until the F12 key goes up. The script on the
  *              host presses the keys and judges what was printed.
  */
@@ -18,6 +18,7 @@
 
 #define NODES 10
 #define BUS_USB_ 3
+#define BUS_I8042_ 0x11
 #define EV_KEY_ 1
 #define KEY_F12_ 88
 #define EVIOCGID_ 0x80084502UL
@@ -66,29 +67,6 @@ static void echo_off(void)
 	(void)S3(SYS_ioctl, 0, TCSETS, &t);
 }
 
-/*
- * A task gets to run on every CPU, this one: an idle CPU looks for PS/2 bytes,
- * and the machine has no controller to say that there are none.
- */
-static void visit_cpus(void)
-{
-	unsigned long all = 0;
-	long cpu;
-
-	(void)S3(SYS_sched_getaffinity, 0, sizeof(all), &all);
-	for (cpu = 0; cpu < (long)(8 * sizeof(all)); cpu++)
-	{
-		unsigned long one = 1UL << cpu;
-
-		if (!(all & one))
-			continue;
-		(void)S3(SYS_sched_setaffinity, 0, sizeof(one), &one);
-		rt_sleep_ms(20);
-		say("cpu", &cpu, 1, "");
-	}
-	(void)S3(SYS_sched_setaffinity, 0, sizeof(all), &all);
-}
-
 /* The rows of /proc/interrupts with an xHCI controller. */
 static void say_interrupts(void)
 {
@@ -119,7 +97,7 @@ static void say_interrupts(void)
 	}
 }
 
-/* Open the USB event nodes and name them; returns how many there are. */
+/* Open the event nodes of USB and PS/2 and name them; returns how many there are. */
 static int open_nodes(void)
 {
 	char path[] = "/dev/input/event0";
@@ -138,7 +116,8 @@ static int open_nodes(void)
 		if (fd < 0)
 			continue;
 		rt_fill(id, 0, sizeof(id));
-		if (S3(SYS_ioctl, fd, EVIOCGID_, id) != 0 || id[0] != BUS_USB_)
+		if (S3(SYS_ioctl, fd, EVIOCGID_, id) != 0 ||
+		    (id[0] != BUS_USB_ && id[0] != BUS_I8042_))
 		{
 			S1(SYS_close, fd);
 			continue;
@@ -191,7 +170,6 @@ int rt_main(int argc, char **argv)
 	rt_sleep_ms(BOOT_LOG_MS);
 	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
 	(void)S5(SYS_mount, "proc", "/proc", "proc", 0, 0);
-	visit_cpus();
 	say_interrupts();
 	count = open_nodes();
 	say("ready", &count, 1, "");

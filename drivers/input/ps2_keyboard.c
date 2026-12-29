@@ -15,10 +15,8 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include "ps2.h"
 #include "ps2_keyboard.h"
-#include <ir0/cpu.h>
-
-#define PS2_DATA_PORT 0x60
 #include <config.h>
 #include <ir0/clock.h>
 #include <ir0/errno.h>
@@ -31,17 +29,6 @@
 #include <ir0/ps2_set1.h>
 #include <ir0/spinlock.h>
 #include <asm/io.h>
-
-#define PS2_STATUS_PORT        0x64
-#define PS2_STATUS_OUTPUT_FULL 0x01
-/*
- * What the bus reads where no controller answers: a PC with only USB input,
- * or one whose firmware made an i8042 up until the kernel took the USB
- * controller. It looks full for ever.
- */
-#define PS2_STATUS_NOBODY      0xFF
-/* i8042: output buffer byte is from AUX (mouse) when set — Linux I8042_STR_AUXDATA */
-#define PS2_STATUS_AUXDATA     0x20
 
 static void keyboard_feed_scancode(uint8_t scancode);
 
@@ -68,12 +55,10 @@ void keyboard_poll_ps2(void)
 		int claimed = 0;
 
 		/*
-		 * Claim the byte atomically. The idle task drains the
-		 * controller with interrupts enabled, so IRQ1 can land between
-		 * the status test and the data read; the byte is consumed by
-		 * the handler and this read returns the i8042's last byte
-		 * again, duplicating a keystroke ("uptimee", "/proc//uptime").
-		 * Another CPU may poll at the same time too.
+		 * Claim the byte atomically. IRQ1 and IRQ12 may be served by
+		 * two CPUs at once: between the status test and the data read
+		 * the other takes the byte, and this read returns the i8042's
+		 * last one again, duplicating a keystroke ("uptimee").
 		 */
 		flags = ir0_spin_lock_irqsave(&i8042_lock);
 		status = inb(PS2_STATUS_PORT);

@@ -211,12 +211,16 @@ smoke-x86-usb-hid-boot: kernel-x64-userspace.iso
 		--init $(KERNEL_ROOT)/build/conformance/x86_64/usb_input \
 		--log $(HOST_TMP)/smoke-x86-usb-hid.log --smp $(QEMU_SMP) \
 		$(if $(QEMU_ACCEL),--accel $(QEMU_ACCEL))
+	@python3 $(KERNEL_ROOT)/tests/smoke/smoke_usb_hid.py --ps2 --iso $< \
+		--init $(KERNEL_ROOT)/build/conformance/x86_64/usb_input \
+		--log $(HOST_TMP)/smoke-x86-ps2.log --smp $(QEMU_SMP) \
+		$(if $(QEMU_ACCEL),--accel $(QEMU_ACCEL))
 	@$(MAKE) -s -C tests/conformance ARCH=x86_64 usb-hotplug
 	@python3 $(KERNEL_ROOT)/tests/smoke/smoke_usb_hid.py --hotplug --iso $< \
 		--init $(KERNEL_ROOT)/build/conformance/x86_64/usb_hotplug \
 		--log $(HOST_TMP)/smoke-x86-usb-hotplug.log --smp $(QEMU_SMP) \
 		$(if $(QEMU_ACCEL),--accel $(QEMU_ACCEL))
-	@echo "✓ smoke-x86-usb-hid (keyboard, mouse, tablet, and a keyboard plugged in later)"
+	@echo "✓ smoke-x86-usb-hid (keyboard, mouse, tablet, a PS/2 keyboard and one plugged in later)"
 
 # GRUB hands the kernel the screen of its Multiboot header and of grub.cfg:
 # 1280x800, also on a card without an EDID for GRUB to choose by (virtio-vga).

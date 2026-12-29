@@ -14,35 +14,11 @@
 #pragma once
 
 #include <stdint.h>
+#include "ps2.h"
 #include <stdbool.h>
 #include <ir0/ps2_mouse.h>
 
-// PS/2 Controller ports
-#define PS2_DATA_PORT           0x60
-#define PS2_STATUS_PORT         0x64
-#define PS2_COMMAND_PORT        0x64
-
-/* PS/2 Status register bits */
-#define PS2_STATUS_OUTPUT_FULL  0x01
-#define PS2_STATUS_INPUT_FULL   0x02
-#define PS2_STATUS_AUXDATA      0x20
-
-/* i8042 configuration byte (command 0x20/0x60) */
-#define PS2_CFG_INT1            (1 << 0)
-#define PS2_CFG_INT2            (1 << 1)
-#define PS2_CFG_CLK2            (1 << 5)
-
-// PS/2 Device commands
-#define PS2_DEV_RESET           0xFF
-#define PS2_DEV_IDENTIFY        0xF2
-#define PS2_DEV_ENABLE_SCAN     0xF4
-
 // PS/2 Controller commands
-#define PS2_CMD_READ_CONFIG     0x20
-#define PS2_CMD_WRITE_CONFIG    0x60
-#define PS2_CMD_DISABLE_PORT2   0xA7
-#define PS2_CMD_ENABLE_PORT2    0xA8
-#define PS2_CMD_TEST_PORT2      0xA9
 #define PS2_CMD_WRITE_PORT2     0xD4
 
 // PS/2 Mouse commands
