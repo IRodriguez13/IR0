@@ -152,6 +152,11 @@ int vfs_validate_path(const char *path);
 #define LOOKUP_PARENT 2u /* stop at the directory of the last component */
 #define LOOKUP_PERM   4u /* search (exec) on every directory, may_lookup() */
 #define LOOKUP_CACHED 8u /* cached names only; -EAGAIN at the first miss */
+/*
+ * vfs_name_get(): the caller goes on to vfs_name_lock(), so a last name that
+ * is not cached is looked up there, once: @dentry is NULL until then.
+ */
+#define LOOKUP_LOCK   16u
 
 /* Directories one walk can stand in (the ".." stack). */
 #define NAMEI_DEPTH 256

@@ -2551,9 +2551,13 @@ static long scale_op(int kind, int id, long fd, char *page)
 		return S3(SYS_unlinkat, AT_FDCWD, name, 0);
 	default:
 		own[2] = name[5];
-		(void)S3(SYS_mkdirat, AT_FDCWD, own, 0700);
 		own[3] = '/';
 		ret = S4(SYS_openat, AT_FDCWD, own, O_CREAT | O_RDWR, 0600);
+		if (ret == -ENOENT)
+		{
+			own[3] = '\0';
+			return S3(SYS_mkdirat, AT_FDCWD, own, 0700);
+		}
 		if (ret < 0)
 			return ret;
 		(void)S1(SYS_close, ret);

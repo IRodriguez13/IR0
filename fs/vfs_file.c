@@ -279,8 +279,9 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
         return -EFAULT;
     if (!ir0_open_flags_ok_for_vfs(flags))
         return -EINVAL;
-    ret = vfs_name_get(path, LOOKUP_PERM, &n);
-    if (ret == 0 && n.dentry->d_inode)
+    ret = vfs_name_get(path, LOOKUP_PERM |
+                       ((flags & IR0_O_CREAT) ? LOOKUP_LOCK : 0), &n);
+    if (ret == 0 && n.dentry && n.dentry->d_inode)
         ret = may_open(&n, flags);
     else if (ret == 0)
         ret = (flags & IR0_O_CREAT) ? open_create(&n, flags, mode) : -ENOENT;

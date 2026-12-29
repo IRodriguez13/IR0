@@ -737,7 +737,7 @@ int vfs_name_get(const char *path, unsigned int flags, struct vfs_name *n)
         return -ESRCH;
     len = strlen(path);
     n->slash = len > 1 && path[len - 1] == '/';
-    ret = vfs_path_walk(path, LOOKUP_PARENT | flags, &n->nd);
+    ret = vfs_path_walk(path, LOOKUP_PARENT | (flags & LOOKUP_PERM), &n->nd);
     if (ret != 0)
         return ret;
     n->path = n->nd.path;
@@ -756,6 +756,11 @@ int vfs_name_get(const char *path, unsigned int flags, struct vfs_name *n)
     {
         n->dentry = dget(n->mounted->mnt_root);
         return n->dentry ? 0 : -ENODEV;
+    }
+    if (flags & LOOKUP_LOCK)
+    {
+        n->dentry = d_lookup(n->nd.dentry, n->nd.last, strlen(n->nd.last));
+        return 0;
     }
     return lookup_child(n->nd.dentry, n->nd.last, strlen(n->nd.last), 0,
                         &n->dentry);
@@ -936,7 +941,7 @@ int vfs_name_init_owner(const struct vfs_name *n)
 static int make_name(const char *path, mode_t mode, dev_t rdev, const char *target)
 {
     struct vfs_name n;
-    int ret = vfs_name_get(path, LOOKUP_PERM, &n);
+    int ret = vfs_name_get(path, LOOKUP_PERM | LOOKUP_LOCK, &n);
 
     if (ret == 0)
         ret = vfs_name_lock(&n);
@@ -1021,7 +1026,7 @@ static int name_drop(struct vfs_name *n)
 int vfs_unlink(const char *path)
 {
     struct vfs_name n;
-    int ret = vfs_name_get(path, LOOKUP_PERM, &n);
+    int ret = vfs_name_get(path, LOOKUP_PERM | LOOKUP_LOCK, &n);
 
     if (ret == 0 && n.nd.last_type != LAST_NORM)
         ret = -EISDIR;
@@ -1095,7 +1100,7 @@ int vfs_link_inode(struct inode *inode, const char *newpath)
 
     if (!inode)
         return -EBADF;
-    ret = vfs_name_get(newpath, LOOKUP_PERM, &n);
+    ret = vfs_name_get(newpath, LOOKUP_PERM | LOOKUP_LOCK, &n);
     if (ret == 0)
         ret = vfs_name_lock(&n);
     if (ret == 0 && n.slash && !n.dentry->d_inode)
@@ -1142,7 +1147,7 @@ int vfs_kern_mknod(const char *path, mode_t mode, dev_t rdev, uid_t uid,
     };
     struct vfs_name n;
     stat_t st;
-    int ret = vfs_name_get(path, 0, &n);
+    int ret = vfs_name_get(path, LOOKUP_LOCK, &n);
 
     if (ret == 0)
         ret = vfs_name_lock(&n);
@@ -1166,7 +1171,7 @@ int vfs_kern_mknod(const char *path, mode_t mode, dev_t rdev, uid_t uid,
 int vfs_kern_symlink(const char *target, const char *path)
 {
     struct vfs_name n;
-    int ret = vfs_name_get(path, 0, &n);
+    int ret = vfs_name_get(path, LOOKUP_LOCK, &n);
 
     if (ret == 0)
         ret = vfs_name_lock(&n);
@@ -1180,7 +1185,7 @@ int vfs_kern_symlink(const char *target, const char *path)
 int vfs_kern_unlink(const char *path)
 {
     struct vfs_name n;
-    int ret = vfs_name_get(path, 0, &n);
+    int ret = vfs_name_get(path, LOOKUP_LOCK, &n);
 
     if (ret == 0)
         ret = vfs_name_lock(&n);
@@ -1419,7 +1424,7 @@ int vfs_rename(const char *oldpath, const char *newpath)
 int vfs_rmdir(const char *path)
 {
     struct vfs_name n;
-    int ret = vfs_name_get(path, LOOKUP_PERM, &n);
+    int ret = vfs_name_get(path, LOOKUP_PERM | LOOKUP_LOCK, &n);
 
     /* Linux do_rmdir(): what has no name of its own cannot lose it. */
     if (ret == 0 && n.nd.last_type == LAST_DOTDOT)
