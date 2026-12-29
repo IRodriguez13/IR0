@@ -24,6 +24,7 @@
 #include <ir0/spinlock.h>
 #include <ir0/time.h>
 #include <ir0/timekeeping.h>
+#include <ir0/time_user.h>
 #include <ir0/capability.h>
 #include <linux/capability.h>
 #include <string.h>
@@ -197,7 +198,7 @@ int64_t sys_gettimeofday(struct timeval *tv, void *tz)
 	ktv.tv_sec = (time_t)(now / NSEC_PER_SEC);
 	ktv.tv_usec = (suseconds_t)(now % NSEC_PER_SEC / NSEC_PER_USEC);
 	/* Linux: either pointer may be NULL; each one given is written. */
-	if (tv && copy_to_user(tv, &ktv, sizeof(ktv)) != 0)
+	if (tv && put_timeval(&ktv, tv) != 0)
 		return -EFAULT;
 	if (tz)
 	{
@@ -218,7 +219,7 @@ int64_t sys_time(int64_t *tloc)
 {
 	int64_t now = (int64_t)(ktime_get_real_ns() / NSEC_PER_SEC);
 
-	if (tloc && copy_to_user(tloc, &now, sizeof(now)) != 0)
+	if (tloc && copy_longs_to_user(tloc, &now, 1) != 0)
 		return -EFAULT;
 	return now;
 }
@@ -302,7 +303,7 @@ int64_t sys_times(struct tms *buf)
 		kt.tms_stime = (long)jiffies_to_clock_t(self.stime);
 		kt.tms_cutime = (long)jiffies_to_clock_t(children.utime);
 		kt.tms_cstime = (long)jiffies_to_clock_t(children.stime);
-		if (copy_to_user(buf, &kt, sizeof(kt)) != 0)
+		if (copy_longs_to_user(buf, &kt, sizeof(kt) / sizeof(long)) != 0)
 			return -EFAULT;
 	}
 	return (int64_t)jiffies_to_clock_t(clock_get_tick_count());
@@ -326,7 +327,7 @@ int64_t sys_getrusage(int who, struct rusage *ru)
 		process_group_usage(process_get_current(), NULL, &usage);
 	process_registry_unlock(flags);
 	task_usage_to_rusage(&usage, &kr);
-	if (copy_to_user(ru, &kr, sizeof(kr)) != 0)
+	if (copy_longs_to_user(ru, &kr, sizeof(kr) / sizeof(long)) != 0)
 		return -EFAULT;
 	return 0;
 }
@@ -379,7 +380,7 @@ int64_t sys_clock_gettime(int clock_id, struct timespec *tp)
 	if (clock_read_ns(clock_id, &ns, &res) != 0)
 		return -EINVAL;
 	ns_to_timespec(ns, &kts);
-	if (!tp || copy_to_user(tp, &kts, sizeof(kts)) != 0)
+	if (!tp || put_timespec64(&kts, tp) != 0)
 		return -EFAULT;
 	return 0;
 }
@@ -396,7 +397,7 @@ int64_t sys_clock_getres(int clock_id, struct timespec *res)
 	if (!res)
 		return 0;
 	ns_to_timespec(step, &kres);
-	if (copy_to_user(res, &kres, sizeof(kres)) != 0)
+	if (put_timespec64(&kres, res) != 0)
 		return -EFAULT;
 	return 0;
 }
@@ -423,7 +424,7 @@ int64_t sys_clock_settime(int clock_id, const struct timespec *tp)
 
 	if (clock_id != CLOCK_REALTIME)
 		return -EINVAL;
-	if (!tp || copy_from_user(&kts, tp, sizeof(kts)) != 0)
+	if (!tp || get_timespec64(&kts, tp) != 0)
 		return -EFAULT;
 	return settime_realtime(&kts);
 }
@@ -442,7 +443,7 @@ int64_t sys_settimeofday(const struct timeval *tv, const void *tz)
 		return -EFAULT;
 	if (!tv)
 		return tz && !capable(CAP_SYS_TIME) ? -EPERM : 0;
-	if (copy_from_user(&ktv, tv, sizeof(ktv)) != 0)
+	if (get_timeval(&ktv, tv) != 0)
 		return -EFAULT;
 	if (ktv.tv_usec < 0 || ktv.tv_usec >= (long)USEC_PER_SEC)
 		return -EINVAL;
@@ -502,7 +503,7 @@ int64_t sys_clock_nanosleep(int clock_id, int flags,
 	ret = nsleep_clock(clock_id, &realtime);
 	if (ret)
 		return ret;
-	if (copy_from_user(&kreq, req, sizeof(kreq)) != 0)
+	if (get_timespec64(&kreq, req) != 0)
 		return -EFAULT;
 	ret = ir0_clock_deadline_ns(&kreq, absolute, realtime, &deadline);
 	if (ret)
@@ -519,7 +520,7 @@ int64_t sys_clock_nanosleep(int clock_id, int flags,
 		now = deadline > now ? deadline - now : 0;
 		krem.tv_sec = (time_t)(now / NSEC_PER_SEC);
 		krem.tv_nsec = (long)(now % NSEC_PER_SEC);
-		if (copy_to_user(rem, &krem, sizeof(krem)) != 0)
+		if (put_timespec64(&krem, rem) != 0)
 			return -EFAULT;
 	}
 	return -EINTR;
@@ -544,7 +545,7 @@ int64_t sys_getitimer(int which, struct itimerval *curr_value)
 	if (which < ITIMER_REAL || which > ITIMER_PROF)
 		return -EINVAL;
 	itimer_get(self, which, &old);
-	if (copy_to_user(curr_value, &old, sizeof(old)) != 0)
+	if (put_itimerval(&old, curr_value) != 0)
 		return -EFAULT;
 	return 0;
 }
@@ -564,11 +565,11 @@ int64_t sys_setitimer(int which, const struct itimerval *new_value,
 	if (which < ITIMER_REAL || which > ITIMER_PROF)
 		return -EINVAL;
 	itimer_get(self, which, &old);
-	if (old_value && copy_to_user(old_value, &old, sizeof(old)) != 0)
+	if (old_value && put_itimerval(&old, old_value) != 0)
 		return -EFAULT;
 	if (!new_value)
 		return 0;
-	if (copy_from_user(&kval, new_value, sizeof(kval)) != 0)
+	if (get_itimerval(&kval, new_value) != 0)
 		return -EFAULT;
 	if (kval.it_value.tv_usec >= 1000000 || kval.it_value.tv_usec < 0 ||
 	    kval.it_interval.tv_usec >= 1000000 || kval.it_interval.tv_usec < 0 ||

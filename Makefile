@@ -535,6 +535,7 @@ KERNEL_OBJS = \
     fs/io_sys.o \
     fs/epoll_sys.o \
     kernel/entry/syscall_dispatch.o \
+    kernel/entry/compat.o \
     kernel/entry/syscall_decode.o \
     ipc/util.o \
     ipc/sysv_shm.o \

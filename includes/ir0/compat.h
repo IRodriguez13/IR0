@@ -59,6 +59,12 @@ struct compat_sigaction
 	uint32_t sa_mask[2];
 };
 
+struct compat_sigset_argpack
+{
+	compat_uptr_t ss;
+	uint32_t ss_len;
+};
+
 struct compat_sigaltstack
 {
 	compat_uptr_t ss_sp;
@@ -82,6 +88,35 @@ int siginfo_to_compat(const uint8_t *in, size_t in_len, uint8_t *out,
 		      size_t out_len);
 int siginfo_from_compat(const uint8_t *in, size_t in_len, uint8_t *out,
 			size_t out_len);
+
+/* struct sigevent: 64 bytes in both ABIs, the notification first. */
+struct ksigevent
+{
+	uint64_t value;
+	int32_t signo;
+	int32_t notify;
+	int32_t tid;
+	char pad[64 - 20];
+};
+
+struct compat_sigevent
+{
+	uint32_t value;
+	int32_t signo;
+	int32_t notify;
+	int32_t tid;
+	char pad[64 - 16];
+};
+
+/* The struct sigevent of a program of either ABI. 0 or -EFAULT. */
+int get_sigevent(struct ksigevent *ev, const void *uev);
+
+/*
+ * A structure of @n longs and nothing else, as struct timeval or struct
+ * rusage; those of a 32-bit program have 4 bytes, with a sign. 0 or -EFAULT.
+ */
+int copy_longs_to_user(void *to, const void *from, unsigned int n);
+int copy_longs_from_user(void *to, const void *from, unsigned int n);
 
 /*
  * One system call of the 32-bit ABI. Its arguments are the low halves of the

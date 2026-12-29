@@ -28,7 +28,9 @@ identidad del handler nativo y, si hace falta, una función que adapta los
 argumentos. Una estructura en memoria de usuario la convierte la única función
 que la copia, que consulta `in_compat_syscall()` (`<ir0/compat.h>`). Lo que aún
 no se convierte es `-ENOSYS`: sockets con `msghdr` u opciones,
-la mayoría de las llamadas con un tiempo. `SYSCALL` y `SYSENTER` de
+IPC de System V. `TIME32()` marca las llamadas cuyos tiempos tienen segundos de
+32 bits; `struct timeval` y `struct rusage` los tienen siempre
+(`copy_longs_to_user()`). `SYSCALL` y `SYSENTER` de
 32 bits están cerrados: no hay vDSO de 32 bits.
 
 Un handler puesto con el `rt_sigaction` de 32 bits corre como código de 32 bits

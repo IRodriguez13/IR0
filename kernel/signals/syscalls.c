@@ -25,6 +25,7 @@
 #include <ir0/clock_wait.h>
 #include <ir0/compat.h>
 #include <ir0/copy_user.h>
+#include <ir0/time_user.h>
 #include <ir0/file.h>
 #include <ir0/pid_namespace.h>
 #include <ir0/pidfd.h>
@@ -339,7 +340,7 @@ int64_t sys_rt_sigtimedwait(const sigset_t *uthese, siginfo_t *uinfo,
 		~(SIGNAL_MASK(SIGKILL) | SIGNAL_MASK(SIGSTOP));
 	if (uts)
 	{
-		if (copy_from_user(&kts, uts, sizeof(kts)) != 0)
+		if (get_timespec64(&kts, uts) != 0)
 			return -EFAULT;
 		ret = ir0_clock_deadline_ns(&kts, 0, 0, &deadline);
 		if (ret)

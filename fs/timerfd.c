@@ -14,6 +14,7 @@
 #include <ir0/spinlock.h>
 #include <ir0/process.h>
 #include <ir0/copy_user.h>
+#include <ir0/time_user.h>
 #include <ir0/fcntl.h>
 #include <ir0/clock.h>
 #include <ir0/time.h>
@@ -232,7 +233,7 @@ int64_t sys_timerfd_settime(int fd, int flags, const struct itimerspec *new_valu
 	if (!file_is(f, FILE_TIMERFD))
 		return -EINVAL;
 	t = f->private_data;
-	if (!new_value || copy_from_user(&nv, new_value, sizeof(nv)) != 0)
+	if (!new_value || get_itimerspec64(&nv, new_value) != 0)
 		return -EFAULT;
 	if (timespec_to_ns(&nv.it_value, &value_ns) < 0 ||
 	    timespec_to_ns(&nv.it_interval, &interval_ns) < 0)
@@ -265,7 +266,7 @@ int64_t sys_timerfd_settime(int fd, int flags, const struct itimerspec *new_valu
 	ir0_spin_unlock_irqrestore(&t->lock, irq);
 	if (due)
 		timerfd_fire(&t->timer);
-	if (old_value && copy_to_user(old_value, &ov, sizeof(ov)) != 0)
+	if (old_value && put_itimerspec64(&ov, old_value) != 0)
 		return -EFAULT;
 	return 0;
 }
@@ -285,7 +286,7 @@ int64_t sys_timerfd_gettime(int fd, struct itimerspec *curr_value)
 	irq = ir0_spin_lock_irqsave(&t->lock);
 	timerfd_get(t, &ov);
 	ir0_spin_unlock_irqrestore(&t->lock, irq);
-	if (!curr_value || copy_to_user(curr_value, &ov, sizeof(ov)) != 0)
+	if (!curr_value || put_itimerspec64(&ov, curr_value) != 0)
 		return -EFAULT;
 	return 0;
 }

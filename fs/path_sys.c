@@ -18,6 +18,7 @@
 #include <config.h>
 #include <ir0/chmod.h>
 #include <ir0/copy_user.h>
+#include <ir0/time_user.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/path.h>
@@ -820,7 +821,7 @@ int64_t sys_utimensat(int dirfd, const char *pathname,
 
   if (times)
   {
-    if (copy_from_user(ktimes, times, sizeof(ktimes)) != 0)
+    if (get_utimens64(ktimes, times) != 0)
       return -EFAULT;
     return ir0_utimensat_path(resolved, ktimes, flags);
   }

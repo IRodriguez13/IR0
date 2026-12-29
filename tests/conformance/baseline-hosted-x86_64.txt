@@ -129,3 +129,10 @@ x86_ia32_threads TCONF  # hosted runs programs of the native ABI only
 x86_ia32_clone_bad_tls TCONF  # hosted runs programs of the native ABI only
 x86_ia32_futex TCONF  # hosted runs programs of the native ABI only
 x86_ia32_robust_list TCONF  # hosted runs programs of the native ABI only
+x86_ia32_clocks TCONF  # hosted runs programs of the native ABI only
+x86_ia32_sleep TCONF  # hosted runs programs of the native ABI only
+x86_ia32_timers TCONF  # hosted runs programs of the native ABI only
+x86_ia32_select_poll TCONF  # hosted runs programs of the native ABI only
+x86_ia32_usage TCONF  # hosted runs programs of the native ABI only
+x86_ia32_utimes TCONF  # hosted runs programs of the native ABI only
+x86_ia32_ipc_times TCONF  # hosted runs programs of the native ABI only

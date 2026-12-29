@@ -17,6 +17,7 @@
 #include <errno.h>
 #include <ir0/capability.h>
 #include <ir0/copy_user.h>
+#include <ir0/time_user.h>
 #include <ir0/cpu.h>
 #include <ir0/mm_port.h>
 #include <ir0/pid_namespace.h>
@@ -541,5 +542,5 @@ int64_t sys_sched_rr_get_interval(pid_t pid, struct timespec *interval)
 	if (p->sched_policy != SCHED_FIFO)
 		ts.tv_nsec = (p->sched_policy == SCHED_RR ? SCHED_RR_TIMESLICE_MS
 							  : SCHED_QUANTUM_MS) * NSEC_PER_MSEC_L;
-	return copy_to_user(interval, &ts, sizeof(ts)) != 0 ? -EFAULT : 0;
+	return put_timespec64(&ts, interval) != 0 ? -EFAULT : 0;
 }

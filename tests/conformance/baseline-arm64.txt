@@ -102,3 +102,10 @@ x86_ia32_threads TCONF  # x86-64 only
 x86_ia32_clone_bad_tls TCONF  # x86-64 only
 x86_ia32_futex TCONF  # x86-64 only
 x86_ia32_robust_list TCONF  # x86-64 only
+x86_ia32_clocks TCONF  # x86-64 only
+x86_ia32_sleep TCONF  # x86-64 only
+x86_ia32_timers TCONF  # x86-64 only
+x86_ia32_select_poll TCONF  # x86-64 only
+x86_ia32_usage TCONF  # x86-64 only
+x86_ia32_utimes TCONF  # x86-64 only
+x86_ia32_ipc_times TCONF  # x86-64 only

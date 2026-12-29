@@ -16,6 +16,7 @@
 #include <ir0/capability.h>
 #include <ir0/clock.h>
 #include <ir0/clock_wait.h>
+#include <ir0/compat.h>
 #include <ir0/copy_user.h>
 #include <ir0/cred.h>
 #include <ir0/errno.h>
@@ -30,6 +31,7 @@
 #include <ir0/signals.h>
 #include <ir0/spinlock.h>
 #include <ir0/time.h>
+#include <ir0/time_user.h>
 #include <ir0/timekeeping.h>
 #include <ir0/user_namespace.h>
 #include <ir0/wait.h>
@@ -57,15 +59,6 @@ struct mq_attr
 	long mq_msgsize;
 	long mq_curmsgs;
 	long reserved[4];
-};
-
-/* Linux struct sigevent: 64 bytes, the notification first. */
-struct mq_sigevent
-{
-	uint64_t value;
-	int32_t signo;
-	int32_t notify;
-	char pad[64 - 16];
 };
 
 struct mq_msg
@@ -400,7 +393,8 @@ int64_t sys_mq_open(const char *uname, int oflag, unsigned int mode,
 						 ACCESS_READ | ACCESS_WRITE;
 	if ((oflag & O_CREAT) && uattr)
 	{
-		if (copy_from_user(&attr, uattr, sizeof(attr)) != 0)
+		if (copy_longs_from_user(&attr, uattr,
+					 sizeof(attr) / sizeof(long)) != 0)
 			return -EFAULT;
 		ret = mq_attr_ok(ns, &attr);
 		if (ret != 0)
@@ -500,7 +494,7 @@ static int mq_deadline(const struct timespec *uabs, int *timed,
 	*timed = uabs != NULL;
 	if (!uabs)
 		return 0;
-	if (copy_from_user(&ts, uabs, sizeof(ts)) != 0)
+	if (get_timespec64(&ts, uabs) != 0)
 		return -EFAULT;
 	return ir0_clock_deadline_ns(&ts, 1, 1, deadline);
 }
@@ -753,7 +747,7 @@ int64_t sys_mq_timedreceive(int mqdes, char *umsg, size_t len,
 int64_t sys_mq_notify(int mqdes, const void *usev)
 {
 	process_t *cur = process_get_current();
-	struct mq_sigevent ev;
+	struct ksigevent ev;
 	struct file *f;
 	struct mqueue *q;
 	process_t *leader = NULL;
@@ -763,7 +757,7 @@ int64_t sys_mq_notify(int mqdes, const void *usev)
 
 	if (usev)
 	{
-		if (copy_from_user(&ev, usev, sizeof(ev)) != 0)
+		if (get_sigevent(&ev, usev) != 0)
 			return -EFAULT;
 		if (ev.notify != MQ_SIGEV_SIGNAL && ev.notify != MQ_SIGEV_NONE)
 			return -EINVAL;
@@ -820,7 +814,8 @@ int64_t sys_mq_getsetattr(int mqdes, const void *unew, void *uold)
 
 	if (unew)
 	{
-		if (copy_from_user(&attr, unew, sizeof(attr)) != 0)
+		if (copy_longs_from_user(&attr, unew,
+					 sizeof(attr) / sizeof(long)) != 0)
 			return -EFAULT;
 		if (attr.mq_flags & ~(long)IR0_O_NONBLOCK)
 			return -EINVAL;
@@ -839,7 +834,8 @@ int64_t sys_mq_getsetattr(int mqdes, const void *unew, void *uold)
 			   ((attr.mq_flags & IR0_O_NONBLOCK) ? O_NONBLOCK : 0);
 	ir0_spin_unlock_irqrestore(&mq_lock, flags);
 	fput(f);
-	if (uold && copy_to_user(uold, &old, sizeof(old)) != 0)
+	if (uold && copy_longs_to_user(uold, &old,
+				       sizeof(old) / sizeof(long)) != 0)
 		return -EFAULT;
 	return 0;
 }

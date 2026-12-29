@@ -75,3 +75,11 @@ int put_itimerspec64(const struct itimerspec *it, void *uit)
 	return put_timespec64(&it->it_value,
 			      (char *)uit + timespec_user_bytes());
 }
+
+int get_utimens64(struct timespec times[2], const void *utimes)
+{
+	if (get_timespec64(&times[0], utimes) != 0)
+		return -EFAULT;
+	return get_timespec64(&times[1],
+			      (const char *)utimes + timespec_user_bytes());
+}

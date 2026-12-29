@@ -57,6 +57,7 @@ EMBED(regs64);
 EMBED(ia32);
 EMBED(ia32sig);
 EMBED(ia32thr);
+EMBED(ia32time);
 EMBED(ia32dyn);
 EMBED(ia32interp);
 
@@ -327,6 +328,56 @@ int x86_ia32_robust_list(void)
 {
 	EXPECT(ia32_supported(), 0);
 	EXPECT(PART_OF(ia32thr, "robust"), 0);
+	return CONF_PASS;
+}
+
+/* Each call with a time, in its version of 32 bits and in that of 64. */
+int x86_ia32_clocks(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32time, "clocks"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_sleep(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32time, "sleep"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_timers(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32time, "timers"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_select_poll(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32time, "poll"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_usage(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32time, "usage"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_utimes(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32time, "utimes"), 0);
+	return CONF_PASS;
+}
+
+int x86_ia32_ipc_times(void)
+{
+	EXPECT(ia32_supported(), 0);
+	EXPECT(PART_OF(ia32time, "ipc"), 0);
 	return CONF_PASS;
 }
 
@@ -891,6 +942,13 @@ X86_ONLY(x86_ia32_siginfo)
 X86_ONLY(x86_ia32_sigaltstack)
 X86_ONLY(x86_ia32_signal_hostile)
 X86_ONLY(x86_ia32_handler_of_64bit)
+X86_ONLY(x86_ia32_clocks)
+X86_ONLY(x86_ia32_sleep)
+X86_ONLY(x86_ia32_timers)
+X86_ONLY(x86_ia32_select_poll)
+X86_ONLY(x86_ia32_usage)
+X86_ONLY(x86_ia32_utimes)
+X86_ONLY(x86_ia32_ipc_times)
 X86_ONLY(x86_ia32_threads)
 X86_ONLY(x86_ia32_clone_bad_tls)
 X86_ONLY(x86_ia32_futex)

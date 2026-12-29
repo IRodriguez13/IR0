@@ -33,6 +33,7 @@
 #include <ir0/spinlock.h>
 #include <ir0/shmem.h>
 #include <ir0/timekeeping.h>
+#include <ir0/time_user.h>
 #include <limits.h>
 
 /* Linux SEEK_MAX: whence values lseek(2) knows (SEEK_SET .. SEEK_HOLE). */
@@ -463,7 +464,7 @@ int64_t sys_ppoll(struct pollfd *user_fds, unsigned int nfds,
     return -ESRCH;
   if (timeout)
   {
-    if (copy_from_user(&ts, timeout, sizeof(ts)) != 0)
+    if (get_timespec64(&ts, timeout) != 0)
       return -EFAULT;
     if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000L)
       return -EINVAL;
@@ -486,7 +487,9 @@ int64_t sys_ppoll(struct pollfd *user_fds, unsigned int nfds,
  */
 static size_t fd_set_bytes(int nfds)
 {
-  return ((size_t)nfds + IR0_NFDBITS - 1) / IR0_NFDBITS * sizeof(ir0_fd_mask);
+  size_t size = in_compat_syscall() ? sizeof(int32_t) : sizeof(ir0_fd_mask);
+
+  return ((size_t)nfds + size * 8 - 1) / (size * 8) * size;
 }
 
 /**
@@ -662,7 +665,7 @@ int64_t sys_select(int nfds, fd_set *user_r, fd_set *user_w, fd_set *user_e,
 
   if (user_tv)
   {
-    if (copy_from_user(&tv, user_tv, sizeof(tv)) != 0)
+    if (get_timeval(&tv, user_tv) != 0)
       return -EFAULT;
     /* Linux kern_select(): the microseconds may be more than a second. */
     if (tv.tv_sec < 0 || tv.tv_usec < 0)
@@ -688,7 +691,7 @@ int64_t sys_select(int nfds, fd_set *user_r, fd_set *user_w, fd_set *user_e,
       remain = (uint64_t)timeout_ms - elapsed;
     tv.tv_sec = (time_t)(remain / 1000);
     tv.tv_usec = (suseconds_t)((remain % 1000) * 1000);
-    if (copy_to_user(user_tv, &tv, sizeof(tv)) != 0 && ret >= 0)
+    if (put_timeval(&tv, user_tv) != 0 && ret >= 0)
       return -EFAULT;
   }
   return ret;

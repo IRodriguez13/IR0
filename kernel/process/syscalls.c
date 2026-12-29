@@ -20,6 +20,7 @@
 #include <ir0/clock.h>
 #include <ir0/clone.h>
 #include <ir0/cgroup.h>
+#include <ir0/compat.h>
 #include <ir0/copy_user.h>
 #include <linux/resource.h>
 #include <ir0/cpu.h>
@@ -1004,7 +1005,7 @@ static int wait_put_rusage(void *ru, const struct task_usage *usage)
   if (!ru)
     return 0;
   task_usage_to_rusage(usage, &kr);
-  return copy_to_user(ru, &kr, sizeof(kr)) != 0 ? -EFAULT : 0;
+  return copy_longs_to_user(ru, &kr, sizeof(kr) / sizeof(long)) != 0 ? -EFAULT : 0;
 }
 
 int64_t sys_wait4(pid_t pid, int *status, int options, void *rusage)

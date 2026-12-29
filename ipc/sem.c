@@ -14,6 +14,7 @@
 #include <ir0/clock_wait.h>
 #include <ir0/clone.h>
 #include <ir0/copy_user.h>
+#include <ir0/time_user.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/mutex.h>
@@ -411,7 +412,7 @@ int64_t sys_semtimedop(int semid, struct sembuf *usops, size_t nsops,
 	{
 		struct timespec ts;
 
-		ret = copy_from_user(&ts, utimeout, sizeof(ts)) ? -EFAULT :
+		ret = get_timespec64(&ts, utimeout) ? -EFAULT :
 			ir0_clock_deadline_ns(&ts, 0, 0, &deadline);
 	}
 	if (ret)

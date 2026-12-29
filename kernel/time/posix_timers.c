@@ -14,6 +14,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/posix_timers.h>
+#include <ir0/compat.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
@@ -22,6 +23,7 @@
 #include <ir0/signals.h>
 #include <ir0/spinlock.h>
 #include <ir0/time.h>
+#include <ir0/time_user.h>
 #include <ir0/timekeeping.h>
 #include <ir0/timer.h>
 #include <kernel/time/time_syscalls.h>
@@ -30,16 +32,6 @@
 #define SIGEV_SIGNAL 0
 #define SIGEV_NONE 1
 #define SIGEV_THREAD_ID 4
-
-/* Linux struct sigevent: 64 bytes, the notification first. */
-struct k_sigevent
-{
-	uint64_t value;
-	int32_t signo;
-	int32_t notify;
-	int32_t tid;
-	char pad[64 - 20];
-};
 
 /*
  * One timer of a process (Linux struct k_itimer). Its expiry is on the
@@ -183,7 +175,7 @@ static int posix_timer_clock_ok(int clockid)
 }
 
 /* Check @ev the way Linux good_sigevent() does. */
-static int posix_timer_check_event(process_t *self, const struct k_sigevent *ev)
+static int posix_timer_check_event(process_t *self, const struct ksigevent *ev)
 {
 	process_t *t;
 	uint64_t flags;
@@ -207,7 +199,7 @@ int64_t sys_timer_create(int clockid, const void *sevp, int *timer_id)
 {
 	process_t *self = process_get_current();
 	struct signal_struct *sig;
-	struct k_sigevent ev;
+	struct ksigevent ev;
 	struct k_itimer *it;
 	unsigned long flags;
 	int ret;
@@ -220,7 +212,7 @@ int64_t sys_timer_create(int clockid, const void *sevp, int *timer_id)
 	memset(&ev, 0, sizeof(ev));
 	if (sevp)
 	{
-		if (copy_from_user(&ev, sevp, sizeof(ev)) != 0)
+		if (get_sigevent(&ev, sevp) != 0)
 			return -EFAULT;
 		ret = posix_timer_check_event(self, &ev);
 		if (ret)
@@ -301,7 +293,7 @@ int64_t sys_timer_gettime(int timer_id, struct itimerspec *curr_value)
 	ir0_spin_unlock_irqrestore(&posix_timers_lock, flags);
 	if (!it)
 		return -EINVAL;
-	if (copy_to_user(curr_value, &cur, sizeof(cur)) != 0)
+	if (put_itimerspec64(&cur, curr_value) != 0)
 		return -EFAULT;
 	return 0;
 }
@@ -321,7 +313,7 @@ int64_t sys_timer_settime(int timer_id, int flags,
 
 	if (!self || !self->signal)
 		return -ESRCH;
-	if (copy_from_user(&nv, new_value, sizeof(nv)) != 0)
+	if (get_itimerspec64(&nv, new_value) != 0)
 		return -EFAULT;
 	if (flags & ~TIMER_ABSTIME)
 		return -EINVAL;
@@ -356,7 +348,7 @@ int64_t sys_timer_settime(int timer_id, int flags,
 		mod_timer(&it->timer, value);
 	}
 	ir0_spin_unlock_irqrestore(&posix_timers_lock, irq);
-	if (old_value && copy_to_user(old_value, &ov, sizeof(ov)) != 0)
+	if (old_value && put_itimerspec64(&ov, old_value) != 0)
 		return -EFAULT;
 	return 0;
 }
