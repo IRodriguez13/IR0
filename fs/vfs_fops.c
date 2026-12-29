@@ -64,34 +64,6 @@ static int64_t vfs_read_user(struct file *f, struct iov_iter *to)
 	return (int64_t)total;
 }
 
-static int64_t vfs_write_user(struct file *f, struct iov_iter *from)
-{
-	struct vfs_file *vf = f->private_data;
-	size_t count = iov_iter_count(from);
-	char kbuf[PAGE_SIZE_4KB];
-	size_t total = 0;
-	int ret;
-
-	while (total < count)
-	{
-		size_t chunk = count - total;
-
-		if (chunk > sizeof(kbuf))
-			chunk = sizeof(kbuf);
-		if (copy_from_iter(kbuf, chunk, from) != chunk)
-			return total > 0 ? (int64_t)total : -EFAULT;
-		ret = vfs_write(vf, kbuf, chunk);
-		if (ret < 0)
-			return total > 0 ? (int64_t)total : ret;
-		if (ret == 0)
-			break;
-		total += (size_t)ret;
-		if ((size_t)ret < chunk)
-			break;
-	}
-	return (int64_t)total;
-}
-
 static int64_t vfs_fops_read(struct file *f, struct iov_iter *to)
 {
 	int64_t ret;
@@ -109,7 +81,7 @@ static int64_t vfs_fops_write(struct file *f, struct iov_iter *from)
 
 	mutex_lock(&f->f_pos_lock);
 	inode_lock(vf->inode);
-	ret = vfs_write_user(f, from);
+	ret = vfs_write_iter(vf, from, &vf->pos);
 	inode_unlock(vf->inode);
 	mutex_unlock(&f->f_pos_lock);
 	return ret;

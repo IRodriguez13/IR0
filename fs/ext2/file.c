@@ -68,7 +68,7 @@ int ext2_file_read(struct ext2_vol *v, uint32_t ino, void *buf, size_t count,
 		uint32_t first;
 		uint32_t blocks = 1;
 
-		ret = ext2_bmap(v, ino, &inode, index, 0, &first, NULL);
+		ret = ext2_bmap(v, ino, &inode, index, NULL, &first, NULL);
 		if (ret != 0)
 			break;
 		/* Blocks that follow on the medium too go in one read. */
@@ -76,7 +76,7 @@ int ext2_file_read(struct ext2_vol *v, uint32_t ino, void *buf, size_t count,
 		{
 			uint32_t next;
 
-			if (ext2_bmap(v, ino, &inode, index + blocks, 0, &next,
+			if (ext2_bmap(v, ino, &inode, index + blocks, NULL, &next,
 				      NULL) != 0 || next != first + blocks)
 				break;
 			blocks++;
@@ -113,6 +113,7 @@ static int ext2_write_blocks(struct ext2_vol *v, uint32_t ino, const void *buf,
 	struct ext2_inode was;
 	const uint8_t *from = buf;
 	uint64_t pos = (uint64_t)offset;
+	struct ext2_ahead ahead = { 0 };
 	/* Of what is behind @pos: data still to write, where on the medium. */
 	uint64_t run_pos = 0;
 	size_t run = 0;
@@ -144,8 +145,10 @@ static int ext2_write_blocks(struct ext2_vol *v, uint32_t ino, const void *buf,
 
 		if (chunk > count)
 			chunk = count;
-		ret = ext2_bmap(v, ino, &inode, pos / v->block_size, 1, &block,
-				&fresh);
+		ahead.want = (uint32_t)((off + count + v->block_size - 1) /
+					v->block_size);
+		ret = ext2_bmap(v, ino, &inode, pos / v->block_size, &ahead,
+				&block, &fresh);
 		/* What the block held before is never seen in the file. */
 		if (ret == 0 && fresh && chunk < v->block_size)
 			ret = ext2_zero_block(v, block);
@@ -166,6 +169,7 @@ static int ext2_write_blocks(struct ext2_vol *v, uint32_t ino, const void *buf,
 		pos += chunk;
 		count -= chunk;
 	}
+	ext2_put_ahead(v, &ahead);
 	/* What has its blocks is written, even if the next ones had none. */
 	if (err == 0 && from && run)
 		err = put(v, run_pos, from + *done, run);
@@ -349,7 +353,7 @@ int ext2_file_truncate(struct ext2_vol *v, uint32_t ino, uint64_t length)
 
 		/* A file that grows again reads zeros past the cut. */
 		if (tail != 0)
-			ret = ext2_bmap(v, ino, &inode, length / v->block_size, 0,
+			ret = ext2_bmap(v, ino, &inode, length / v->block_size, NULL,
 					&block, NULL);
 		for (; ret == 0 && block != 0 && tail < v->block_size;)
 		{
@@ -379,7 +383,7 @@ static int ext2_swap_lba(void *ctx, uint64_t index, uint64_t *lba)
 {
 	struct ext2_swap_file *file = ctx;
 	uint32_t block = 0;
-	int ret = ext2_bmap(file->v, file->ino, &file->inode, index, 0, &block,
+	int ret = ext2_bmap(file->v, file->ino, &file->inode, index, NULL, &block,
 			    NULL);
 
 	if (ret == 0)

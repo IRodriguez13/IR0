@@ -127,7 +127,7 @@ static int ext2_dir_load(struct ext2_vol *v, struct ext2_dir *d, uint32_t index)
 	uint32_t off;
 	int ret;
 
-	ret = ext2_bmap(v, d->ino, &d->inode, index, 0, &d->block, NULL);
+	ret = ext2_bmap(v, d->ino, &d->inode, index, NULL, &d->block, NULL);
 	if (ret == 0 && d->block == 0)
 		ret = -EIO;
 	if (ret == 0)
@@ -444,6 +444,7 @@ int ext2_dir_add(struct ext2_vol *v, uint32_t dir, const char *name,
 		 uint32_t child, mode_t mode)
 {
 	struct ext2_dir d;
+	struct ext2_ahead one = { .want = 1 };
 	uint32_t index;
 	int ret = ext2_dir_open(v, dir, &d);
 
@@ -460,7 +461,7 @@ int ext2_dir_add(struct ext2_vol *v, uint32_t dir, const char *name,
 		}
 	}
 	if (ret == 0)
-		ret = ext2_bmap(v, dir, &d.inode, d.blocks, 1, &d.block, NULL);
+		ret = ext2_bmap(v, dir, &d.inode, d.blocks, &one, &d.block, NULL);
 	if (ret == 0)
 	{
 		memset(d.buf, 0, v->block_size);
@@ -516,13 +517,14 @@ int ext2_dir_init(struct ext2_vol *v, uint32_t dir, struct ext2_inode *inode,
 		  uint32_t parent)
 {
 	struct ext2_dir d = { .ino = dir };
+	struct ext2_ahead one = { .want = 1 };
 	uint32_t dot = ext2_rec_len(1);
 	int ret;
 
 	d.buf = kmalloc(v->block_size);
 	if (!d.buf)
 		return -ENOMEM;
-	ret = ext2_bmap(v, dir, inode, 0, 1, &d.block, NULL);
+	ret = ext2_bmap(v, dir, inode, 0, &one, &d.block, NULL);
 	if (ret == 0)
 	{
 		memset(d.buf, 0, v->block_size);

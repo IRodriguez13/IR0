@@ -26,11 +26,16 @@
 #include <ir0/klog.h>
 #include <ir0/overflow.h>
 #include <ir0/inode.h>
+#include <ir0/paging.h>
 #include <ir0/path_user.h>
+#include <ir0/pmm.h>
 #include <ir0/process.h>
 #include <ir0/swap.h>
 #include <string.h>
 #include "vfs_internal.h"
+
+/* The buffer of vfs_write_iter(), when a page is not enough. */
+#define WRITE_BUF_PAGES 16U
 
 struct vfs_file *vfs_file_alloc(const char *path, int flags)
 {
@@ -549,37 +554,83 @@ int vfs_read(struct vfs_file *f, char *buf, size_t count)
     return (int)done;
 }
 
-int vfs_write(struct vfs_file *f, const char *buf, size_t count)
+/* @done bytes of @from at *@pos, by the @size bytes at @buf. */
+static int vfs_write_some(struct vfs_file *f, struct iov_iter *from, off_t *pos,
+			  void *buf, size_t size, size_t *done)
 {
-    off_t new_pos;
-    if (!f)   return -EBADF;
-    if (count == 0) return 0;
-    if (!buf) return -EFAULT;
-    if ((f->flags & IR0_O_ACCMODE) == IR0_O_RDONLY)
-        return -EBADF;
+	size_t len = copy_from_iter(buf, size, from);
+	off_t end;
+	int ret;
 
-    /*
-     * O_APPEND: move to end before every write.
-     * We grab the current size via stat.
-     */
-    if (f->flags & IR0_O_APPEND) {
-        stat_t st;
-        if (vfs_fstat(f, &st) == 0)
-            f->pos = st.st_size;
-    }
+	*done = 0;
+	if (len == 0)
+		return -EFAULT;
+	ret = vfs_file_io_write(f, buf, len, done, *pos);
+	if (ret != 0)
+		return ret;
+	if (*done > len)
+		return -EIO;
+	if (ir0_off_add_size_overflow(*pos, *done, &end))
+		return -EOVERFLOW;
+	*pos = end;
+	return 0;
+}
 
-    size_t done = 0;
-    int ret = vfs_file_io_write(f, buf, count, &done, f->pos);
-    if (ret != 0)
-        return ret;
-    if (done > count)
-        return -EIO;
-    if (ir0_off_add_size_overflow(f->pos, done, &new_pos))
-        return -EOVERFLOW;
-    f->pos = new_pos;
-    if (done)
-        fsnotify_change(f->path, f->inode, IN_MODIFY);
-    return (int)done;
+int64_t vfs_write_iter(struct vfs_file *f, struct iov_iter *from, off_t *pos)
+{
+	const size_t count = iov_iter_count(from);
+	char page[PAGE_SIZE_4KB];
+	size_t size = sizeof(page);
+	size_t pages = 0;
+	uintptr_t phys = 0;
+	size_t total = 0;
+	void *buf = page;
+	int ret = 0;
+	stat_t st;
+
+	if ((f->flags & IR0_O_ACCMODE) == IR0_O_RDONLY)
+		return -EBADF;
+	if (count == 0)
+		return 0;
+	/* pwrite(2) BUGS: Linux appends whatever the offset. */
+	if ((f->flags & IR0_O_APPEND) && vfs_fstat(f, &st) == 0)
+		*pos = st.st_size;
+	/* Who has a page cache takes more at once; others count on a page. */
+	if (count > size && f->inode && f->inode->i_sb->io_op->page_cache)
+	{
+		pages = (count + size - 1) / size;
+		if (pages > WRITE_BUF_PAGES)
+			pages = WRITE_BUF_PAGES;
+		phys = pmm_alloc_frames(pages);
+	}
+	if (phys)
+	{
+		buf = phys_to_virt(phys);
+		size *= pages;
+	}
+	while (total < count)
+	{
+		size_t want = count - total;
+		size_t done;
+
+		if (want > size)
+			want = size;
+		ret = vfs_write_some(f, from, pos, buf, want, &done);
+		/* What can be read of a buffer that ends in it is written. */
+		if (ret == -EFAULT && size > sizeof(page))
+		{
+			size = sizeof(page);
+			continue;
+		}
+		total += done;
+		if (ret != 0 || done == 0 || iov_iter_count(from) != count - total)
+			break;
+	}
+	for (; phys && pages; pages--)
+		pmm_free_frame(phys + (pages - 1) * PAGE_SIZE_4KB);
+	if (total)
+		fsnotify_change(f->path, f->inode, IN_MODIFY);
+	return total ? (int64_t)total : ret;
 }
 
 int vfs_pread(struct vfs_file *f, char *buf, size_t count, off_t offset)

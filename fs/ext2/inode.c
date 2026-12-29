@@ -203,7 +203,8 @@ static uint32_t ext2_goal(struct ext2_vol *v, uint32_t ino,
 }
 
 int ext2_bmap(struct ext2_vol *v, uint32_t ino, struct ext2_inode *inode,
-	      uint64_t index, int create, uint32_t *block, int *fresh)
+	      uint64_t index, struct ext2_ahead *ahead, uint32_t *block,
+	      int *fresh)
 {
 	uint32_t slot[4];
 	uint32_t table = 0;
@@ -227,10 +228,11 @@ int ext2_bmap(struct ext2_vol *v, uint32_t ino, struct ext2_inode *inode,
 			return ret;
 		if (next == 0)
 		{
-			if (!create)
+			if (!ahead)
 				return 0;
 			ret = ext2_alloc_block(v, ext2_goal(v, ino, inode, table,
-							    slot[level]), &next);
+							    slot[level]),
+					       ahead, &next);
 			if (ret != 0)
 				return ret;
 			/* A table is empty before anything names it. */

@@ -107,6 +107,7 @@ fs_ext2_inode_lifetime 39
 fs_ext2_large_file 42
 fs_ext2_write_reaches_disk_late 160
 fs_ext2_random_ops 400
+fs_write_up_to_a_hole 10
 fs_ext2_names_and_owners 268
 fs_ext2_parallel_writers 450
 fs_fat_mknod_eperm 32

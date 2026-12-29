@@ -182,8 +182,25 @@ static inline uint64_t ext2_block_pos(const struct ext2_vol *v, uint32_t block)
 }
 
 /* balloc.c */
-/* A free block, the nearest after @goal there is; its contents are stale. */
-int ext2_alloc_block(struct ext2_vol *v, uint32_t goal, uint32_t *block);
+/*
+ * Blocks taken at once for who writes: @count from @block on are in no file
+ * yet, and the next time up to @want are taken, 1 or more. Who has it gives
+ * back what is left (ext2_put_ahead()).
+ */
+struct ext2_ahead
+{
+	uint32_t block;
+	uint32_t count;
+	uint32_t want;
+};
+
+/*
+ * A free block, of @ahead or the nearest after @goal there is; its contents
+ * are stale.
+ */
+int ext2_alloc_block(struct ext2_vol *v, uint32_t goal, struct ext2_ahead *ahead,
+		     uint32_t *block);
+void ext2_put_ahead(struct ext2_vol *v, struct ext2_ahead *ahead);
 void ext2_free_blocks(struct ext2_vol *v, uint32_t block, uint32_t count);
 int ext2_alloc_inode(struct ext2_vol *v, uint32_t parent, int directory,
 		     uint32_t *ino);
@@ -202,11 +219,12 @@ int ext2_init_inode(struct ext2_vol *v, uint32_t ino,
 uint64_t ext2_inode_size(const struct ext2_inode *inode);
 /*
  * The block of @inode, number @ino, that holds its block @index; 0: a hole.
- * With @create a hole gets a block: *@fresh says that its contents are stale.
+ * With @ahead a hole gets a block: *@fresh says that its contents are stale.
  * @inode changes in memory only.
  */
 int ext2_bmap(struct ext2_vol *v, uint32_t ino, struct ext2_inode *inode,
-	      uint64_t index, int create, uint32_t *block, int *fresh);
+	      uint64_t index, struct ext2_ahead *ahead, uint32_t *block,
+	      int *fresh);
 int ext2_file_read(struct ext2_vol *v, uint32_t ino, void *buf, size_t count,
 		   size_t *done, off_t offset);
 int ext2_file_write(struct ext2_vol *v, uint32_t ino, const void *buf,

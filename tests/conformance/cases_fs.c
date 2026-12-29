@@ -2865,6 +2865,41 @@ int fs_ext2_write_reaches_disk_late(void)
 	return CONF_PASS;
 }
 
+#define HOLE_PAGES 20
+
+/*
+ * What can be read of a buffer that ends in memory that is not there is
+ * written, by write(2) and by pwrite(2), and the rest is not an error yet.
+ */
+int fs_write_up_to_a_hole(void)
+{
+	static char back[HOLE_PAGES * (long)RT_PAGE];
+	char *buf;
+	long fd;
+	long a;
+	long i;
+
+	OK(a, S6(SYS_mmap, 0, (HOLE_PAGES + 1) * RT_PAGE, PROT_READ | PROT_WRITE,
+		 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	buf = (char *)a;
+	for (i = 0; i < HOLE_PAGES * (long)RT_PAGE; i++)
+		buf[i] = (char)(i / 7);
+	EXPECT(S2(SYS_munmap, buf + HOLE_PAGES * (long)RT_PAGE, RT_PAGE), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "hole", O_CREAT | O_RDWR, 0600));
+	EXPECT(S3(SYS_write, fd, buf, (HOLE_PAGES + 1) * RT_PAGE), HOLE_PAGES * (long)RT_PAGE);
+	EXPECT_ERR(S3(SYS_write, fd, buf + HOLE_PAGES * (long)RT_PAGE, RT_PAGE), EFAULT);
+	EXPECT(S3(SYS_lseek, fd, 0, SEEK_CUR), HOLE_PAGES * (long)RT_PAGE);
+	EXPECT(S4(SYS_pread64, fd, back, sizeof(back), 0), HOLE_PAGES * (long)RT_PAGE);
+	CHECK(rt_memeq(back, buf, sizeof(back)));
+	EXPECT(S2(SYS_ftruncate, fd, 0), 0);
+	EXPECT(S4(SYS_pwrite64, fd, buf + RT_PAGE, HOLE_PAGES * (long)RT_PAGE, RT_PAGE),
+	       (HOLE_PAGES - 1) * RT_PAGE);
+	EXPECT(S4(SYS_pread64, fd, back, sizeof(back), RT_PAGE), (HOLE_PAGES - 1) * RT_PAGE);
+	CHECK(rt_memeq(back, buf + RT_PAGE, (HOLE_PAGES - 1) * RT_PAGE));
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
 #define RANDOM_MAX (96 * 1024)
 #define RANDOM_OPS 1200
 

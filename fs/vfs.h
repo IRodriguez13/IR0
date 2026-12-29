@@ -365,8 +365,12 @@ int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out);
 int vfs_tmpfile(const char *path, int flags, mode_t mode,
                 struct vfs_file **out);
 int vfs_read(struct vfs_file *f, char *buf, size_t count);
-int vfs_write(struct vfs_file *f, const char *buf, size_t count);
 struct iov_iter;
+/*
+ * write(2) of @from at *@pos, which moves by what was written; at the end of the
+ * file with O_APPEND. The inode is locked. How many bytes, or -errno for none.
+ */
+int64_t vfs_write_iter(struct vfs_file *f, struct iov_iter *from, off_t *pos);
 /*
  * What the page cache can give to @to of a read at @offset, *@done bytes, the
  * position left alone. -EAGAIN: the rest is for vfs_pread(). See filemap_read().

@@ -268,10 +268,10 @@ static int64_t file_pwrite64(int fd, const void *buf, size_t count,
 {
   struct fd file_fd __free(fdput) = fdget(fd);
   struct file *file = fd_file(file_fd);
-  char *kbuf;
   struct vfs_file *f;
-  size_t total = 0;
-  int64_t ret = 0;
+  struct iov_iter from;
+  struct iovec iov;
+  int64_t ret;
 
   if (offset < 0)
     return -EINVAL;
@@ -292,36 +292,10 @@ static int64_t file_pwrite64(int fd, const void *buf, size_t count,
   if (count == 0)
     return 0;
 
-  kbuf = kmalloc(PAGE_SIZE_4KB);
-  if (!kbuf)
-    return -ENOMEM;
+  iov_iter_init_one(&from, &iov, (void *)buf, count);
   inode_lock(f->inode);
-  while (total < count)
-  {
-    size_t chunk = count - total;
-    int n;
-
-    if (chunk > PAGE_SIZE_4KB)
-      chunk = PAGE_SIZE_4KB;
-    if (copy_from_user(kbuf, (const char *)buf + total, chunk) != 0)
-    {
-      ret = -EFAULT;
-      break;
-    }
-    n = vfs_pwrite(f, kbuf, chunk, offset + (off_t)total);
-    if (n < 0)
-    {
-      ret = n;
-      break;
-    }
-    total += (size_t)n;
-    if ((size_t)n < chunk)
-      break;
-  }
+  ret = vfs_write_iter(f, &from, &offset);
   inode_unlock(f->inode);
-  kfree(kbuf);
-  if (total > 0)
-    ret = (int64_t)total;
   return ret;
 }
 

@@ -20,14 +20,16 @@
 #define EXT2_SECTOR_BITS (EXT2_SECTOR_SIZE * 8U)
 
 /*
- * Take the first clear bit of [@first, @limit) of the bitmap in @block.
- * -ENOSPC when they are all set.
+ * Take the first clear bit of [@first, @limit) of the bitmap in @block, and
+ * the clear ones that follow it in its sector: *@count at most, and how many
+ * goes there. -ENOSPC when they are all set.
  */
 static int ext2_bitmap_take(struct ext2_vol *v, uint32_t block, uint32_t first,
-			    uint32_t limit, uint32_t *bit)
+			    uint32_t limit, uint32_t *bit, uint32_t *count)
 {
 	uint8_t map[EXT2_SECTOR_SIZE];
 	uint32_t n = first;
+	uint32_t end;
 
 	while (n < limit)
 	{
@@ -48,9 +50,17 @@ static int ext2_bitmap_take(struct ext2_vol *v, uint32_t block, uint32_t first,
 			}
 			if (*byte & (1U << (n % 8)))
 				continue;
-			*byte |= (uint8_t)(1U << (n % 8));
+			end = base + EXT2_SECTOR_BITS;
+			if (end > limit)
+				end = limit;
+			if (end - n > *count)
+				end = n + *count;
 			*bit = n;
-			return ext2_dev_write(v, pos + (n - base) / 8, byte, 1);
+			for (; n < end && !(map[(n - base) / 8] & (1U << (n % 8))); n++)
+				map[(n - base) / 8] |= (uint8_t)(1U << (n % 8));
+			*count = n - *bit;
+			return ext2_dev_write(v, pos + (*bit - base) / 8, byte,
+					      (n - 1) / 8 - *bit / 8 + 1);
 		}
 	}
 	return -ENOSPC;
@@ -98,36 +108,40 @@ static uint32_t ext2_group_blocks(const struct ext2_vol *v, uint32_t group)
 }
 
 /*
- * Linux ext2_has_free_blocks(): the last ones are for CAP_SYS_RESOURCE and
- * for the user and the group the superblock names (no group when it is 0).
+ * How many blocks the caller may take. Linux ext2_has_free_blocks(): the last
+ * ones are for CAP_SYS_RESOURCE and for the user and the group the superblock
+ * names (no group when it is 0).
  */
-static int ext2_may_take_block(const struct ext2_vol *v)
+static uint32_t ext2_blocks_to_take(const struct ext2_vol *v)
 {
 	const struct ir0_task_cred *cred = ir0_current_cred();
 	uint32_t resgid = v->super.s_def_resgid;
+	uint32_t free = v->super.s_free_blocks_count;
 
-	if (!cred)
-		return v->super.s_free_blocks_count > 0;
-
-	if (v->super.s_free_blocks_count > v->super.s_r_blocks_count)
-		return 1;
-	return v->super.s_free_blocks_count > 0 &&
-	       (capable(CAP_SYS_RESOURCE) ||
-		cred->euid == v->super.s_def_resuid ||
-		(resgid != ROOT_GID && cred_in_group(cred, resgid)));
+	if (!cred || free == 0 || v->super.s_r_blocks_count == 0 ||
+	    cred->euid == v->super.s_def_resuid ||
+	    (resgid != ROOT_GID && cred_in_group(cred, resgid)))
+		return free;
+	if (free > v->super.s_r_blocks_count)
+		return free - v->super.s_r_blocks_count;
+	return capable(CAP_SYS_RESOURCE) ? free : 0;
 }
 
-/* alloc_lock held. */
-static int ext2_take_block(struct ext2_vol *v, uint32_t goal, uint32_t *block)
+/* alloc_lock held. Up to *@count blocks in a row, 1 or more: how many goes there. */
+static int ext2_take_blocks(struct ext2_vol *v, uint32_t goal, uint32_t *block,
+			    uint32_t *count)
 {
+	uint32_t most = ext2_blocks_to_take(v);
 	uint32_t first = v->super.s_first_data_block;
 	uint32_t per_group = v->super.s_blocks_per_group;
 	uint32_t group;
 	uint32_t start;
 	uint32_t i;
 
-	if (!ext2_may_take_block(v))
+	if (most == 0)
 		return -ENOSPC;
+	if (*count > most)
+		*count = most;
 	if (goal < first || goal >= v->super.s_blocks_count)
 		goal = first;
 	group = (goal - first) / per_group;
@@ -141,11 +155,12 @@ static int ext2_take_block(struct ext2_vol *v, uint32_t goal, uint32_t *block)
 
 		if (g->bg_free_blocks_count != 0)
 			ret = ext2_bitmap_take(v, g->bg_block_bitmap, start,
-					       ext2_group_blocks(v, group), &bit);
+					       ext2_group_blocks(v, group), &bit,
+					       count);
 		if (ret == 0)
 		{
-			g->bg_free_blocks_count--;
-			v->super.s_free_blocks_count--;
+			g->bg_free_blocks_count -= (uint16_t)*count;
+			v->super.s_free_blocks_count -= *count;
 			*block = first + group * per_group + bit;
 			return ext2_write_super(v, group);
 		}
@@ -157,14 +172,32 @@ static int ext2_take_block(struct ext2_vol *v, uint32_t goal, uint32_t *block)
 	return -ENOSPC;
 }
 
-int ext2_alloc_block(struct ext2_vol *v, uint32_t goal, uint32_t *block)
+int ext2_alloc_block(struct ext2_vol *v, uint32_t goal, struct ext2_ahead *ahead,
+		     uint32_t *block)
 {
-	int ret;
+	int ret = 0;
 
-	mutex_lock(&v->alloc_lock);
-	ret = ext2_take_block(v, goal, block);
-	mutex_unlock(&v->alloc_lock);
-	return ret;
+	if (ahead->count == 0)
+	{
+		uint32_t count = ahead->want;
+
+		mutex_lock(&v->alloc_lock);
+		ret = ext2_take_blocks(v, goal, &ahead->block, &count);
+		mutex_unlock(&v->alloc_lock);
+		if (ret != 0)
+			return ret;
+		ahead->count = count;
+	}
+	*block = ahead->block++;
+	ahead->count--;
+	return 0;
+}
+
+void ext2_put_ahead(struct ext2_vol *v, struct ext2_ahead *ahead)
+{
+	if (ahead->count != 0)
+		ext2_free_blocks(v, ahead->block, ahead->count);
+	ahead->count = 0;
 }
 
 void ext2_free_blocks(struct ext2_vol *v, uint32_t block, uint32_t count)
@@ -236,11 +269,13 @@ static int ext2_take_inode(struct ext2_vol *v, uint32_t parent, int directory,
 		struct ext2_group *g = &v->group[group];
 		uint32_t first = group == 0 ? v->super.s_first_ino - 1 : 0;
 		uint32_t bit;
+		uint32_t one = 1;
 		int ret = -ENOSPC;
 
 		if (g->bg_free_inodes_count != 0)
 			ret = ext2_bitmap_take(v, g->bg_inode_bitmap, first,
-					       v->super.s_inodes_per_group, &bit);
+					       v->super.s_inodes_per_group, &bit,
+					       &one);
 		if (ret == 0)
 		{
 			g->bg_free_inodes_count--;
