@@ -1095,7 +1095,6 @@ void process_destroy(process_t *p);
  */
 int process_kernel_stack_alloc(process_t *p);
 void process_kernel_stack_free(process_t *p);
-void process_unmap_user_address_space(process_t *p);
 int process_remove_from_list(process_t *target);
 
 /*

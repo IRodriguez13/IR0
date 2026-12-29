@@ -1207,7 +1207,7 @@ static int exec_flush_mm(process_t *proc, const struct exec_image *image)
 
 	/* A reader of /proc on another CPU may have a reference to this mm. */
 	mmap_write_lock(proc->mm);
-	process_unmap_user_address_space(proc);
+	(void)process_unmap_user_pages_all(process_pgd(proc));
 	vma_free_list(process_mmap_list(proc));
 	process_mm_set_mmap_list(proc, NULL);
 	old = proc->mm->exe_file;

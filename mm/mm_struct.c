@@ -70,7 +70,7 @@ void mm_put(mm_struct_t *mm)
 	mm_context_destroy(mm);
 	if (mm->page_directory && mm->owns_tables)
 	{
-		process_unmap_user_pages_all(mm->page_directory, NULL);
+		(void)process_unmap_user_pages_all(mm->page_directory);
 		mm_destroy_user_root(mm->page_directory);
 		mm->page_directory = NULL;
 	}

@@ -249,7 +249,7 @@ void ktest_reclaim_freed_page_tables_safely(void)
 	address_space_root_t root;
 	uintptr_t va = USER_MMAP_END - PAGE_SIZE_4KB;
 	uint64_t phys = 0;
-	process_reclaim_stats_t stats;
+	size_t gone;
 
 	KTEST_BEGIN("reclaim_freed_page_tables_safely");
 	pid = spawn_kernel(ktest_reclaim_child_entry, "reclaim_child");
@@ -279,14 +279,13 @@ void ktest_reclaim_freed_page_tables_safely(void)
 				KASSERT(is_page_mapped_in_directory(root, va,
 								    NULL) == 1);
 
-				memset(&stats, 0, sizeof(stats));
 				/*
 				 * Make the UAF visible: a table freed mid-walk
 				 * is overwritten with 0xA5 instead of keeping
 				 * stale zeros.
 				 */
 				paging_test_poison_freed_tables(1);
-				process_unmap_user_pages_all(root, &stats);
+				gone = process_unmap_user_pages_all(root);
 				paging_test_poison_freed_tables(0);
 
 				/*
@@ -295,9 +294,7 @@ void ktest_reclaim_freed_page_tables_safely(void)
 				 * the freed entries, counting every poisoned
 				 * slot as a mapping.
 				 */
-				KASSERT_EQ(stats.mapped_pages, 1ULL);
-				KASSERT_EQ(stats.freed_pages, 1ULL);
-				KASSERT_EQ(stats.missing_pages, 0ULL);
+				KASSERT_EQ(gone, 1ULL);
 				KASSERT(is_page_mapped_in_directory(root, va,
 								    NULL) == 0);
 			}

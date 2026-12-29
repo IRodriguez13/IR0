@@ -583,7 +583,7 @@ static void unmap_batch_flush(struct unmap_batch *batch)
 	batch->ntables = 0;
 }
 
-/* Room for one more page: its frame and the three tables above it. */
+/* Room for a frame, and for the three tables that may go after it. */
 static void unmap_batch_reserve(struct unmap_batch *batch)
 {
 	if (batch->nframes == UNMAP_BATCH_FRAMES ||
@@ -605,79 +605,118 @@ static void unmap_batch_cover(struct unmap_batch *batch, uintptr_t va)
 		batch->end = va + PAGE_SIZE_4KB;
 }
 
-/*
- * Clear the leaf of @virt_addr and every table it leaves empty; what they
- * held goes to @batch. -1 when nothing was mapped there.
- */
-static int unmap_page_gather(struct unmap_batch *batch, uintptr_t virt_addr)
+/* Take a leaf that maps something, or a swap slot, out of its table. */
+static void unmap_leaf(struct unmap_batch *batch, uint64_t *pte, uintptr_t va)
 {
-	address_space_root_t root = batch->root;
-	size_t idx[4];
-	uint64_t *level1_table;
-	uint64_t *level2_table;
-	uint64_t *level3_table;
-	uint64_t phys_frame;
+	const uint64_t entry = *pte;
 
-	mm_va_indices(virt_addr, idx);
-
-	if (!mm_pte_present(root[idx[0]]))
-		return -1;
-	if (paging_entry_large(root[idx[0]]))
-		return -1;
-	level1_table = paging_entry_table(root[idx[0]]);
-	if (!level1_table || !mm_pte_present(level1_table[idx[1]]))
-		return -1;
-	if (paging_entry_large(level1_table[idx[1]]))
-		return -1;
-	level2_table = paging_entry_table(level1_table[idx[1]]);
-	if (!level2_table || !mm_pte_present(level2_table[idx[2]]))
-		return -1;
-	if (paging_entry_large(level2_table[idx[2]]))
-		return -1;
-	level3_table = paging_entry_table(level2_table[idx[2]]);
-	if (!level3_table)
-		return -1;
-
-	unmap_batch_reserve(batch);
-	if (!mm_pte_present(level3_table[idx[3]]))
+	*pte = 0;
+	unmap_batch_cover(batch, va);
+	if (mm_pte_is_swap(entry))
 	{
-		if (!mm_pte_is_swap(level3_table[idx[3]]))
-			return -1;
-		(void)ir0_swap_drop_pte(level3_table[idx[3]]);
-		level3_table[idx[3]] = 0;
-		unmap_batch_cover(batch, virt_addr);
-		return 0;
+		(void)ir0_swap_drop_pte(entry);
+		return;
 	}
-
-	phys_frame = paging_entry_pfn(level3_table[idx[3]]);
-	level3_table[idx[3]] = 0;
 	atomic64_add(1, &ir0_mm_leaf_freed);
-	unmap_batch_cover(batch, virt_addr);
-	batch->frames[batch->nframes++] = phys_frame;
+	batch->frames[batch->nframes++] = paging_entry_pfn(entry);
+}
 
-	/*
-	 * Tables of kernel addresses stay (Linux vmap): every root shares them,
-	 * another CPU may hold a cached pointer to one or be filling it.
-	 */
+/*
+ * The leaf table that @idx leads to in @tables[3], and those above it from the root in
+ * @tables[0]. If one is missing, or a large leaf is there, 0; @span is how
+ * much address space the entry looked at last covers.
+ */
+static int walk_to_leaf_table(address_space_root_t root, const size_t idx[4],
+			      uint64_t *tables[4], uintptr_t *span)
+{
+	const size_t entries = mm_table_entries();
+	int level;
+
+	*span = PAGE_SIZE_4KB * entries * entries * entries;
+	tables[0] = root;
+	for (level = 0; level < 3; level++)
+	{
+		const uint64_t entry = tables[level][idx[level]];
+
+		if (!mm_pte_present(entry) || paging_entry_large(entry))
+			return 0;
+		tables[level + 1] = paging_entry_table(entry);
+		if (!tables[level + 1])
+			return 0;
+		*span /= entries;
+	}
+	return 1;
+}
+
+/*
+ * Give the tables above a leaf that are empty now to @batch. Those of kernel
+ * addresses stay (Linux vmap): every root shares them, another CPU may hold a
+ * cached pointer to one or be filling it.
+ */
+static void unmap_empty_tables(struct unmap_batch *batch, const size_t idx[4],
+			       uint64_t *tables[4])
+{
+	int level;
+
 	if (!mm_user_root_slot((unsigned)idx[0]))
-		return 0;
+		return;
+	for (level = 3; level > 0 && page_table_is_empty(tables[level]); level--)
+	{
+		batch->tables[batch->ntables++] =
+			paging_entry_pfn(tables[level - 1][idx[level - 1]]);
+		tables[level - 1][idx[level - 1]] = 0;
+	}
+}
 
-	if (page_table_is_empty(level3_table))
+/*
+ * Drop what [start, end) maps, in RAM or swapped out: a table at a time, so
+ * each is looked through for other entries once. With @process_only, leaves
+ * of the kernel in the user half stay. How many pages went.
+ */
+static size_t unmap_range(address_space_root_t root, uintptr_t start,
+			  uintptr_t end, int process_only)
+{
+	const size_t entries = mm_table_entries();
+	struct unmap_batch batch;
+	uintptr_t va = start & (uintptr_t)PAGE_FRAME_MASK;
+	size_t gone = 0;
+
+	if (!root || entries == 0)
+		return 0;
+	unmap_batch_init(&batch, root);
+	while (va < end)
 	{
-		batch->tables[batch->ntables++] = paging_entry_pfn(level2_table[idx[2]]);
-		level2_table[idx[2]] = 0;
+		uint64_t *tables[4];
+		uintptr_t span;
+		uintptr_t next;
+		size_t idx[4];
+		size_t before = gone;
+
+		mm_va_indices(va, idx);
+		if (!walk_to_leaf_table(root, idx, tables, &span))
+		{
+			next = (va & ~(span - 1)) + span;
+			if (next <= va)
+				break;
+			va = next;
+			continue;
+		}
+		for (; idx[3] < entries && va < end; idx[3]++, va += PAGE_SIZE_4KB)
+		{
+			uint64_t *pte = &tables[3][idx[3]];
+
+			if (*pte == 0 || (process_only && !mm_pte_is_swap(*pte) &&
+					  !pte_user_page(*pte)))
+				continue;
+			unmap_batch_reserve(&batch);
+			unmap_leaf(&batch, pte, va);
+			gone++;
+		}
+		if (gone != before)
+			unmap_empty_tables(&batch, idx, tables);
 	}
-	if (page_table_is_empty(level2_table))
-	{
-		batch->tables[batch->ntables++] = paging_entry_pfn(level1_table[idx[1]]);
-		level1_table[idx[1]] = 0;
-	}
-	if (page_table_is_empty(level1_table))
-	{
-		batch->tables[batch->ntables++] = paging_entry_pfn(root[idx[0]]);
-		root[idx[0]] = 0;
-	}
-	return 0;
+	unmap_batch_flush(&batch);
+	return gone;
 }
 
 /**
@@ -686,15 +725,9 @@ static int unmap_page_gather(struct unmap_batch *batch, uintptr_t virt_addr)
  */
 int unmap_page_in_directory(address_space_root_t root, uintptr_t virt_addr)
 {
-	struct unmap_batch batch;
-	int ret;
+	const uintptr_t page = virt_addr & (uintptr_t)PAGE_FRAME_MASK;
 
-	if (!root)
-		return -1;
-	unmap_batch_init(&batch, root);
-	ret = unmap_page_gather(&batch, virt_addr);
-	unmap_batch_flush(&batch);
-	return ret;
+	return unmap_range(root, page, page + PAGE_SIZE_4KB, 0) ? 0 : -1;
 }
 
 /*
@@ -734,53 +767,20 @@ uintptr_t paging_next_leaf_table(address_space_root_t root, uintptr_t va)
 
 /*
  * Linux zap_page_range(): drop every 4 KiB leaf (present or swapped out) in
- * [start, end). Absent subtrees are skipped whole, so unmapping a sparse or
- * empty range does not walk it page by page. The caller has checked that
- * the range holds no kernel leaf.
+ * [start, end). The caller has checked that the range holds no kernel leaf.
  */
 void unmap_user_region_in_directory(address_space_root_t root, uintptr_t start,
 				    uintptr_t end)
 {
-	size_t entries = mm_table_entries();
-	uintptr_t va = start & (uintptr_t)PAGE_FRAME_MASK;
-	struct unmap_batch batch;
+	(void)unmap_range(root, start, end, 0);
+}
 
-	if (!root || entries == 0)
-		return;
+size_t process_unmap_user_pages_all(address_space_root_t root)
+{
+	const size_t entries = mm_table_entries();
+	const uintptr_t slot = PAGE_SIZE_4KB * entries * entries * entries;
 
-	unmap_batch_init(&batch, root);
-	while (va < end)
-	{
-		size_t idx[4];
-		uint64_t *table = root;
-		uintptr_t span = PAGE_SIZE_4KB;
-		uintptr_t next;
-		int level;
-
-		for (level = 0; level < 3; level++)
-			span *= entries;
-		mm_va_indices(va, idx);
-		for (level = 0; level < 4; level++)
-		{
-			uint64_t entry = table[idx[level]];
-
-			if (level == 3)
-			{
-				if (entry != 0)
-					(void)unmap_page_gather(&batch, va);
-				break;
-			}
-			if (!mm_pte_present(entry) || paging_entry_large(entry))
-				break;
-			table = paging_entry_table(entry);
-			span /= entries;
-		}
-		next = (va & ~(span - 1)) + span;
-		if (next <= va)
-			break;
-		va = next;
-	}
-	unmap_batch_flush(&batch);
+	return unmap_range(root, 0, slot * mm_user_root_slots(), 1);
 }
 
 /* Map user page with U/S=1 permissions */

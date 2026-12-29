@@ -226,7 +226,7 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 	{
 		klog_debug("KERN", "spawn: kernel stack alloc failed");
 		if (process_mm_owns_tables(proc))
-			process_unmap_user_pages_all(process_pgd(proc), NULL);
+			(void)process_unmap_user_pages_all(process_pgd(proc));
 		goto fail_proc;
 	}
 	/*

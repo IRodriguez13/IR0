@@ -104,14 +104,14 @@ int copy_process_memory(struct process *parent, struct process *child)
                         if (mm_diag_fault_hit("mm.fork_copy_pte") ||
                             ir0_swap_dup_pte(page_entry) != 0)
                         {
-                            process_unmap_user_pages_all(child_root, NULL);
+                            (void)process_unmap_user_pages_all(child_root);
                             return -1;
                         }
                         if (paging_install_pte(child_root, virt_addr,
                                                page_entry) != 0)
                         {
                             (void)ir0_swap_drop_pte(page_entry);
-                            process_unmap_user_pages_all(child_root, NULL);
+                            (void)process_unmap_user_pages_all(child_root);
                             return -1;
                         }
                         continue;
@@ -147,7 +147,7 @@ int copy_process_memory(struct process *parent, struct process *child)
                         map_page_in_directory(child_root, virt_addr,
                                               parent_phys, flags) != 0)
                     {
-                        process_unmap_user_pages_all(child_root, NULL);
+                        (void)process_unmap_user_pages_all(child_root);
                         return -1;
                     }
 
