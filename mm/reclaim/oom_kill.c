@@ -10,8 +10,8 @@
  *
  * Linux reference: mm/oom_kill.c (out_of_memory / select_bad_process /
  * oom_kill_process) and __alloc_pages_slowpath, which runs the killer only
- * after direct reclaim has failed. IR0 has no swap or page cache; reclaimers
- * register on the facade, and the hook kills only when that scan frees nothing.
+ * after direct reclaim has failed: the hook kills only when a pass of the
+ * registered reclaimers (file pages, swap, ...) frees nothing.
  */
 
 #include <ir0/oom.h>
@@ -20,6 +20,7 @@
 #include <ir0/reclaim.h>
 #include <ir0/sched.h>
 #include <ir0/signals.h>
+#include <ir0/swap.h>
 #include <ir0/process.h>
 #include <ir0/mm_struct.h>
 #include <ir0/pmm.h>
@@ -163,8 +164,12 @@ uint64_t oom_kill_count(void)
     return (uint64_t)atomic64_read(&oom_kills);
 }
 
-static int oom_kill_process(struct process *victim, const char *reason)
+/* @reclaim: what the pass before the kill did; the log says it (Linux dump_header()). */
+static int oom_kill_process(struct process *victim, const char *reason,
+			    const struct ir0_reclaim_result *reclaim)
 {
+    struct ir0_swap_stats swap;
+    size_t free = 0;
     int pid;
 
     if (!victim)
@@ -178,10 +183,15 @@ static int oom_kill_process(struct process *victim, const char *reason)
      * Linux logs the victim before signalling so a hang inside teardown still
      * leaves the audit trail on the serial console.
      */
+    pmm_stats(NULL, NULL, &free);
+    ir0_swap_get_stats(&swap);
     klog_info_fmt("OOM",
-                    "[OOM] kill pid=%d comm=%s reason=%s",
+                    "[OOM] kill pid=%d comm=%s reason=%s free=%u swapfree=%u scans=%u failed=%u",
                     pid, victim->comm[0] ? victim->comm : "(none)",
-                    reason ? reason : "unknown");
+                    reason ? reason : "unknown", (unsigned)free,
+                    (unsigned)swap.freeswap_pages,
+                    (unsigned)reclaim->reclaimers_scanned,
+                    (unsigned)reclaim->reclaimers_failed);
     atomic64_add(1, &oom_kills);
 
     /* The victim frees its memory itself, on its way back to user mode. */
@@ -193,7 +203,8 @@ static int oom_kill_process(struct process *victim, const char *reason)
     return 0;
 }
 
-static int oom_kill_one(const process_t *origin, const char *reason)
+static int oom_kill_one(const process_t *origin, const char *reason,
+			const struct ir0_reclaim_result *reclaim)
 {
 	struct ir0_oom_candidate candidate;
 	struct ir0_oom_candidate best;
@@ -229,12 +240,13 @@ static int oom_kill_one(const process_t *origin, const char *reason)
 			      (int)origin->task.pid, reason);
 		return -ESRCH;
 	}
-	rc = oom_kill_process(victim, reason);
+	rc = oom_kill_process(victim, reason, reclaim);
 	put_task_struct(victim);
 	return rc;
 }
 
-static int oom_out_of_memory(const process_t *origin, const char *reason)
+static int oom_out_of_memory(const process_t *origin, const char *reason,
+			     const struct ir0_reclaim_result *reclaim)
 {
 	int rc = 0;
 
@@ -242,7 +254,7 @@ static int oom_out_of_memory(const process_t *origin, const char *reason)
 	if (!test_and_set_bit_lock(0, &oom_scan_active))
 	{
 		if (!oom_victim_is_dying())
-			rc = oom_kill_one(origin, reason);
+			rc = oom_kill_one(origin, reason, reclaim);
 		clear_bit_unlock(0, &oom_scan_active);
 	}
 	/* Let the victim go first (Linux schedule_timeout_killable(1)). */
@@ -253,7 +265,7 @@ static int oom_out_of_memory(const process_t *origin, const char *reason)
 
 int oom_handle_alloc_failure(struct process *current, const char *site)
 {
-    struct ir0_reclaim_result reclaimed;
+    struct ir0_reclaim_result reclaimed = {0};
     int rc;
 
     if (!current || current->mode != USER_MODE)
@@ -271,5 +283,5 @@ int oom_handle_alloc_failure(struct process *current, const char *site)
     if (rc == 0 && reclaimed.reclaimed_pages > 0)
         return 0;
 
-    return oom_out_of_memory(current, site);
+    return oom_out_of_memory(current, site, &reclaimed);
 }
