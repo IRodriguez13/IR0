@@ -1004,3 +1004,4 @@ select_high_fds 10
 procfs_deleted_names 12
 procfs_sysctl_read_only 10
 notify_dir_open_close 12
+rlimit_cpu_kills 2519

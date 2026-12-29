@@ -126,6 +126,7 @@ struct signal_struct
 	struct timer_list real_timer;
 	uint64_t it_real_interval_ns;
 	struct cpu_itimer it[2];
+	uint64_t cputime_ns;	/* of every thread, for RLIMIT_CPU */
 	/* timer_create(2) timers (kernel/time/posix_timers.c) and the next id. */
 	struct k_itimer *posix_timers;
 	int posix_timer_next_id;
@@ -385,6 +386,7 @@ typedef struct process
 
 	/* Resource limits (Linux rlimit indices 0..15). */
 #define IR0_RLIM_NLIMITS 16
+#define IR0_RLIMIT_CPU 0
 #define IR0_RLIMIT_FSIZE 1
 #define IR0_RLIMIT_CORE 4
 #define IR0_RLIMIT_RSS 5

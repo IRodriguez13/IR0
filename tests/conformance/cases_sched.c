@@ -821,3 +821,65 @@ int sched_rt_pulled_on_leave(void)
 {
 	return waiting_task_moves(THEN_LEAVE);
 }
+
+static int spin_thread(void *arg)
+{
+	(void)arg;
+	for (;;)
+		;
+	return 0;
+}
+
+/*
+ * RLIMIT_CPU: SIGXCPU when the process has run for the soft limit, all its
+ * threads together, and a second later again; SIGKILL at the hard one.
+ */
+int rlimit_cpu_kills(void)
+{
+	static char stack[8192] __attribute__((aligned(16)));
+	struct rlimit lim = { 1, 3 };
+	volatile long *seen = shared_counter();
+	struct timespec used;
+	int status = 0;
+	long pid;
+
+	EXPECT(seen != 0, 1);
+	cpu_limit_signals = seen;
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (rt_sigaction(SIGXCPU, on_cpu_limit, 0, 0) != 0 ||
+		    S2(SYS_setrlimit, RLIMIT_CPU, &lim) != 0 ||
+		    rt_clone_fn(THREAD_FLAGS,
+				stack + sizeof(stack), spin_thread, 0) < 0)
+			rt_exit(1);
+		while (*seen == 0)
+			;
+		S2(SYS_clock_gettime, CLOCK_PROCESS_CPUTIME_ID, &used);
+		seen[1] = used.tv_sec * 1000 + used.tv_nsec / 1000000;
+		S2(SYS_getrlimit, RLIMIT_CPU, &lim);
+		seen[2] = (long)lim.rlim_cur;
+		for (;;)
+			;
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, SIGKILL);
+	EXPECT(seen[0], 2);
+	rt_diag("ms of CPU at the first signal", seen[1]);
+	CHECK(seen[1] >= 900 && seen[1] < 1500);
+	EXPECT(seen[2], 2);
+
+	/* Without a handler the soft limit ends it. */
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		lim.rlim_cur = 1;
+		lim.rlim_max = RLIM_INFINITY;
+		S2(SYS_setrlimit, RLIMIT_CPU, &lim);
+		for (;;)
+			;
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status & 0x7f, SIGXCPU);
+	return CONF_PASS;
+}

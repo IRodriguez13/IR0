@@ -165,15 +165,46 @@ static int itimer_cpu_charge(struct cpu_itimer *it, uint64_t spent)
 }
 
 /*
+ * RLIMIT_CPU of @p's process, that ran @secs (Linux check_process_timers()):
+ * SIGXCPU at the soft limit and each second after it, by a limit that goes up;
+ * SIGKILL at the hard one.
+ */
+static void rlimit_cpu_check(process_t *p, uint64_t secs)
+{
+	const uint64_t soft = READ_ONCE(p->rlimits[IR0_RLIMIT_CPU].rlim_cur);
+	uint64_t flags;
+	uint64_t hard;
+	int sig = 0;
+
+	/* -1, no limit, is more than any time. */
+	if (secs < soft)
+		return;
+	flags = process_registry_lock();
+	hard = p->rlimits[IR0_RLIMIT_CPU].rlim_max;
+	if (secs >= hard)
+		sig = SIGKILL;
+	else if (p->rlimits[IR0_RLIMIT_CPU].rlim_cur == soft)
+	{
+		process_set_rlimit(p, IR0_RLIMIT_CPU, soft + 1, hard);
+		sig = SIGXCPU;
+	}
+	process_registry_unlock(flags);
+	if (sig)
+		(void)send_signal((int)p->tgid, sig);
+}
+
+/*
  * process_itimer_cpu_tick - Charge @ticks of @p's CPU time to the
  * ITIMER_PROF of its process, and to its ITIMER_VIRTUAL when @user_tick
- * says the tick interrupted userspace (Linux account_group_*_time()).
+ * says the tick interrupted userspace (Linux account_group_*_time()), and
+ * against its RLIMIT_CPU.
  * Every thread's time counts; the signal goes to the process.
  */
 void process_itimer_cpu_tick(process_t *p, int user_tick, uint64_t ticks)
 {
 	const uint64_t spent = ticks * TICK_NSEC;
 	unsigned long flags;
+	uint64_t total;
 	int virt = 0;
 	int prof;
 
@@ -183,11 +214,13 @@ void process_itimer_cpu_tick(process_t *p, int user_tick, uint64_t ticks)
 	if (user_tick)
 		virt = itimer_cpu_charge(itimer_cpu(p, ITIMER_VIRTUAL), spent);
 	prof = itimer_cpu_charge(itimer_cpu(p, ITIMER_PROF), spent);
+	total = p->signal->cputime_ns += spent;
 	ir0_spin_unlock_irqrestore(&itimer_lock, flags);
 	if (virt)
 		(void)send_signal((int)p->tgid, SIGVTALRM);
 	if (prof)
 		(void)send_signal((int)p->tgid, SIGPROF);
+	rlimit_cpu_check(p, total / NSEC_PER_SEC);
 }
 
 int64_t sys_gettimeofday(struct timeval *tv, void *tz)
