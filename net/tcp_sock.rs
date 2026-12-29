@@ -230,8 +230,7 @@ impl<F: Family> TcpSock<F> {
     fn wait_connected(&self, sock: &Socket) -> Result {
         socket::wait(sock, sock.send_deadline(), |busy| {
             // A card without an interrupt line is polled.
-            *busy = net::devices_polled();
-            net::poll_devices();
+            *busy = net::poll_devices();
             self.with_me(sock, |s| s.state != St::SynSent)
         })?;
         self.with_me(sock, |s| match s.state {
@@ -470,9 +469,9 @@ impl<F: Family> Proto for TcpSock<F> {
     }
 
     fn poll(&self, sock: &Socket) -> u32 {
-        net::poll_devices();
+        let busy = net::poll_devices();
         self.with_me(sock, |s| {
-            let mut mask = if net::devices_polled() { POLL_BUSY_LOOP } else { 0 };
+            let mut mask = if busy { POLL_BUSY_LOOP } else { 0 };
             let mut shut = s.shutdown;
             let (mut readable, mut writable) = (false, false);
             match (s.state, s.conn) {

@@ -154,6 +154,10 @@ struct Tcp {
     hash_gone: usize,
     listeners: KVec<Option<Listener>>,
     accept_seq: u32,
+    /// When the receive thread looks at the timers next, in uptime ms, and
+    /// whether a segment moved since it did.
+    timer_at: u32,
+    moved: bool,
 }
 
 static STATE: SpinLock<Tcp> = SpinLock::new_inner(Tcp {
@@ -163,6 +167,8 @@ static STATE: SpinLock<Tcp> = SpinLock::new_inner(Tcp {
     hash_gone: 0,
     listeners: KVec::new(),
     accept_seq: 0,
+    timer_at: 0,
+    moved: false,
 });
 
 /// The table slot an id names: its low 16 bits (the high ones count reuse).
@@ -439,6 +445,19 @@ impl Tcp {
         None
     }
 
+    /// A segment came or went, so a timer may be armed: none is due before
+    /// RTO_MIN. Whether the receive thread has to be woken to look by then;
+    /// while segments move it comes that often by itself.
+    fn expect_timer(&mut self, now: u32) -> bool {
+        self.moved = true;
+        let by = now.wrapping_add(RTO_MIN);
+        let late = seq_lt(by, self.timer_at);
+        if late {
+            self.timer_at = by;
+        }
+        late
+    }
+
     /// A free slot; else the oldest TIME_WAIT is given up (Linux
     /// inet_twsk_kill() under pressure).
     fn slot(&mut self) -> Option<usize> {
@@ -514,12 +533,13 @@ pub fn connect(net: &Net, raddr: Ip, rport: u16, lport: u16, waker: Waker) -> Re
         t.owned = true;
         t.waker = Some(waker);
         t.rcv_wscale = WSCALE;
-        output::output(&mut t, clock::uptime_ms(), &mut out);
+        let now = clock::uptime_ms();
+        output::output(&mut t, now, &mut out);
         st.install(i, t);
+        out.kick(st.expect_timer(now));
         st.id(i)
     };
     out.flush();
-    crate::net_core::kick();
     Ok(id)
 }
 
@@ -602,11 +622,12 @@ pub fn send(net: &Net, id: i32, data: &[u8]) -> Result<usize> {
         if n == 0 {
             return Err(EAGAIN);
         }
-        output::output(t, clock::uptime_ms(), &mut out);
+        let now = clock::uptime_ms();
+        output::output(t, now, &mut out);
+        out.kick(st.expect_timer(now));
         n
     };
     out.flush();
-    crate::net_core::kick();
     Ok(n)
 }
 
@@ -684,7 +705,9 @@ pub fn shutdown(net: &Net, id: i32) -> Result {
             _ => return Ok(()),
         }
         t.fin_queued = true;
-        output::output(t, clock::uptime_ms(), &mut out);
+        let now = clock::uptime_ms();
+        output::output(t, now, &mut out);
+        out.kick(st.expect_timer(now));
     }
     out.flush();
     Ok(())
@@ -724,6 +747,7 @@ pub fn close(id: i32) {
             output::output(t, now, &mut out);
         }
         st.reap(i);
+        out.kick(st.expect_timer(now));
     }
     out.flush();
 }
@@ -739,7 +763,8 @@ pub fn purge(net: NetId) {
     }
 }
 
-/// The timers of every connection; how long until the next one is due.
+/// The timers of every connection; how long until the next look at them.
+/// For the receive thread, which sleeps until then.
 pub fn tick() -> u32 {
     let now = clock::uptime_ms();
     let mut next = TICK_MAX_MS;
@@ -770,9 +795,14 @@ pub fn tick() -> u32 {
                 next = next.min(at.wrapping_sub(now).min(TICK_MAX_MS));
             }
         }
+        if core::mem::take(&mut st.moved) {
+            next = next.min(RTO_MIN);
+        }
+        next = next.max(1);
+        st.timer_at = now.wrapping_add(next);
     }
     out.flush();
-    next.max(1)
+    next
 }
 
 /// A connection for /proc/net/tcp: (laddr, lport, raddr, rport, Linux

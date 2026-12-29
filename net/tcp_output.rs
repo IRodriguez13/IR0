@@ -14,6 +14,8 @@ pub const RST: u8 = 0x04;
 pub const PSH: u8 = 0x08;
 pub const ACK: u8 = 0x10;
 const HDR_LEN: usize = 20;
+/// Where the checksum is in the header.
+const SUM_AT: usize = 16;
 const OUT_MAX: usize = 48;
 /// Sockets an Outbox wakes after sending; a segment touches two at most.
 const WAKE_MAX: usize = 8;
@@ -37,9 +39,9 @@ impl Seg {
         Some(Self(buf))
     }
 
-    fn send(&self, dev: Dev<'_>) {
-        let (src, dst, tcp) = self.parts();
-        let _ = inet::send(dev, src, dst, IPPROTO_TCP, tcp, crate::ipv4::TxOpt::KERNEL);
+    fn send(mut self, dev: Dev<'_>) {
+        let (src, dst) = self.ends();
+        let _ = inet::send_segment(dev, src, dst, IPPROTO_TCP, self.tcp(), SUM_AT, crate::ipv4::TxOpt::KERNEL);
     }
 
     /// The TCP header and data.
@@ -52,14 +54,14 @@ impl Seg {
         i32::from_ne_bytes([b[32], b[33], b[34], b[35]])
     }
 
-    fn parts(&self) -> (Ip, Ip, &[u8]) {
+    fn ends(&self) -> (Ip, Ip) {
         let b = self.0.as_slice();
         let ip = |at: usize| {
             let mut a = [0u8; 16];
             a.copy_from_slice(&b[at..at + 16]);
             Ip(a)
         };
-        (ip(0), ip(16), &b[ADDRS..])
+        (ip(0), ip(16))
     }
 }
 
@@ -71,11 +73,13 @@ pub struct Outbox<'n> {
     segs: [Option<(Option<NetRef>, Seg)>; OUT_MAX],
     n: usize,
     wakers: [Option<Waker>; WAKE_MAX],
+    /// The receive thread has to look at the timers.
+    kick: bool,
 }
 
 impl<'n> Outbox<'n> {
     pub fn new(net: Option<&'n Net>) -> Self {
-        Self { net, segs: [const { None }; OUT_MAX], n: 0, wakers: [None; WAKE_MAX] }
+        Self { net, segs: [const { None }; OUT_MAX], n: 0, wakers: [None; WAKE_MAX], kick: false }
     }
 
     pub fn full(&self) -> bool {
@@ -93,6 +97,12 @@ impl<'n> Outbox<'n> {
             Some(slot) => *slot = Some(w),
             None => w.wake(),
         }
+    }
+
+    /// Wake the receive thread after sending, when `late` (what
+    /// Tcp::expect_timer() says).
+    pub fn kick(&mut self, late: bool) {
+        self.kick |= late;
     }
 
     /// `net`: the namespace of the segment's connection, while it has one.
@@ -124,6 +134,9 @@ impl<'n> Outbox<'n> {
         }
         for w in self.wakers.iter().flatten() {
             w.wake();
+        }
+        if self.kick {
+            crate::net_core::kick();
         }
     }
 }
@@ -170,8 +183,6 @@ fn segment(t: &mut Tcb, seq: u32, flags: u8, off: usize, len: usize, out: &mut O
     if len != 0 {
         t.tx.read(off, &mut b[hlen..]);
     }
-    let sum = inet::l4_checksum(IPPROTO_TCP, b, t.laddr, t.raddr);
-    b[16..18].copy_from_slice(&sum.to_be_bytes());
     out.push(t.hold.as_ref(), seg);
     if flags & ACK != 0 {
         t.ack_now = false;
@@ -340,8 +351,6 @@ pub fn reset_reply(oif: i32, src: Ip, dst: Ip, seg: &[u8], out: &mut Outbox<'_>)
         b[13] = RST | ACK;
     }
     b[12] = 5 << 4;
-    let sum = inet::l4_checksum(IPPROTO_TCP, b, dst, src);
-    b[16..18].copy_from_slice(&sum.to_be_bytes());
     out.push(None, reply);
 }
 

@@ -240,7 +240,7 @@ fn send(dev: Dev<'_>, xid: u32, kind: u8, offer: Option<&Lease>) -> Result {
     u[8..].copy_from_slice(&msg[..len]);
     let sum = udp::checksum(u, 0, u32::MAX);
     u[6..8].copy_from_slice(&sum.to_be_bytes());
-    net_core::send(dev, ETHERTYPE_IP, &[0xff; 6], pkt.as_slice())
+    net_core::send(dev, ETHERTYPE_IP, &[0xff; 6], pkt)
 }
 
 fn build(m: &mut [u8; MSG_MAX], mac: [u8; 6], xid: u32, kind: u8, offer: Option<&Lease>) -> usize {

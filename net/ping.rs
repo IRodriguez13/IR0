@@ -339,9 +339,8 @@ impl<F: Family> Proto for PingSock<F> {
     }
 
     fn poll(&self, sock: &Socket) -> u32 {
-        net::poll_devices();
+        let busy = if net::poll_devices() { POLL_BUSY_LOOP } else { 0 };
         let ready = self.with_me(sock, |p| !p.rx.is_empty());
-        let busy = if net::devices_polled() { POLL_BUSY_LOOP } else { 0 };
         busy | POLL_WRITABLE | if ready { POLL_READABLE } else { 0 }
     }
 

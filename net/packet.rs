@@ -224,9 +224,13 @@ pub fn rcv(dev: Dev<'_>, frame: &[u8]) {
 
 /// A frame to `dev` from the stack or a packet socket (`sender`): the
 /// ETH_P_ALL sockets hear it, then the driver sends it.
-pub fn xmit(dev: Dev<'_>, frame: &[u8], sender: Option<usize>) -> Result {
-    tap(dev, frame, true, sender);
-    dev.xmit(frame)
+pub fn xmit(dev: Dev<'_>, frame: PacketBuf, sender: Option<usize>) -> Result {
+    tap(dev, frame.as_slice(), true, sender);
+    if dev.is_loopback() {
+        crate::net_core::loop_back(dev, frame);
+        return Ok(());
+    }
+    dev.xmit(frame.as_slice())
 }
 
 impl PacketSock {
@@ -331,7 +335,7 @@ impl Proto for PacketSock {
             msg.read(&mut b[ETH_HLEN..])?;
             buf
         };
-        xmit(dev, frame.as_slice(), Some(self.slot))?;
+        xmit(dev, frame, Some(self.slot))?;
         Ok(len)
     }
 

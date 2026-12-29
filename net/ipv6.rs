@@ -226,12 +226,17 @@ pub fn source(dev: Dev<'_>, dst: Ip) -> Ip {
 /// RFC 8200 8.1: the checksum of an upper-layer message over the IPv6
 /// pseudo-header; 0 over one whose checksum is right.
 pub fn l4_checksum(proto: u8, seg: &[u8], src: &Ip, dst: &Ip) -> u16 {
+    !crate::ipv4::fold(pseudo_sum(proto, seg.len(), src, dst) + crate::ipv4::sum_words(seg))
+}
+
+/// The sum of the pseudo-header of a message of `len` bytes.
+pub fn pseudo_sum(proto: u8, len: usize, src: &Ip, dst: &Ip) -> u32 {
     let mut pseudo = [0u8; 40];
     pseudo[..16].copy_from_slice(&src.0);
     pseudo[16..32].copy_from_slice(&dst.0);
-    pseudo[32..36].copy_from_slice(&(seg.len() as u32).to_be_bytes());
+    pseudo[32..36].copy_from_slice(&(len as u32).to_be_bytes());
     pseudo[39] = proto;
-    !crate::ipv4::fold(crate::ipv4::sum_words(&pseudo) + crate::ipv4::sum_words(seg))
+    crate::ipv4::sum_words(&pseudo)
 }
 
 /// Is `dst` for this host, coming in on `dev`? Linux takes any address of
@@ -252,7 +257,7 @@ fn for_us(dev: Dev<'_>, dst: &Ip) -> bool {
 }
 
 /// Linux ipv6_rcv(): the header, then what follows it.
-pub fn rcv(dev: Dev<'_>, pkt: &[u8]) {
+pub fn rcv(dev: Dev<'_>, pkt: &[u8], sum_good: bool) {
     if pkt.len() < HDR_LEN || pkt[0] >> 4 != 6 {
         return;
     }
@@ -267,7 +272,7 @@ pub fn rcv(dev: Dev<'_>, pkt: &[u8]) {
     if !for_us(dev, &dst) {
         return;
     }
-    input(dev, pkt, false);
+    input(dev, pkt, false, sum_good);
 }
 
 /// Linux ip6_parse_tlv(): the options of a hop-by-hop or destination
@@ -310,7 +315,7 @@ fn parse_tlv(net: &Net, pkt: &[u8], at: usize, opts: &[u8], known: &[u8]) -> boo
 /// segment left skipped, fragments to net/reassembly.rs, then the upper
 /// layer, after a copy to the raw sockets of its protocol. `whole`: a
 /// reassembled datagram, which holds no fragment header.
-fn input(dev: Dev<'_>, pkt: &[u8], whole: bool) {
+fn input(dev: Dev<'_>, pkt: &[u8], whole: bool, sum_good: bool) {
     let mut src = Ip::ANY;
     let mut dst = Ip::ANY;
     src.0.copy_from_slice(&pkt[8..24]);
@@ -329,7 +334,7 @@ fn input(dev: Dev<'_>, pkt: &[u8], whole: bool) {
             if whole {
                 dev.count_rx_dropped();
             } else if let Some(d) = crate::reassembly::add(dev, pkt, off, nh_at) {
-                input(dev, d.as_slice(), true);
+                input(dev, d.as_slice(), true, false);
             }
             return;
         }
@@ -367,11 +372,11 @@ fn input(dev: Dev<'_>, pkt: &[u8], whole: bool) {
         off += len;
     }
     let payload = &pkt[off..];
-    let raw = crate::raw_sock::deliver6(dev, next, payload, src, dst, tclass, hops);
+    let raw = crate::raw_sock::deliver6(dev, next, payload, (src, dst), (tclass, hops), sum_good);
     match next {
-        NEXTHDR_TCP => crate::tcp::rcv(dev, payload, src, dst),
+        NEXTHDR_TCP => crate::tcp::rcv(dev, payload, src, dst, sum_good),
         NEXTHDR_UDP => {
-            if !crate::udp::rcv6(dev, payload, src, dst, tclass, hops) {
+            if !crate::udp::rcv6(dev, payload, (src, dst), (tclass, hops), sum_good) {
                 icmpv6::send_error(dev.net(), pkt, icmpv6::DEST_UNREACH, icmpv6::CODE_PORT_UNREACH, 0);
             }
         }
@@ -390,7 +395,7 @@ fn input(dev: Dev<'_>, pkt: &[u8], whole: bool) {
 /// Linux ip6_setup_cork(): the largest packet `opt` sends unfragmented
 /// by `dev`: the device's MTU for IPV6_PMTUDISC_PROBE and above, else the
 /// path's, IPV6_MTU lowering either.
-fn tx_mtu(dev: Dev<'_>, opt: &TxOpt) -> usize {
+pub fn tx_mtu(dev: Dev<'_>, opt: &TxOpt) -> usize {
     let mtu = if opt.pmtudisc >= IP_PMTUDISC_PROBE { dev.mtu() } else { mtu(dev) };
     if opt.frag_size != 0 && opt.frag_size < mtu { opt.frag_size } else { mtu }
 }
@@ -417,6 +422,7 @@ pub fn send(dev: Dev<'_>, src: Ip, dst: Ip, next: u8, payload: &[u8], opt: TxOpt
         let b = pkt.as_mut_slice();
         put_header(b, src, dst, next, opt.tos, hops, payload.len());
         b[HDR_LEN..].copy_from_slice(payload);
+        pkt.set_partial(opt.sum_at.map(|at| (HDR_LEN as u16, at)));
         return crate::arp::output6(dev, hop, pkt);
     }
     let id = crate::random::get_u32();

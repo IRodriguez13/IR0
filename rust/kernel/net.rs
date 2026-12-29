@@ -10,6 +10,7 @@ use core::cell::UnsafeCell;
 use core::ffi::{c_void, CStr};
 use core::ops::Deref;
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::bindings;
 use crate::errno::{from_c, Result, EINVAL, ENOMEM, EOPNOTSUPP};
@@ -132,6 +133,13 @@ impl Net {
         NetRef(unsafe { NonNull::new_unchecked(self.raw()) })
     }
 
+    /// One more reference, unless the last one is gone already: the
+    /// namespace is then ending.
+    pub fn try_hold(&self) -> Option<NetRef> {
+        // SAFETY: self is there while it is borrowed, whatever its count.
+        NonNull::new(unsafe { bindings::maybe_get_net(self.raw()) }).map(NetRef)
+    }
+
     /// Its lo; None while the namespace is being made or ends.
     pub fn loopback(&self) -> Option<Dev<'_>> {
         // SAFETY: lo lives as long as the namespace; the pointer is set
@@ -215,9 +223,7 @@ struct NetPtr(*mut bindings::net);
 unsafe impl Send for NetPtr {}
 
 /// The receive path's turn (Linux's softirq on one queue): held while a task
-/// drains, so another waits for it, and what this task queued (to lo) is
-/// delivered when its drain returns, as Linux delivers it in the softirq
-/// that ends the send.
+/// drains, so another waits for it.
 pub struct Draining(Guard<'static, Nets>);
 
 impl Draining {
@@ -504,6 +510,24 @@ impl<'a> Dev<'a> {
         })
     }
 
+    /// lo sent `len` bytes and so received them. Several CPUs send by it at
+    /// once.
+    pub fn count_looped(&self, len: usize) {
+        // SAFETY: a registered device; everybody adds to these four of lo
+        // here, atomically.
+        let add = |field: *mut u64, n: u64| unsafe { AtomicU64::from_ptr(field) }.fetch_add(n, Ordering::Relaxed);
+        // SAFETY: as above.
+        let stats = unsafe { &raw mut (*self.raw()).stats };
+        // SAFETY: the fields of a live struct.
+        let (tx, tx_bytes, rx, rx_bytes) = unsafe {
+            (&raw mut (*stats).tx_packets, &raw mut (*stats).tx_bytes, &raw mut (*stats).rx_packets, &raw mut (*stats).rx_bytes)
+        };
+        add(tx, 1);
+        add(tx_bytes, len as u64);
+        add(rx, 1);
+        add(rx_bytes, len as u64);
+    }
+
     /// The counters are hints, bumped without a lock as C does.
     pub fn count_rx_dropped(&self) {
         // SAFETY: a registered device; a lost increment is harmless.
@@ -758,6 +782,11 @@ pub fn register<T: Driver>(
 pub struct PacketBuf {
     ptr: NonNull<u8>,
     len: usize,
+    /// Its transport checksum is not computed (Linux CHECKSUM_PARTIAL):
+    /// where the segment starts, and where in it the field is, which holds
+    /// the sum of the pseudo-header. Who sends it by a card fills it in; lo
+    /// hands it over as it is, and nobody checks it.
+    partial: Option<(u16, u16)>,
 }
 
 // SAFETY: the buffer is plain heap memory owned by this value alone.
@@ -769,13 +798,22 @@ impl PacketBuf {
         // An empty datagram is one too, and kmalloc(0) is NULL.
         // SAFETY: kmalloc() returns NULL or len zeroed bytes.
         let ptr = unsafe { bindings::kmalloc(len.max(1)) }.cast::<u8>();
-        NonNull::new(ptr).map(|ptr| Self { ptr, len }).ok_or(ENOMEM)
+        NonNull::new(ptr).map(|ptr| Self { ptr, len, partial: None }).ok_or(ENOMEM)
     }
 
     pub fn copy_from(data: &[u8]) -> Result<Self> {
         let mut buf = Self::zeroed(data.len())?;
         buf.as_mut_slice().copy_from_slice(data);
         Ok(buf)
+    }
+
+    /// See the field.
+    pub fn partial(&self) -> Option<(u16, u16)> {
+        self.partial
+    }
+
+    pub fn set_partial(&mut self, partial: Option<(u16, u16)>) {
+        self.partial = partial;
     }
 
     pub fn as_slice(&self) -> &[u8] {
@@ -814,19 +852,19 @@ pub fn deliver_ip(dev: Dev, proto: u8, payload: &[u8], src: u32, dst: u32, ttl: 
     })
 }
 
-/// Poll the devices without an interrupt line, then run the stack
-/// (net_stack_poll()). Task context.
-pub fn poll_devices() {
-    // SAFETY: task context, no lock held by the caller.
-    unsafe { bindings::net_stack_poll() }
-}
-
-/// A device has no interrupt: what it receives comes only from
-/// poll_devices(), so a socket waiter looks again every tick
-/// (POLL_BUSY_LOOP) instead of sleeping until its Waker.
-pub fn devices_polled() -> bool {
+/// Look at the cards without an interrupt line and run the stack
+/// (net_stack_poll()); whether there are any: what they receive comes only
+/// from here, so a socket waiter looks again every tick (POLL_BUSY_LOOP)
+/// instead of sleeping until its Waker. What comes by the other devices
+/// needs nobody to look. Task context, no lock held.
+pub fn poll_devices() -> bool {
     // SAFETY: reads the device list.
-    unsafe { bindings::net_stack_needs_poll() }
+    let polled = unsafe { bindings::net_stack_needs_poll() };
+    if polled {
+        // SAFETY: as the caller says.
+        unsafe { bindings::net_stack_poll() }
+    }
+    polled
 }
 
 /// rtnl_lock() held: the interface configuration changes as a whole.
@@ -906,7 +944,7 @@ pub extern "C" fn net_send(
             core::slice::from_raw_parts(payload.cast::<u8>(), len),
         )
     };
-    crate::errno::to_c(crate::net_core::send(dev, ethertype, dest, payload))
+    crate::errno::to_c(PacketBuf::copy_from(payload).and_then(|p| crate::net_core::send(dev, ethertype, dest, p)))
 }
 
 #[no_mangle]

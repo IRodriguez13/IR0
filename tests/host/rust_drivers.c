@@ -241,6 +241,11 @@ void kernel_idle_poll_register(void (*poll)(void))
 	(void)poll;
 }
 
+unsigned int ir0_rust_cpu_id(void)
+{
+	return 0;
+}
+
 unsigned long ir0_rust_spin_lock_irqsave(void *lock)
 {
 	(void)lock;

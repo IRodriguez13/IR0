@@ -12,6 +12,16 @@ pub fn current_pid() -> i32 {
     unsafe { bindings::ir0_current_pid() }
 }
 
+/// The CPUs this kernel may have; ids are below it.
+pub const NR_CPUS: usize = bindings::NR_CPUS as usize;
+
+/// The CPU this runs on. The kernel is not preempted: it stays until the
+/// caller sleeps.
+pub fn cpu_id() -> usize {
+    // SAFETY: reads this CPU's own area.
+    unsafe { bindings::ir0_rust_cpu_id() as usize }
+}
+
 /// Start a kernel thread that runs `entry`, which must not return.
 pub fn spawn_kernel(name: &'static CStr, entry: extern "C" fn()) -> Result {
     // SAFETY: a function that lives for ever and a NUL-terminated name.

@@ -402,9 +402,9 @@ impl<F: Family> Proto for UdpSock<F> {
     }
 
     fn poll(&self, sock: &Socket) -> u32 {
-        net::poll_devices();
+        let busy = if net::poll_devices() { POLL_BUSY_LOOP } else { 0 };
         let (ready, shut) = self.with_me(sock, |u| (!u.rx.is_empty(), u.shutdown));
-        let mut mask = POLL_WRITABLE | if net::devices_polled() { POLL_BUSY_LOOP } else { 0 };
+        let mut mask = POLL_WRITABLE | busy;
         if ready {
             mask |= POLL_READABLE;
         }

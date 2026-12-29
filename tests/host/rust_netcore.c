@@ -95,6 +95,11 @@ struct net *current_net(void)
 	return &init_net;
 }
 
+struct net *maybe_get_net(struct net *net)
+{
+	return net;
+}
+
 void get_net(struct net *net)
 {
 	(void)net;
@@ -289,9 +294,10 @@ void __wake_up(wait_queue_head_t *wq, unsigned int key)
 	sock_wakes++;
 }
 
+/* The fake card has no interrupt line. */
 bool net_stack_needs_poll(void)
 {
-	return false;
+	return true;
 }
 
 static int rtnl_held;

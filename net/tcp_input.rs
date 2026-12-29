@@ -71,10 +71,10 @@ fn parse(b: &[u8]) -> Option<Seg<'_>> {
 
 /// Linux tcp_v4_rcv(), tcp_v6_rcv(): `b` is the segment, from `src` to
 /// `dst` (IPv4 ones v4-mapped).
-pub fn rcv(dev: Dev<'_>, b: &[u8], src: Ip, dst: Ip) {
+pub fn rcv(dev: Dev<'_>, b: &[u8], src: Ip, dst: Ip, sum_good: bool) {
     let v4 = dst.is_v4mapped();
     let not_unicast = dst.is_multicast() || (v4 && crate::ipv4::is_broadcast(dev.net(), dst.v4_addr()));
-    if not_unicast || inet::l4_checksum(super::IPPROTO_TCP, b, src, dst) != 0 {
+    if not_unicast || (!sum_good && inet::l4_checksum(super::IPPROTO_TCP, b, src, dst) != 0) {
         dev.count_rx_dropped();
         return;
     }
@@ -123,6 +123,7 @@ pub fn rcv(dev: Dev<'_>, b: &[u8], src: Ip, dst: Ip) {
                 }
             }
         }
+        out.kick(st.expect_timer(now));
     }
     out.flush();
 }

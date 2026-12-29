@@ -524,7 +524,7 @@ pub fn current_in_groups(low: u32, high: u32) -> bool {
 /// protocol's blocking call (connect) waits here, woken by `sock`'s
 /// Waker; `ready` takes no lock it holds. ready sets its argument when the
 /// event comes from a device that is polled, not interrupt driven
-/// (net::devices_polled()): it is then looked at every tick.
+/// (net::poll_devices()): it is then looked at every tick.
 pub fn wait<F: FnMut(&mut bool) -> bool>(sock: &Socket, deadline: u64, mut ready: F) -> Result {
     extern "C" fn trampoline<F: FnMut(&mut bool) -> bool>(
         arg: *mut c_void,

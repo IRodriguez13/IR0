@@ -19,19 +19,9 @@
 
 #define LOOPBACK_MTU	65536u
 
-static int loopback_xmit(struct net_device *dev, const void *frame, size_t len)
-{
-	dev->stats.tx_packets++;
-	dev->stats.tx_bytes += len;
-	dev->stats.rx_packets++;
-	dev->stats.rx_bytes += len;
-	netif_rx(dev, frame, len);
-	return 0;
-}
-
-static const struct net_device_ops loopback_ops = {
-	.ndo_start_xmit = loopback_xmit,
-};
+/* No ndo_start_xmit: packet::xmit() of net/packet.rs hands the frame to
+ * net_core::loop_back(), which counts it and receives it. */
+static const struct net_device_ops loopback_ops = { 0 };
 
 int loopback_net_init(struct net *net)
 {

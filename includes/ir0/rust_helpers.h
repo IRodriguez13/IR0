@@ -31,3 +31,4 @@ struct poll_table_struct;
 void ir0_rust_poll_wait(struct file *f, struct wait_queue_head *wq,
 			struct poll_table_struct *pt);
 uint32_t ir0_rust_mkdev(uint32_t major, uint32_t minor);
+unsigned int ir0_rust_cpu_id(void);

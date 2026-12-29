@@ -15,7 +15,7 @@ use crate::inet::Ip;
 use crate::net::{deliver_ip, Dev, DevRef, Net, PacketBuf};
 use crate::socket::{IP_PMTUDISC_DO, IP_PMTUDISC_DONT, IP_PMTUDISC_OMIT, IP_PMTUDISC_PROBE, IP_PMTUDISC_WANT};
 
-const HDR_LEN: usize = 20;
+pub const HDR_LEN: usize = 20;
 pub const MAX_LEN: usize = 65535;
 /// Linux sysctl_ip_default_ttl.
 pub const DEFAULT_TTL: u8 = 64;
@@ -83,12 +83,28 @@ pub fn checksum(data: &[u8]) -> u16 {
 /// pseudo-header; `src`/`dst` in network order. 0 over a segment whose
 /// checksum is right.
 pub fn l4_checksum(proto: u8, seg: &[u8], src: u32, dst: u32) -> u16 {
+    !fold(pseudo_sum(proto, seg.len(), src, dst) + sum_words(seg))
+}
+
+/// The sum of the pseudo-header of a segment of `len` bytes.
+pub fn pseudo_sum(proto: u8, len: usize, src: u32, dst: u32) -> u32 {
     let mut pseudo = [0u8; 12];
     pseudo[..4].copy_from_slice(&src.to_ne_bytes());
     pseudo[4..8].copy_from_slice(&dst.to_ne_bytes());
     pseudo[9] = proto;
-    pseudo[10..].copy_from_slice(&(seg.len() as u16).to_be_bytes());
-    !fold(sum_words(&pseudo) + sum_words(seg))
+    pseudo[10..].copy_from_slice(&(len as u16).to_be_bytes());
+    sum_words(&pseudo)
+}
+
+/// Linux skb_checksum_help(): the checksum of `seg` into its field, at
+/// `at`, which holds the sum of the pseudo-header. Zero goes as all ones,
+/// the same number: in UDP it would say that there is none (RFC 768).
+pub fn finish_checksum(seg: &mut [u8], at: usize) {
+    let sum = match checksum(seg) {
+        0 => 0xffff,
+        n => n,
+    };
+    seg[at..at + 2].copy_from_slice(&sum.to_be_bytes());
 }
 
 pub(crate) fn sum_words(data: &[u8]) -> u32 {
@@ -118,8 +134,9 @@ fn new_id(net: &Net) -> u16 {
 }
 
 /// Linux ip_rcv() + ip_local_deliver(). Fragments are not reassembled
-/// yet: they are dropped, as before.
-pub fn rcv(dev: Dev<'_>, pkt: &[u8]) {
+/// yet: they are dropped, as before. `sum_good`: the transport's checksum
+/// needs no check.
+pub fn rcv(dev: Dev<'_>, pkt: &[u8], sum_good: bool) {
     if pkt.len() < HDR_LEN || pkt[0] >> 4 != 4 {
         return;
     }
@@ -146,9 +163,9 @@ pub fn rcv(dev: Dev<'_>, pkt: &[u8]) {
     if pkt[9] == icmp::IPPROTO_ICMP {
         icmp::rcv(dev, src, dst, pkt[1], pkt[8], payload);
     } else if pkt[9] == crate::udp::IPPROTO_UDP {
-        crate::udp::rcv(dev, &pkt[..total], hdr_len, src, dst);
+        crate::udp::rcv(dev, &pkt[..total], hdr_len, src, dst, sum_good);
     } else if pkt[9] == crate::tcp::IPPROTO_TCP {
-        crate::tcp::rcv(dev, &pkt[hdr_len..total], Ip::v4(src), Ip::v4(dst));
+        crate::tcp::rcv(dev, &pkt[hdr_len..total], Ip::v4(src), Ip::v4(dst), sum_good);
     } else if pkt[9] == crate::mcast::IPPROTO_IGMP {
         crate::mcast::igmp_rcv(dev, payload);
     } else if deliver_ip(dev, pkt[9], payload, src, dst, pkt[8]).is_err() && !raw {
@@ -170,11 +187,14 @@ pub struct TxOpt {
     pub pmtudisc: u8,
     pub dontfrag: bool,
     pub frag_size: usize,
+    /// Where in the payload, which fits in one packet, is the checksum that
+    /// is left to do (PacketBuf::partial()).
+    pub sum_at: Option<u16>,
 }
 
 impl TxOpt {
     /// What the kernel's own packets carry: fragments, never DF.
-    pub const KERNEL: Self = Self { ttl: 0, tos: 0, pmtudisc: IP_PMTUDISC_DONT, dontfrag: false, frag_size: 0 };
+    pub const KERNEL: Self = Self { ttl: 0, tos: 0, pmtudisc: IP_PMTUDISC_DONT, dontfrag: false, frag_size: 0, sum_at: None };
 
     /// Linux ip_sk_ignore_df(), ip6_sk_ignore_df(): whether a packet
     /// larger than the MTU is fragmented here rather than refused.
@@ -240,6 +260,7 @@ pub fn send(dev: Dev<'_>, src: u32, dst: u32, proto: u8, payload: &[u8], opt: Tx
         let sum = checksum(&b[..HDR_LEN]);
         b[10..12].copy_from_slice(&sum.to_be_bytes());
         b[HDR_LEN..].copy_from_slice(&payload[offset..offset + chunk]);
+        pkt.set_partial(opt.sum_at.map(|at| (HDR_LEN as u16, at)));
         crate::arp::output(dev, hop, dst, pkt)?;
         offset += chunk;
         if !more {

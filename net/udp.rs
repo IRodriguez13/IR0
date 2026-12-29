@@ -13,6 +13,8 @@ use crate::sync::SpinLock;
 
 pub const IPPROTO_UDP: u8 = 17;
 const HDR_LEN: usize = 8;
+/// Where the checksum is in the header.
+const SUM_AT: usize = 6;
 /// What fits the length field of IPv4 and of IPv6.
 const MAX_PAYLOAD: usize = 65535 - 20 - HDR_LEN;
 const MAX_PAYLOAD6: usize = crate::ipv6::MAX_PAYLOAD - HDR_LEN;
@@ -44,8 +46,9 @@ pub fn register(port: u16, h: Handler) -> Result {
     Ok(())
 }
 
-/// Linux udp_rcv(): `pkt` is the whole IPv4 packet, `hdr_len` its header.
-pub fn rcv(dev: Dev<'_>, pkt: &[u8], hdr_len: usize, src: u32, dst: u32) {
+/// Linux udp_rcv(): `pkt` is the whole IPv4 packet, `hdr_len` its header;
+/// `sum_good`: the checksum needs no check.
+pub fn rcv(dev: Dev<'_>, pkt: &[u8], hdr_len: usize, src: u32, dst: u32, sum_good: bool) {
     let dgram = &pkt[hdr_len..];
     if dgram.len() < HDR_LEN {
         return;
@@ -56,7 +59,7 @@ pub fn rcv(dev: Dev<'_>, pkt: &[u8], hdr_len: usize, src: u32, dst: u32) {
     }
     let dgram = &dgram[..len];
     // A zero checksum means the sender did not compute one.
-    if dgram[6..8] != [0, 0] && checksum(dgram, src, dst) != 0 {
+    if !sum_good && dgram[6..8] != [0, 0] && checksum(dgram, src, dst) != 0 {
         dev.count_rx_dropped();
         return;
     }
@@ -82,7 +85,7 @@ pub fn rcv(dev: Dev<'_>, pkt: &[u8], hdr_len: usize, src: u32, dst: u32) {
 /// which had traffic class `tclass` and hop limit `hops`. RFC 8200 8.1: a
 /// zero checksum is not allowed. False when no socket has the port (the
 /// caller answers port unreachable).
-pub fn rcv6(dev: Dev<'_>, dgram: &[u8], src: Ip, dst: Ip, tclass: u8, hops: u8) -> bool {
+pub fn rcv6(dev: Dev<'_>, dgram: &[u8], (src, dst): (Ip, Ip), (tclass, hops): (u8, u8), sum_good: bool) -> bool {
     if dgram.len() < HDR_LEN {
         return true;
     }
@@ -91,7 +94,7 @@ pub fn rcv6(dev: Dev<'_>, dgram: &[u8], src: Ip, dst: Ip, tclass: u8, hops: u8) 
         return true;
     }
     let dgram = &dgram[..len];
-    if dgram[6..8] == [0, 0] || inet::l4_checksum(IPPROTO_UDP, dgram, src, dst) != 0 {
+    if !sum_good && (dgram[6..8] == [0, 0] || inet::l4_checksum(IPPROTO_UDP, dgram, src, dst) != 0) {
         dev.count_rx_dropped();
         return true;
     }
@@ -125,11 +128,5 @@ pub fn send(dev: Dev<'_>, src: Ip, dst: Ip, sport: u16, dport: u16, data: &[u8],
     b[2..4].copy_from_slice(&dport.to_be_bytes());
     b[4..6].copy_from_slice(&(len as u16).to_be_bytes());
     b[HDR_LEN..].copy_from_slice(data);
-    let mut sum = inet::l4_checksum(IPPROTO_UDP, b, src, dst);
-    // RFC 768: a computed zero is sent as all ones.
-    if sum == 0 {
-        sum = 0xffff;
-    }
-    b[6..8].copy_from_slice(&sum.to_be_bytes());
-    inet::send(dev, src, dst, IPPROTO_UDP, buf.as_slice(), opt)
+    inet::send_segment(dev, src, dst, IPPROTO_UDP, b, SUM_AT, opt)
 }

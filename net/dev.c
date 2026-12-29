@@ -313,8 +313,9 @@ static void poll_list_del(const struct net_device *dev)
 /**
  * register_netdevice - publish @dev to the stack of its namespace
  *
- * The device needs an ops table with ndo_start_xmit; it goes to dev->net,
- * init_net when that is NULL, and is named eth<n> when it has no name.
+ * The device needs an ops table with ndo_start_xmit, but for lo, which the
+ * stack serves itself; it goes to dev->net, init_net when that is NULL, and
+ * is named eth<n> when it has no name.
  * Registering the same device twice is a no-op. rtnl held.
  *
  * Return: 0, -EINVAL for an incomplete device or a bad name, -EEXIST for a
@@ -326,7 +327,8 @@ int register_netdevice(struct net_device *dev)
 	struct net *net;
 	int ret;
 
-	if (!dev || !dev->netdev_ops || !dev->netdev_ops->ndo_start_xmit)
+	if (!dev || !dev->netdev_ops ||
+	    (!dev->netdev_ops->ndo_start_xmit && !(dev->flags & IFF_LOOPBACK)))
 		return -EINVAL;
 	net = dev->net ? dev->net : &init_net;
 	if (dev->ifindex && dev_find_index(net, dev->ifindex) == dev)

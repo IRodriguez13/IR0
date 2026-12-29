@@ -5,15 +5,19 @@
 //! backlog (Linux netif_rx() -> enqueue_to_backlog()); the net_rx thread,
 //! or a task that polls the devices, processes it outside the interrupt
 //! (Linux net_rx_action()). One drainer at a time keeps the frames of a
-//! flow in order.
+//! flow in order. What goes to lo is processed by the CPU that sends it, as
+//! Linux does in the softirq that ends the send: see loop_back().
 
 use crate::errno::{Result, EINVAL, EMSGSIZE};
 use crate::heap::HeapArray;
-use crate::net::{Dev, DevHold, Draining, PacketBuf, ETH_ALEN};
+use crate::net::{Dev, DevHold, Draining, NetRef, PacketBuf, ETH_ALEN};
 use crate::sync::{Completion, SpinLock};
+use crate::task::{self, NR_CPUS};
 
 /// Linux netdev_max_backlog.
 const BACKLOG_MAX: usize = 1000;
+/// Linux netdev_budget: the frames of lo a sender processes at a time.
+const LOOP_BUDGET: usize = 300;
 const ETH_HLEN: usize = 14;
 pub const ETHERTYPE_ARP: u16 = 0x0806;
 pub const ETHERTYPE_IP: u16 = 0x0800;
@@ -22,15 +26,18 @@ const BROADCAST: [u8; ETH_ALEN] = [0xff; ETH_ALEN];
 /// The thread also wakes this often (ns), in case a signal was missed.
 const RX_THREAD_PERIOD_MS: u64 = 1000;
 
-struct Backlog {
+/// Frames that wait, each with what keeps its device.
+struct Backlog<T> {
     /// On the heap, made with the first frame.
-    ring: Option<HeapArray<Option<(DevHold, PacketBuf)>>>,
+    ring: Option<HeapArray<Option<(T, PacketBuf)>>>,
     head: usize,
     len: usize,
 }
 
-impl Backlog {
-    fn push(&mut self, dev: DevHold, frame: PacketBuf) -> bool {
+impl<T> Backlog<T> {
+    const EMPTY: Self = Self { ring: None, head: 0, len: 0 };
+
+    fn push(&mut self, dev: T, frame: PacketBuf) -> bool {
         if self.len == BACKLOG_MAX {
             return false;
         }
@@ -43,7 +50,7 @@ impl Backlog {
         true
     }
 
-    fn pop(&mut self) -> Option<(DevHold, PacketBuf)> {
+    fn pop(&mut self) -> Option<(T, PacketBuf)> {
         if self.len == 0 {
             return None;
         }
@@ -54,12 +61,24 @@ impl Backlog {
     }
 }
 
-/// A leaf: a driver may queue under its tx_lock (loopback does).
-static BACKLOG: SpinLock<Backlog> = SpinLock::new_leaf(Backlog {
-    ring: None,
-    head: 0,
-    len: 0,
-});
+/// A leaf: a driver may queue under its tx_lock (veth does).
+static BACKLOG: SpinLock<Backlog<DevHold>> = SpinLock::new_leaf(Backlog::EMPTY);
+
+/// What one CPU sent by lo, of any namespace, which the frame holds; apart
+/// from those of the others in the cache.
+#[repr(align(64))]
+struct Looped(SpinLock<LoopQueue>);
+
+struct LoopQueue {
+    frames: Backlog<NetRef>,
+    /// Somebody takes the frames out, one after the other: who queues one
+    /// leaves it to them.
+    busy: bool,
+}
+
+static LOOPED: [Looped; NR_CPUS] =
+    [const { Looped(SpinLock::new_leaf(LoopQueue { frames: Backlog::EMPTY, busy: false })) }; NR_CPUS];
+
 static RX_WAKE: Completion = Completion::new();
 
 /// A driver received `frame`: queue a copy, for any context. False when it
@@ -78,6 +97,64 @@ pub fn rx(dev: DevHold, frame: &[u8]) -> bool {
     true
 }
 
+/// lo sends `frame`, that is, receives it (Linux loopback_xmit() and the
+/// softirq that follows). Task context, no lock held but mutexes that the
+/// receive path does not take. What it makes the stack send by lo waits in
+/// the queue for this same loop: an answer never nests in its question.
+pub fn loop_back(dev: Dev<'_>, frame: PacketBuf) {
+    let Some(net) = dev.net().try_hold() else {
+        return;
+    };
+    dev.count_looped(frame.as_slice().len());
+    let queue = &LOOPED[task::cpu_id()].0;
+    {
+        let mut q = queue.lock();
+        if !q.frames.push(net, frame) {
+            drop(q);
+            dev.count_rx_dropped();
+            return;
+        }
+        if core::mem::replace(&mut q.busy, true) {
+            return;
+        }
+    }
+    deliver(queue);
+}
+
+/// Process the frames of `queue`, which the caller made busy. Past the
+/// budget the receive thread goes on, and the sender with its own work.
+fn deliver(queue: &SpinLock<LoopQueue>) {
+    for _ in 0..LOOP_BUDGET {
+        let (net, frame) = {
+            let mut q = queue.lock();
+            let Some(item) = q.frames.pop() else {
+                q.busy = false;
+                return;
+            };
+            item
+        };
+        if let Some(dev) = net.loopback() {
+            receive(dev, &frame);
+        }
+    }
+    queue.lock().busy = false;
+    RX_WAKE.complete();
+}
+
+/// What the senders left in the queues of lo.
+fn deliver_rest() {
+    for Looped(queue) in &LOOPED {
+        {
+            let mut q = queue.lock();
+            if q.busy || q.frames.len == 0 {
+                continue;
+            }
+            q.busy = true;
+        }
+        deliver(queue);
+    }
+}
+
 /// Process the backlog. A frame of a device that is gone is dropped.
 fn drain(turn: &Draining) {
     loop {
@@ -86,7 +163,7 @@ fn drain(turn: &Draining) {
             return;
         };
         if let Some(dev) = turn.dev(&dev) {
-            receive(dev, frame.as_slice());
+            receive(dev, &frame);
         }
     }
 }
@@ -102,6 +179,7 @@ pub fn kick() {
 /// context, no lock held but rtnl: waits for a round on another CPU, then
 /// takes what is left.
 pub fn run() -> u64 {
+    deliver_rest();
     let mut turn = Draining::begin();
     let now = crate::clock::uptime_ms();
     drain(&turn);
@@ -128,7 +206,10 @@ pub fn thread() -> ! {
 
 /// Linux eth_type_trans() and __netif_receive_skb(): the destination
 /// filter, then ARP, IPv4 or IPv6; other EtherTypes are dropped.
-fn receive(dev: Dev<'_>, frame: &[u8]) {
+fn receive(dev: Dev<'_>, frame: &PacketBuf) {
+    // Nothing can have damaged a checksum that was never computed.
+    let sum_good = frame.partial().is_some();
+    let frame = frame.as_slice();
     // The packet sockets hear every frame first (Linux ptype_all).
     crate::packet::rcv(dev, frame);
     let dest: [u8; ETH_ALEN] = frame[..ETH_ALEN].try_into().unwrap_or([0; ETH_ALEN]);
@@ -142,15 +223,22 @@ fn receive(dev: Dev<'_>, frame: &[u8]) {
     let payload = &frame[ETH_HLEN..];
     match ethertype {
         ETHERTYPE_ARP => crate::arp::rcv(dev, payload),
-        ETHERTYPE_IP => crate::ipv4::rcv(dev, payload),
-        ETHERTYPE_IPV6 => crate::ipv6::rcv(dev, payload),
+        ETHERTYPE_IP => crate::ipv4::rcv(dev, payload, sum_good),
+        ETHERTYPE_IPV6 => crate::ipv6::rcv(dev, payload, sum_good),
         _ => dev.count_rx_dropped(),
     }
 }
 
 /// Linux dev_hard_header() + dev_queue_xmit(): prepend the Ethernet header.
-/// A device that is down drops the frame, as the noop_qdisc does.
-pub fn send(dev: Dev<'_>, ethertype: u16, dest: &[u8; ETH_ALEN], payload: &[u8]) -> Result {
+/// A device that is down drops the frame, as the noop_qdisc does. A
+/// checksum left to do is done here (Linux validate_xmit_skb()), unless lo
+/// takes the packet.
+pub fn send(dev: Dev<'_>, ethertype: u16, dest: &[u8; ETH_ALEN], mut pkt: PacketBuf) -> Result {
+    if let (Some((start, at)), false) = (pkt.partial(), dev.is_loopback()) {
+        crate::ipv4::finish_checksum(&mut pkt.as_mut_slice()[usize::from(start)..], usize::from(at));
+        pkt.set_partial(None);
+    }
+    let payload = pkt.as_slice();
     if payload.is_empty() {
         return Err(EINVAL);
     }
@@ -166,5 +254,6 @@ pub fn send(dev: Dev<'_>, ethertype: u16, dest: &[u8; ETH_ALEN], payload: &[u8])
     bytes[ETH_ALEN..2 * ETH_ALEN].copy_from_slice(&dev.mac());
     bytes[12..ETH_HLEN].copy_from_slice(&ethertype.to_be_bytes());
     bytes[ETH_HLEN..].copy_from_slice(payload);
-    crate::packet::xmit(dev, frame.as_slice(), None)
+    frame.set_partial(pkt.partial().map(|(start, at)| (start + ETH_HLEN as u16, at)));
+    crate::packet::xmit(dev, frame, None)
 }

@@ -169,7 +169,7 @@ pub fn deliver(dev: Dev<'_>, pkt: &[u8], src: u32, dst: u32) -> bool {
 /// copy to every IPv6 raw socket of that protocol whose addresses,
 /// device, ICMPv6 filter and checksum take it (Linux ipv6_raw_deliver()).
 /// Whether one took it.
-pub fn deliver6(dev: Dev<'_>, next: u8, msg: &[u8], src: Ip, dst: Ip, tclass: u8, hops: u8) -> bool {
+pub fn deliver6(dev: Dev<'_>, next: u8, msg: &[u8], (src, dst): (Ip, Ip), (tclass, hops): (u8, u8), sum_good: bool) -> bool {
     let name = dev.name();
     let info = RxInfo::new6(dev, dst, tclass, hops);
     let mut took = false;
@@ -180,7 +180,7 @@ pub fn deliver6(dev: Dev<'_>, next: u8, msg: &[u8], src: Ip, dst: Ip, tclass: u8
         if next == NEXTHDR_ICMP && msg.first().is_some_and(|t| !r.passes(*t)) {
             continue;
         }
-        if r.csum.is_some() && crate::ipv6::l4_checksum(next, msg, &src, &dst) != 0 {
+        if r.csum.is_some() && !sum_good && crate::ipv6::l4_checksum(next, msg, &src, &dst) != 0 {
             continue;
         }
         took |= push(r, src, info, msg);
@@ -418,9 +418,8 @@ impl<F: Family> Proto for RawSock<F> {
     }
 
     fn poll(&self, sock: &Socket) -> u32 {
-        net::poll_devices();
+        let busy = if net::poll_devices() { POLL_BUSY_LOOP } else { 0 };
         let ready = self.with(sock, |r| !r.rx.is_empty());
-        let busy = if net::devices_polled() { POLL_BUSY_LOOP } else { 0 };
         busy | POLL_WRITABLE | if ready { POLL_READABLE } else { 0 }
     }
 

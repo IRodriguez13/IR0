@@ -133,7 +133,7 @@ pub fn output(dev: Dev<'_>, hop: u32, dst: u32, pkt: PacketBuf) -> Result {
         None
     };
     if let Some(mac) = direct {
-        return net_core::send(dev, ETHERTYPE_IP, &mac, pkt.as_slice());
+        return net_core::send(dev, ETHERTYPE_IP, &mac, pkt);
     }
     resolve(dev, Ip::v4_mapped(hop), pkt)
 }
@@ -143,12 +143,12 @@ pub fn output(dev: Dev<'_>, hop: u32, dst: u32, pkt: PacketBuf) -> Result {
 /// one Neighbor Discovery learns.
 pub fn output6(dev: Dev<'_>, hop: Ip, pkt: PacketBuf) -> Result {
     if dev.is_loopback() {
-        return net_core::send(dev, ETHERTYPE_IPV6, &dev.mac(), pkt.as_slice());
+        return net_core::send(dev, ETHERTYPE_IPV6, &dev.mac(), pkt);
     }
     if hop.is_multicast() {
         let m = &hop.0;
         let mac = [0x33, 0x33, m[12], m[13], m[14], m[15]];
-        return net_core::send(dev, ETHERTYPE_IPV6, &mac, pkt.as_slice());
+        return net_core::send(dev, ETHERTYPE_IPV6, &mac, pkt);
     }
     resolve(dev, hop, pkt)
 }
@@ -166,7 +166,7 @@ fn resolve(dev: Dev<'_>, hop: Ip, pkt: PacketBuf) -> Result {
     });
     if let Some(mac) = fresh {
         drop(table);
-        return net_core::send(dev, ethertype(&hop), &mac, pkt.as_slice());
+        return net_core::send(dev, ethertype(&hop), &mac, pkt);
     }
     let i = match at {
         Some(i) if matches!(table[i].state, State::Incomplete { .. }) => i,
@@ -192,7 +192,7 @@ fn send_arp(dev: Dev<'_>, op: u16, to: &[u8; ETH_ALEN], tha: &[u8; ETH_ALEN], tp
     b[14..18].copy_from_slice(&spa.to_ne_bytes());
     b[18..24].copy_from_slice(tha);
     b[24..28].copy_from_slice(&tpa.to_ne_bytes());
-    net_core::send(dev, ETHERTYPE_ARP, to, &b)
+    net_core::send(dev, ETHERTYPE_ARP, to, PacketBuf::copy_from(&b)?)
 }
 
 /// Linux arp_process(): learn the sender, answer a request for us, and
@@ -241,8 +241,8 @@ pub fn learn(dev: Dev<'_>, ip: Ip, mac: &[u8; ETH_ALEN], create: bool) {
             table[i].mac = *mac;
         }
     }
-    for pkt in waiting.iter().flatten() {
-        let _ = net_core::send(dev, ethertype(&ip), mac, pkt.as_slice());
+    for pkt in waiting.into_iter().flatten() {
+        let _ = net_core::send(dev, ethertype(&ip), mac, pkt);
     }
 }
 
