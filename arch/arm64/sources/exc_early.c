@@ -24,6 +24,7 @@
 #include <ir0/ktm/klog.h>
 #include <ir0/cpu.h>
 #include <ir0/errno.h>
+#include <ir0/extable.h>
 #include <ir0/entry.h>
 #include <ir0/oops.h>
 #include <ir0/page_fault.h>
@@ -76,9 +77,17 @@ void arm64_exc_sync_el1(uint64_t *frame)
 {
 	uint64_t esr = read_sysreg(esr_el1);
 	uint64_t ec = esr_ec(esr);
+	uintptr_t fixup;
 
 	if (ec == ESR_EC_IABT_CUR || ec == ESR_EC_DABT_CUR)
 	{
+		/* A copy to or from the program is told how far it got. */
+		fixup = search_exception_tables(frame[ARM64_EXC_IDX_ELR]);
+		if (fixup)
+		{
+			frame[ARM64_EXC_IDX_ELR] = fixup;
+			return;
+		}
 		arm64_abort_to_common_mm(esr, NULL);
 		return;
 	}

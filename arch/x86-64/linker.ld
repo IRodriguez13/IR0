@@ -32,6 +32,10 @@ SECTIONS
     {
         *(.rodata)
         *(.rodata.*)
+        . = ALIGN(4);
+        __start___ex_table = .;
+        KEEP(*(__ex_table))
+        __stop___ex_table = .;
     }
 
     .data : AT(ADDR(.data) - KERNEL_MAP) ALIGN(4K)

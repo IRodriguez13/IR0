@@ -39,6 +39,10 @@ SECTIONS
     {
         *(.rodata)
         *(.rodata.*)
+        . = ALIGN(4);
+        __start___ex_table = .;
+        KEEP(*(__ex_table))
+        __stop___ex_table = .;
     } :rodata
 
     .eh_frame : ALIGN(8)

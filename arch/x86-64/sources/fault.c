@@ -12,6 +12,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/extable.h>
 #include <ir0/fault.h>
 #include <ir0/oops.h>
 #include <ir0/page_fault.h>
@@ -193,8 +194,22 @@ static void x86_debug(uint64_t *stack)
 		force_sig_fault(SIGTRAP, &fault, stack);
 }
 
+/* A copy to or from the program that finds no page: it is told how far it got. */
+static int fixup_exception(uint64_t *stack)
+{
+	const uintptr_t to = search_exception_tables(stack[2]);
+
+	if (!to)
+		return 0;
+	stack[2] = to;
+	return 1;
+}
+
 void x86_exception_handle(uint64_t vector, uint64_t *stack)
 {
+	if (vector == X86_TRAP_PF && !exception_frame_is_user(stack) &&
+	    fixup_exception(stack))
+		return;
 	if (vector == X86_TRAP_DB)
 		x86_debug(stack);
 	else if (vector == X86_TRAP_PF)

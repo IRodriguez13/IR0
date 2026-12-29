@@ -22,7 +22,10 @@
 #define X86_PTE_PWT       0x8ULL
 #define X86_PTE_PCD       0x10ULL
 #define X86_PTE_LARGE     0x80ULL
-/* Software bit 11: PROT_NONE user page, mapped supervisor-only. */
+/*
+ * A PROT_NONE page: not present for the CPU, the kernel's own copies to and
+ * from the program included, with its frame (Linux _PAGE_PROTNONE).
+ */
 #define X86_PTE_PROTNONE  0x800ULL
 #define X86_PTE_NX        (1ULL << 63)
 #define X86_PTE_PFN_MASK  0x000FFFFFFFFFF000ULL
@@ -58,7 +61,7 @@ uintptr_t mm_va_from_indices(const size_t idx[4])
 
 int mm_pte_present(uint64_t e)
 {
-	return (e & X86_PTE_PRESENT) != 0;
+	return (e & (X86_PTE_PRESENT | X86_PTE_PROTNONE)) != 0;
 }
 
 int mm_pte_is_swap(uint64_t e)
@@ -66,19 +69,18 @@ int mm_pte_is_swap(uint64_t e)
 	return !mm_pte_present(e) && e != 0;
 }
 
+/* A swap entry: the type in bits 1 to 5, the offset from bit 12 on. */
 void mm_pte_swap_decode(uint64_t e, unsigned *type, uint64_t *offset)
 {
-	uint64_t val = e >> 1;
-
 	if (type)
-		*type = (unsigned)(val & 0x1fULL);
+		*type = (unsigned)(e >> 1 & 0x1fULL);
 	if (offset)
-		*offset = val >> 5;
+		*offset = e >> 12;
 }
 
 uint64_t mm_make_swap_pte(unsigned type, uint64_t offset)
 {
-	return (((uint64_t)(type & 0x1fU) | (offset << 5)) << 1);
+	return (uint64_t)(type & 0x1fU) << 1 | offset << 12;
 }
 
 int mm_pte_large(uint64_t e)
@@ -103,7 +105,7 @@ uint64_t mm_pte_mapping_flags(uint64_t e)
 	if (mm_pte_executable(e))
 		flags |= IR0_MM_MAP_EXEC;
 	if (e & X86_PTE_PROTNONE)
-		flags |= IR0_MM_MAP_USER | IR0_MM_MAP_PROTNONE;
+		flags |= IR0_MM_MAP_PRESENT | IR0_MM_MAP_USER | IR0_MM_MAP_PROTNONE;
 	return flags;
 }
 
@@ -146,7 +148,7 @@ uint64_t mm_make_leaf_pte(uintptr_t phys, uint64_t flags12, int exec)
 	if (!exec)
 		e |= X86_PTE_NX;
 	if (flags12 & IR0_MM_MAP_PROTNONE)
-		e = (e & ~(X86_PTE_USER | X86_PTE_RW)) | X86_PTE_NX;
+		e = (e & ~(X86_PTE_PRESENT | X86_PTE_USER | X86_PTE_RW)) | X86_PTE_NX;
 	return e;
 }
 

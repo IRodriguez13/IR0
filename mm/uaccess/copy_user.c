@@ -6,16 +6,21 @@
  * File: copy_user.c
  * Description: access_ok() and copy_{to,from}_user() for the current process.
  *              User processes are checked against the ISA user VA window and
- *              copied through their page tables (COW-safe, -EFAULT instead
- *              of a kernel fault). Kernel threads pass kernel buffers.
+ *              copied by the CPU at their own addresses, through their page
+ *              tables where it finds no page or no permission (COW-safe,
+ *              -EFAULT). Kernel threads pass kernel buffers.
  */
 
 #include <ir0/atomic.h>
 #include <ir0/copy_user.h>
 #include "process.h"
 #include <ir0/paging.h>
+#include <ir0/uaccess.h>
 #include <string.h>
 #include "user_va.h"
+
+/* What strncpy_from_user() reads at a time: a power of two below a page. */
+#define STRNCPY_CHUNK 64
 
 /*
  * Kernel threads (KERNEL_MODE: dbgshell, ktest harness) call syscalls with
@@ -36,6 +41,17 @@ int access_ok(const void *addr, size_t size)
 	return mm_user_va_ok((uintptr_t)addr, size);
 }
 
+/*
+ * The first bytes of @n at user address @addr that lie in one page: what goes
+ * through the page tables after the CPU found that page missing or read-only.
+ */
+static size_t rest_of_page(uintptr_t addr, size_t n)
+{
+	const size_t room = PAGE_SIZE_4KB - (addr & (PAGE_SIZE_4KB - 1));
+
+	return n < room ? n : room;
+}
+
 int copy_to_user(void *dst, const void *src, size_t n)
 {
 	process_t *current = process_get_current();
@@ -49,14 +65,32 @@ int copy_to_user(void *dst, const void *src, size_t n)
 		return 0;
 	}
 
-	/*
-	 * Walk the process page tables instead of dereferencing @dst: safe under
-	 * any active root, and guard/unmapped/supervisor pages give -EFAULT
-	 * instead of a kernel page fault.
-	 */
-	if (!current || !process_pgd(current))
+	if (!current || !process_pgd(current) ||
+	    !mm_user_va_ok((uintptr_t)dst, n))
 		return -EFAULT;
-	return copy_to_user_mm(process_pgd(current), (uintptr_t)dst, src, n);
+	/*
+	 * The CPU copies at the program's address. Where it cannot, the walk of
+	 * the page tables faults that page in, or says that there is none: a
+	 * fault in the copy itself never sleeps, so any lock may be held.
+	 */
+	for (;;)
+	{
+		const size_t left = raw_copy_to_user(dst, src, n);
+		size_t chunk;
+
+		if (left == 0)
+			return 0;
+		dst = (char *)dst + (n - left);
+		src = (const char *)src + (n - left);
+		chunk = rest_of_page((uintptr_t)dst, left);
+		if (copy_to_user_mm(process_pgd(current), (uintptr_t)dst, src, chunk) != 0)
+			return -EFAULT;
+		dst = (char *)dst + chunk;
+		src = (const char *)src + chunk;
+		n = left - chunk;
+		if (n == 0)
+			return 0;
+	}
 }
 
 int clear_user(void *dst, size_t n)
@@ -70,9 +104,25 @@ int clear_user(void *dst, size_t n)
 		memset(dst, 0, n);
 		return 0;
 	}
-	if (!current || !process_pgd(current))
+	if (!current || !process_pgd(current) ||
+	    !mm_user_va_ok((uintptr_t)dst, n))
 		return -EFAULT;
-	return clear_user_mm(process_pgd(current), (uintptr_t)dst, n);
+	for (;;)
+	{
+		const size_t left = raw_clear_user(dst, n);
+		size_t chunk;
+
+		if (left == 0)
+			return 0;
+		dst = (char *)dst + (n - left);
+		chunk = rest_of_page((uintptr_t)dst, left);
+		if (clear_user_mm(process_pgd(current), (uintptr_t)dst, chunk) != 0)
+			return -EFAULT;
+		dst = (char *)dst + chunk;
+		n = left - chunk;
+		if (n == 0)
+			return 0;
+	}
 }
 
 int copy_from_user(void *dst, const void *src, size_t n)
@@ -88,9 +138,28 @@ int copy_from_user(void *dst, const void *src, size_t n)
 		return 0;
 	}
 
-	if (!current || !process_pgd(current))
+	if (!current || !process_pgd(current) ||
+	    !mm_user_va_ok((uintptr_t)src, n))
 		return -EFAULT;
-	return copy_from_user_mm(process_pgd(current), (uintptr_t)src, dst, n);
+	/* As in copy_to_user(). */
+	for (;;)
+	{
+		const size_t left = raw_copy_from_user(dst, src, n);
+		size_t chunk;
+
+		if (left == 0)
+			return 0;
+		dst = (char *)dst + (n - left);
+		src = (const char *)src + (n - left);
+		chunk = rest_of_page((uintptr_t)src, left);
+		if (copy_from_user_mm(process_pgd(current), (uintptr_t)src, dst, chunk) != 0)
+			return -EFAULT;
+		dst = (char *)dst + chunk;
+		src = (const char *)src + chunk;
+		n = left - chunk;
+		if (n == 0)
+			return 0;
+	}
 }
 
 int copy_struct_from_user(void *dst, size_t ksize, const void *src, size_t usize)
@@ -155,13 +224,13 @@ long strncpy_from_user(char *dst, const char *src, long count)
 	}
 
 	/*
-	 * Copy at most to the end of each source page, so a string that ends
-	 * just before an unmapped page never touches it.
+	 * Aligned pieces, so a string that ends just before an unmapped page
+	 * never touches it; short ones, as paths are.
 	 */
 	while (done < count)
 	{
-		size_t chunk = PAGE_SIZE_4KB - ((addr + (uintptr_t)done) &
-						(PAGE_SIZE_4KB - 1));
+		size_t chunk = STRNCPY_CHUNK - ((addr + (uintptr_t)done) &
+						(STRNCPY_CHUNK - 1));
 		size_t i;
 
 		if (chunk > (size_t)(count - done))

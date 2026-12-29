@@ -36,9 +36,9 @@
 #define IR0_MM_MAP_WRITECOMBINE  (1ULL << 10)
 /*
  * PROT_NONE user page (Linux _PAGE_PROTNONE): the leaf keeps its frame and
- * stays present for the kernel's bookkeeping, but userspace cannot read,
- * write or execute it. The backend encodes it inaccessible to user mode and
- * reports it back as IR0_MM_MAP_USER | IR0_MM_MAP_PROTNONE, so fork, unmap
+ * stays present for the kernel's bookkeeping, but the program cannot read,
+ * write or execute it, nor the kernel for it (<asm/uaccess.h>). The backend
+ * encodes it so and reports it back as IR0_MM_MAP_USER | IR0_MM_MAP_PROTNONE, so fork, unmap
  * and exit treat it as the process page it is.
  */
 #define IR0_MM_MAP_PROTNONE      (1ULL << 11)

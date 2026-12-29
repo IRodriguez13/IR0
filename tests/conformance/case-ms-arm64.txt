@@ -394,6 +394,7 @@ mm_munmap_middle 173
 mm_munmap_over_kernel_pages_is_harmless 51
 mm_munmap_then_segv 197
 mm_munmap_unaligned_einval 43
+mm_protnone_goes_at_exit 500
 mm_populate_resident 29
 mm_private_file_cow_ignores_later_writes 47
 mm_private_file_fork 51
@@ -418,6 +419,7 @@ mm_swap_pageout 491
 mm_swap_pressure 4702
 mm_overload_kills_and_answers 20000
 mm_uaccess_lazy_anon 83
+mm_uaccess_page_edges 250
 mm_unmapped_segv_handler_kills_task 102
 mm_user_va_wide 72
 msg_info_limits 80

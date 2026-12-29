@@ -13,6 +13,7 @@
 
 #include <asm/debugreg.h>
 #include <ir0/cpu.h>
+#include <ir0/extable.h>
 #include <ir0/fault.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/oops.h>
@@ -31,6 +32,13 @@
 /* Where the backtrace of the panic starts: the fault, or the panic itself. */
 static uintptr_t trace_ip;
 static uintptr_t trace_fp;
+
+/* No instruction here may fault: the copies walk the tables (<asm/uaccess.h>). */
+uintptr_t search_exception_tables(uintptr_t ip)
+{
+	(void)ip;
+	return 0;
+}
 
 static enum ir0_fault_kind fault_kind(unsigned int signal)
 {

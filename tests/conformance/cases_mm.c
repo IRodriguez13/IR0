@@ -548,6 +548,168 @@ int mm_uaccess_lazy_anon(void)
 	return CONF_PASS;
 }
 
+/*
+ * What the kernel copies to and from the program, at every alignment around
+ * the end of a page: whole, and nothing beside it. The pages were not touched
+ * before the first round.
+ */
+static int copy_edges(long a, const int *fds)
+{
+	static const int lens[] = { 1, 7, 8, 9, 63, 64, 127, 128, 129, 200 };
+	unsigned char out[200];
+	unsigned int l;
+	int before;
+	int i;
+
+	for (i = 0; i < (int)sizeof(out); i++)
+		out[i] = (unsigned char)(i * 7 + 1);
+	for (l = 0; l < sizeof(lens) / sizeof(lens[0]); l++)
+	{
+		for (before = 0; before <= 17; before++)
+		{
+			volatile unsigned char *p =
+				(volatile unsigned char *)(a + PG - before);
+			const int n = lens[l];
+
+			if (S3(SYS_write, fds[1], out, n) != n ||
+			    S3(SYS_read, fds[0], p, n) != n)
+				return 1;
+			for (i = 0; i < n; i++)
+			{
+				if (p[i] != out[i])
+					return 2;
+				p[i] = 0;
+			}
+			if (p[-1] != 0 || p[n] != 0)
+				return 3;
+			/* And back, from the same place. */
+			for (i = 0; i < n; i++)
+				p[i] = out[i];
+			if (S3(SYS_write, fds[1], p, n) != n)
+				return 4;
+			for (i = 0; i < n; i++)
+				p[i] = 0;
+			if (S3(SYS_read, fds[0], p, n) != n)
+				return 5;
+			for (i = 0; i < n; i++)
+			{
+				if (p[i] != out[i])
+					return 6;
+				p[i] = 0;
+			}
+		}
+	}
+	return 0;
+}
+
+int mm_uaccess_page_edges(void)
+{
+	struct stat *st;
+	volatile char *p;
+	int status = 0;
+	int fds[2];
+	long pid;
+	long a;
+
+	EXPECT(S2(SYS_pipe2, fds, 0), 0);
+	OK(a, map_lazy(3));
+	EXPECT(copy_edges(a, fds), 0);
+	p = (volatile char *)a;
+
+	/* Half of the struct is on a page that may not be written, or is not there. */
+	st = (struct stat *)(a + 2 * PG - 16);
+	p[2 * PG] = 'k';
+	EXPECT(S3(SYS_mprotect, a + 2 * PG, PG, PROT_READ), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, ".", st, 0), EFAULT);
+	CHECK(p[2 * PG] == 'k');
+	EXPECT(S3(SYS_mprotect, a + 2 * PG, PG, PROT_NONE), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, ".", st, 0), EFAULT);
+	EXPECT_ERR(S3(SYS_write, fds[1], a + 2 * PG, 1), EFAULT);
+	EXPECT(S2(SYS_munmap, a + 2 * PG, PG), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, ".", st, 0), EFAULT);
+
+	/* Pages shared since fork(2): what a child is given stays its own. */
+	p[PG - 1] = 'a';
+	p[PG] = 'b';
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		if (S3(SYS_write, fds[1], "xy", 2) != 2 ||
+		    S3(SYS_read, fds[0], p + PG - 1, 2) != 2)
+			rt_exit(1);
+		rt_exit(p[PG - 1] == 'x' && p[PG] == 'y' ? 0 : 2);
+	}
+	CHECK(pid > 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	CHECK(p[PG - 1] == 'a' && p[PG] == 'b');
+	EXPECT(S2(SYS_munmap, a, 2 * PG), 0);
+	(void)S1(SYS_close, fds[0]);
+	(void)S1(SYS_close, fds[1]);
+	return CONF_PASS;
+}
+
+/* Free memory in KiB, by /proc/meminfo; negative if it cannot be read. */
+static long mem_free_kb(void)
+{
+	static const char tag[] = "MemFree:";
+	char buf[256];
+	long kb = 0;
+	long n;
+	long fd = S4(SYS_openat, AT_FDCWD, "/proc/meminfo", O_RDONLY, 0);
+	int i;
+	int j;
+
+	if (fd < 0)
+		return fd;
+	n = S3(SYS_read, fd, buf, sizeof(buf) - 1);
+	(void)S1(SYS_close, fd);
+	for (i = 0; i + 8 < n && !rt_memeq(buf + i, tag, 8); i++)
+		;
+	for (j = i + 8; j < n && buf[j] == ' '; j++)
+		;
+	for (; j < n && buf[j] >= '0' && buf[j] <= '9'; j++)
+		kb = kb * 10 + (buf[j] - '0');
+	return kb > 0 ? kb : -EINVAL;
+}
+
+/* Pages that a program wrote and then made PROT_NONE go when it ends. */
+int mm_protnone_goes_at_exit(void)
+{
+	const long pages = 1024;
+	int status = 0;
+	long before;
+	long after;
+	int round;
+
+	(void)S3(SYS_mkdirat, AT_FDCWD, "/proc", 0555);
+	(void)S5(SYS_mount, "proc", "/proc", "proc", 0, 0);
+	OK(before, mem_free_kb());
+	for (round = 0; round < 8; round++)
+	{
+		const long pid = rt_fork();
+
+		if (pid == 0)
+		{
+			const long a = map_anon(pages, PROT_READ | PROT_WRITE);
+			long i;
+
+			if (a < 0)
+				rt_exit(1);
+			for (i = 0; i < pages; i++)
+				*(volatile char *)(a + i * PG) = 1;
+			rt_exit(S3(SYS_mprotect, a, pages * PG, PROT_NONE) == 0 ? 0 : 2);
+		}
+		CHECK(pid > 0);
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+		EXPECT(status, 0);
+	}
+	OK(after, mem_free_kb());
+	/* 32 MiB if none went. */
+	CHECK(before - after < 16 * 1024);
+	return CONF_PASS;
+}
+
 int mm_mmap_fixed_replaces(void)
 {
 	volatile char *p;

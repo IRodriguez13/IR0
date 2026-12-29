@@ -43,6 +43,7 @@ ARCH_OBJS_X86_64 = \
 	arch/x86-64/sources/irq.o \
 	arch/x86-64/sources/page_fault.o \
 	arch/x86-64/sources/fault.o \
+	mm/uaccess/extable.o \
 	arch/x86-64/sources/debug_dump.o \
 	arch/x86-64/sources/pf_debug.o \
 	arch/x86-64/sources/mm_ops.o \
@@ -119,6 +120,7 @@ ARM64_PROCESS_BACKEND_OBJS = \
 	arch/arm64/sources/mm.o \
 	arch/arm64/sources/irq.o \
 	arch/arm64/sources/page_fault.o \
+	mm/uaccess/extable.o \
 	arch/arm64/sources/pf_debug.o \
 	arch/arm64/sources/oops_port.o \
 	arch/arm64/sources/user_mode.o \
