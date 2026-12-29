@@ -946,6 +946,10 @@ static void exec_setid_collect(struct vfs_file *f, struct exec_setid *out)
 	memset(out, 0, sizeof(*out));
 	if (vfs_fstat(f, &st) != 0 || !(st.st_mode & (S_ISUID | S_ISGID)))
 		return;
+	/* Linux bprm_fill_uid(): ids the task's user namespace does not have. */
+	if (from_kuid(proc->user_ns, st.st_uid) == UINT32_MAX ||
+	    from_kgid(proc->user_ns, st.st_gid) == UINT32_MAX)
+		return;
 	if (proc->no_new_privs || !vfs_path_allows_setid(f->path))
 	{
 		klog_notice_fmt("EXEC", "%s: ignoring set-id bits on %s",

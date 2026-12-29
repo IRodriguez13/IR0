@@ -26,6 +26,7 @@
 
 struct file;
 struct inode;
+struct ns_cred;
 struct ir0_statfs;
 struct super_block;
 struct poll_table_struct;
@@ -154,6 +155,14 @@ struct inode_io_operations {
 		    size_t *bytes_read, off_t offset);
 	int (*write)(struct inode *inode, const void *buf, size_t count,
 		     size_t *bytes_written, off_t offset);
+	/*
+	 * In place of write, for files that judge a write by who opened the
+	 * file as well: a program with more rights can be handed a descriptor
+	 * and made to write to it.
+	 */
+	int (*write_opened)(struct inode *inode, const struct ns_cred *opener,
+			    const void *buf, size_t count,
+			    size_t *bytes_written, off_t offset);
 	int (*truncate)(struct inode *inode, size_t length);
 	/*
 	 * fallocate(2), checked already: FALLOC_FL_* @mode, @len > 0.

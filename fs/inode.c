@@ -466,15 +466,19 @@ int inode_read(struct inode *inode, void *buf, size_t count, size_t *done,
 	return ret;
 }
 
-int inode_write(struct inode *inode, const void *buf, size_t count,
-		size_t *done, off_t offset)
+int inode_write(struct inode *inode, const struct ns_cred *opener,
+		const void *buf, size_t count, size_t *done, off_t offset)
 {
+	const struct inode_io_operations *io;
 	int ret;
 
 	if (!inode)
 		return -EINVAL;
+	io = inode->i_sb->io_op;
 	inode_change_lock(inode);
-	ret = inode_raw_write(inode, buf, count, done, offset);
+	ret = io->write_opened ?
+		      io->write_opened(inode, opener, buf, count, done, offset) :
+		      inode_raw_write(inode, buf, count, done, offset);
 	if (ret == 0 && done)
 		filemap_sync_write(inode, buf, *done, offset);
 	inode_change_unlock(inode);

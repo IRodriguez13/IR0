@@ -138,8 +138,12 @@ static int procfs_read(struct inode *inode, void *buf, size_t count,
 	return 0;
 }
 
-/* proc files take a write as a whole, without an offset (Linux simple attrs). */
-static int procfs_write(struct inode *inode, const void *buf, size_t count,
+/*
+ * proc files take a write as a whole, without an offset (Linux simple attrs),
+ * but for those that judge it by who opened the file.
+ */
+static int procfs_write(struct inode *inode, const struct ns_cred *opener,
+			const void *buf, size_t count,
 			size_t *bytes_written, off_t offset)
 {
 	const char *path = simple_name(inode);
@@ -149,8 +153,14 @@ static int procfs_write(struct inode *inode, const void *buf, size_t count,
 	int64_t n;
 	int ret;
 
-	(void)offset;
 	*bytes_written = 0;
+	if (proc_judges_opener(path))
+	{
+		ret = proc_write_opened(path, opener, buf, count, offset);
+		if (ret == 0)
+			*bytes_written = count;
+		return ret;
+	}
 	ret = procfs_acquire(path, IR0_O_WRONLY, &ops, &ctx, &dynamic);
 	if (ret != 0)
 		return ret;
@@ -188,7 +198,7 @@ static const struct inode_io_operations procfs_io_ops = {
 	.open = procfs_open,
 	.poll = procfs_poll,
 	.read = procfs_read,
-	.write = procfs_write,
+	.write_opened = procfs_write,
 	.truncate = procfs_truncate,
 };
 

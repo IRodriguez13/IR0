@@ -172,7 +172,9 @@ int inode_stat(struct inode *inode, stat_t *st);
 ino_t get_next_ino(void);
 int inode_read(struct inode *inode, void *buf, size_t count, size_t *done,
 	       off_t offset);
-int inode_write(struct inode *inode, const void *buf, size_t count,
+/* @opener opened the file the write goes through. */
+int inode_write(struct inode *inode, const struct ns_cred *opener,
+		const void *buf, size_t count,
 		size_t *done, off_t offset);
 int inode_truncate(struct inode *inode, size_t length);
 /*

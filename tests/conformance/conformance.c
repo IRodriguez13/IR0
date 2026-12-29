@@ -644,6 +644,8 @@ static int probe(int argc, char **argv)
 		return (S0(SYS_geteuid) == 0) == (ehdr[EI_NIDENT - 1] == 'S')
 			       ? 0 : 1;
 	}
+	if (rt_streq(argv[2], "euid"))
+		return S0(SYS_geteuid) == v ? 0 : 1;
 	if (rt_streq(argv[2], "sleep"))
 	{
 		rt_sleep_ms(v);

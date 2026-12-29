@@ -15,6 +15,7 @@
 #ifndef _IR0_MNT_NAMESPACE_H
 #define _IR0_MNT_NAMESPACE_H
 
+struct user_namespace;
 struct fs_struct;
 struct mnt_namespace;
 struct proc_ns_operations;
@@ -28,7 +29,8 @@ extern const struct proc_ns_operations mntns_operations;
  * @new_fs, which only the new namespace's task uses, move to the copies of
  * their mounts. 0, -ENOMEM or -ENOSPC.
  */
-int copy_mnt_ns(unsigned long flags, struct mnt_namespace *old,
+int copy_mnt_ns(unsigned long flags, struct user_namespace *user_ns,
+		struct mnt_namespace *old,
 		struct fs_struct *new_fs, struct mnt_namespace **out);
 void get_mnt_ns(struct mnt_namespace *ns);
 /* The last reference unmounts every mount of @ns. */

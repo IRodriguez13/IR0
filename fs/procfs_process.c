@@ -373,6 +373,15 @@ static const struct proc_pid_entry proc_pid_entries[] = {
 	{ .name = "timerslack_ns", .kind = "timerslack_ns", .in = PROC_IN_BOTH,
 	  .type = DT_REG, .mode = 0666, .read = proc_pid_timerslack_read,
 	  .write = proc_pid_timerslack_write },
+	{ .name = "uid_map", .kind = "uid_map", .in = PROC_IN_BOTH,
+	  .type = DT_REG, .mode = 0644, .read = proc_pid_uid_map_read,
+	  .write_opened = proc_pid_uid_map_write },
+	{ .name = "gid_map", .kind = "gid_map", .in = PROC_IN_BOTH,
+	  .type = DT_REG, .mode = 0644, .read = proc_pid_gid_map_read,
+	  .write_opened = proc_pid_gid_map_write },
+	{ .name = "setgroups", .kind = "setgroups", .in = PROC_IN_BOTH,
+	  .type = DT_REG, .mode = 0644, .read = proc_pid_setgroups_read,
+	  .write_opened = proc_pid_setgroups_write },
 	{ .name = "environ", .kind = "environ", .in = PROC_IN_BOTH,
 	  .type = DT_REG, .mode = 0400,
 	  .ptrace_read = 1, .read = proc_pid_environ_read },
@@ -628,6 +637,25 @@ int proc_pid_get_owner(pid_t pid, uid_t *uid, gid_t *gid)
 	*uid = (uid_t)proc->euid;
 	*gid = (gid_t)proc->egid;
 	return 0;
+}
+
+bool proc_judges_opener(const char *path)
+{
+	pid_t pid;
+	const struct proc_pid_entry *entry = proc_pid_entry_of(path, &pid);
+
+	return entry && entry->write_opened;
+}
+
+int proc_write_opened(const char *path, const struct ns_cred *opener,
+		      const char *buf, size_t count, off_t offset)
+{
+	pid_t pid;
+	const struct proc_pid_entry *entry = proc_pid_entry_of(path, &pid);
+
+	if (!entry || !entry->write_opened)
+		return -ENOENT;
+	return entry->write_opened(pid, opener, buf, count, offset);
 }
 
 int proc_access_path(const char *path)

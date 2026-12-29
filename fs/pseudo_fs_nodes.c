@@ -133,6 +133,11 @@ static const struct proc_sysctl proc_sys_kernel_pid_max = {
     proc_sys_kernel_pid_max_read, proc_sys_kernel_pid_max_write
 };
 
+static const struct proc_sysctl proc_sys_user_max_user_namespaces = {
+    proc_sys_user_max_user_namespaces_read,
+    proc_sys_user_max_user_namespaces_write
+};
+
 static const struct proc_sysctl proc_sys_vm_drop_caches = {
     proc_sys_vm_drop_caches_read, proc_sys_vm_drop_caches_write
 };
@@ -338,6 +343,8 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)(uintptr_t)proc_sys_kernel_ostype_read);
     pseudo_fs_register("/proc", "sys/kernel/pid_max", &proc_sysctl_ops,
                        (void *)&proc_sys_kernel_pid_max);
+    pseudo_fs_register("/proc", "sys/user/max_user_namespaces", &proc_sysctl_ops,
+                       (void *)&proc_sys_user_max_user_namespaces);
     pseudo_fs_register("/proc", "sys/vm/drop_caches", &proc_sysctl_ops,
                        (void *)&proc_sys_vm_drop_caches);
     pseudo_fs_register("/proc", "sys/kernel/core_pattern", &proc_sysctl_ops,

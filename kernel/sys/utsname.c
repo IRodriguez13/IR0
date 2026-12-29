@@ -20,6 +20,7 @@
 #include <ir0/sched.h>
 #include <ir0/errno.h>
 #include <ir0/spinlock.h>
+#include <ir0/user_namespace.h>
 #include <config.h>
 #include <string.h>
 
@@ -86,7 +87,8 @@ struct uts_namespace
 
 struct uts_namespace init_uts_ns = {
 	.count = { ATOMIC_INIT(1) },
-	.ns = { .inum = PROC_UTS_INIT_INO, .ops = &utsns_operations },
+	.ns = { .inum = PROC_UTS_INIT_INO, .ops = &utsns_operations,
+	        .user_ns = &init_user_ns },
 	.nodename = "unix",
 	.domainname = "(none)",
 };
@@ -100,10 +102,14 @@ void get_uts_ns(struct uts_namespace *ns)
 void put_uts_ns(struct uts_namespace *ns)
 {
 	if (ns && refcount_dec_and_test(&ns->count))
+	{
+		ns_common_free(&ns->ns);
 		kfree(ns);
+	}
 }
 
-int copy_utsname(unsigned long flags, struct uts_namespace *old,
+int copy_utsname(unsigned long flags, struct user_namespace *user_ns,
+		struct uts_namespace *old,
 		 struct uts_namespace **out)
 {
 	struct uts_namespace *ns;
@@ -119,14 +125,13 @@ int copy_utsname(unsigned long flags, struct uts_namespace *old,
 	ns = kcalloc(1, sizeof(*ns));
 	if (!ns)
 		return -ENOMEM;
-	ret = ns_alloc_inum(&ns->ns);
+	ret = ns_common_init(&ns->ns, &utsns_operations, user_ns);
 	if (ret != 0)
 	{
 		kfree(ns);
 		return ret;
 	}
 	refcount_set(&ns->count, 1);
-	ns->ns.ops = &utsns_operations;
 	irqf = ir0_spin_lock_irqsave(&uts_lock);
 	memcpy(ns->nodename, old->nodename, sizeof(ns->nodename));
 	memcpy(ns->domainname, old->domainname, sizeof(ns->domainname));

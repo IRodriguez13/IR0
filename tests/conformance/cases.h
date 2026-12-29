@@ -645,6 +645,13 @@ CONF_CASE(fs_rmdir_what_is_no_name)
 CONF_CASE(fs_rename_replaces)
 CONF_CASE(netns_bind)
 CONF_CASE(proc_clone_files)
+CONF_CASE(userns_unshare)
+CONF_CASE(userns_confined)
+CONF_CASE(userns_map_range)
+CONF_CASE(userns_map_opener)
+CONF_CASE(userns_setns)
+CONF_CASE(userns_refused)
+CONF_CASE(userns_setid_exec)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.

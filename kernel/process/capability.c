@@ -59,12 +59,14 @@ void cap_init_full(process_t *p)
 void cap_task_fix_setuid(process_t *p, uint32_t old_uid, uint32_t old_euid,
 			 uint32_t old_suid)
 {
+	const uint32_t root = make_kuid(p->user_ns, ROOT_UID);
+
 	if (issecure(p, SECURE_NO_SETUID_FIXUP))
 		return;
 	/* Leaving uid 0 in all three ids drops the root privileges. */
-	if ((old_uid == ROOT_UID || old_euid == ROOT_UID ||
-	     old_suid == ROOT_UID) &&
-	    p->uid != ROOT_UID && p->euid != ROOT_UID && p->suid != ROOT_UID)
+	if ((old_uid == root || old_euid == root ||
+	     old_suid == root) &&
+	    p->uid != root && p->euid != root && p->suid != root)
 	{
 		if (!issecure(p, SECURE_KEEP_CAPS))
 		{
@@ -73,25 +75,26 @@ void cap_task_fix_setuid(process_t *p, uint32_t old_uid, uint32_t old_euid,
 		}
 		p->cap_ambient = 0;
 	}
-	if (old_euid == ROOT_UID && p->euid != ROOT_UID)
+	if (old_euid == root && p->euid != root)
 		p->cap_effective = 0;
-	if (old_euid != ROOT_UID && p->euid == ROOT_UID)
+	if (old_euid != root && p->euid == root)
 		p->cap_effective = p->cap_permitted;
 }
 
 void cap_bprm_creds_from_file(process_t *p, uint32_t old_euid,
 			      uint32_t old_egid)
 {
+	const uint32_t root = make_kuid(p->user_ns, ROOT_UID);
 	bool effective = false;
 	bool id_changed = p->euid != old_euid || p->egid != old_egid;
 	uint64_t permitted = 0;
 
 	/* Root execs as if the file had every capability (SECURE_NOROOT off). */
 	if (!issecure(p, SECURE_NOROOT) &&
-	    (p->euid == ROOT_UID || p->uid == ROOT_UID))
+	    (p->euid == root || p->uid == root))
 	{
 		permitted = p->cap_bset | p->cap_inheritable;
-		effective = p->euid == ROOT_UID;
+		effective = p->euid == root;
 	}
 	/*
 	 * Whoever traces the task without CAP_SYS_PTRACE would gain what the
@@ -209,7 +212,7 @@ int64_t sys_capset(cap_user_header_t header, const cap_user_data_t data)
 	inheritable = mk_kernel_cap(kdata[0].inheritable, kdata[1].inheritable);
 
 	/* No new inheritable bits without CAP_SETPCAP or outside the bset. */
-	if (!capable(CAP_SETPCAP) &&
+	if (!ns_capable(p->user_ns, CAP_SETPCAP) &&
 	    (inheritable & ~(p->cap_inheritable | p->cap_permitted)))
 		return -EPERM;
 	if (inheritable & ~(p->cap_inheritable | p->cap_bset))
@@ -280,7 +283,7 @@ int64_t cap_task_prctl(int option, unsigned long arg2, unsigned long arg3,
 			return -EINVAL;
 		return (p->cap_bset >> arg2) & 1;
 	case PR_CAPBSET_DROP:
-		if (!capable(CAP_SETPCAP))
+		if (!ns_capable(p->user_ns, CAP_SETPCAP))
 			return -EPERM;
 		if (arg2 > CAP_LAST_CAP)
 			return -EINVAL;
@@ -294,7 +297,7 @@ int64_t cap_task_prctl(int option, unsigned long arg2, unsigned long arg3,
 		    (arg2 & ~(unsigned long)(SECURE_ALL_LOCKS | SECURE_ALL_BITS)))
 			return -EPERM;
 		if (securebits_need_setpcap(p->securebits, arg2) &&
-		    !capable(CAP_SETPCAP))
+		    !ns_capable(p->user_ns, CAP_SETPCAP))
 			return -EPERM;
 		p->securebits = (uint32_t)arg2;
 		return 0;

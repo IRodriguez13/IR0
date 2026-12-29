@@ -23,9 +23,8 @@
 #include <stdint.h>
 
 /*
- * The namespaces IR0 makes new. User namespaces are out of scope: without
- * them every namespace needs CAP_SYS_ADMIN, as on Linux for a task of the
- * initial user namespace, and CLONE_NEWUSER is EINVAL.
+ * The namespaces IR0 makes new and a struct nsproxy holds. The user namespace
+ * (CLONE_NEWUSER) is with the credentials (<ir0/user_namespace.h>).
  */
 #define NS_CLONE_FLAGS \
 	(CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNS | CLONE_NEWPID | \
@@ -53,6 +52,7 @@ struct pid_namespace;
 struct process;
 struct file;
 struct nsproxy;
+struct user_namespace;
 struct uts_namespace;
 
 /*
@@ -63,6 +63,8 @@ struct ns_common
 {
 	unsigned int inum;
 	const struct proc_ns_operations *ops;
+	/* Capabilities over it are those over this one; referenced. */
+	struct user_namespace *user_ns;
 };
 
 /* The namespace of @type around its member ns (Linux container_of()). */
@@ -77,7 +79,10 @@ struct proc_ns_operations
 	/* @task's namespace of this kind, referenced, or NULL (it exited). */
 	struct ns_common *(*get)(struct process *task);
 	void (*put)(struct ns_common *ns);
-	/* setns(2): @ns, which the caller may join, goes into @nsproxy. */
+	/*
+	 * setns(2): @ns, which the caller may join, goes into @nsproxy. NULL
+	 * for a user namespace, which is not in one.
+	 */
 	int (*install)(struct nsproxy *nsproxy, struct ns_common *ns);
 };
 
@@ -99,10 +104,13 @@ struct nsproxy
 extern struct nsproxy init_nsproxy;
 
 /*
- * A new inode number for @ns (Linux ns_alloc_inum()): 0, or -ENOSPC once
- * the 2^28 numbers above PROC_DYNAMIC_FIRST were all given.
+ * A new namespace of the kind @ops, of @user_ns (Linux ns_common_init()): 0, or
+ * -ENOSPC once the 2^28 inode numbers above PROC_DYNAMIC_FIRST were all given.
+ * ns_common_free() before its memory goes.
  */
-int ns_alloc_inum(struct ns_common *ns);
+int ns_common_init(struct ns_common *ns, const struct proc_ns_operations *ops,
+		   struct user_namespace *user_ns);
+void ns_common_free(struct ns_common *ns);
 
 /*
  * The namespaces of @p (Linux task_lock() + p->nsproxy), referenced, or
@@ -115,7 +123,8 @@ void put_nsproxy(struct nsproxy *ns);
 
 /*
  * fork/clone (Linux copy_namespaces()): @child shares @parent's nsproxy,
- * or gets one with a new namespace for each CLONE_NEW* in @flags. The
+ * or gets one with a new namespace for each CLONE_NEW* in @flags, of the
+ * user namespace @child is in already. The
  * flags were checked by clone_ns_flags_check(). 0 or -ENOMEM/-ENOSPC.
  */
 int copy_namespaces(unsigned long flags, struct process *child,

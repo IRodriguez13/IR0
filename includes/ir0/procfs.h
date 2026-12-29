@@ -32,6 +32,14 @@
 /* /proc filesystem interface */
 bool is_proc_path(const char *path);
 int proc_stat(const char *path, stat_t *st);
+struct ns_cred;
+
+/* A write to @path is judged by who opened the file as well. */
+bool proc_judges_opener(const char *path);
+/* That write, whole: 0 or a negative errno. */
+int proc_write_opened(const char *path, const struct ns_cred *opener,
+		      const char *buf, size_t count, off_t offset);
+
 int proc_access_path(const char *path);
 int proc_pid_get_owner(pid_t pid, uid_t *uid, gid_t *gid);
 

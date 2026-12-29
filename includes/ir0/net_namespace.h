@@ -16,6 +16,7 @@
 
 struct net_device;
 
+struct user_namespace;
 struct net
 {
 	refcount_t count;
@@ -41,7 +42,8 @@ extern const struct proc_ns_operations netns_operations;
  * CLONE_NEWNET in @flags a new namespace that holds only lo, down. 0,
  * -ENOMEM or -ENOSPC.
  */
-int copy_net_ns(unsigned long flags, struct net *old, struct net **out);
+int copy_net_ns(unsigned long flags, struct user_namespace *user_ns,
+		struct net *old, struct net **out);
 void get_net(struct net *net);
 /* @net with one more reference, or NULL when its last one is gone. */
 struct net *maybe_get_net(struct net *net);

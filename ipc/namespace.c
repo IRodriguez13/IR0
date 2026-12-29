@@ -14,6 +14,7 @@
 #include <ir0/kmem.h>
 #include <ir0/process.h>
 #include <ir0/sysv_sem.h>
+#include <ir0/user_namespace.h>
 #include <linux/msg.h>
 #include <linux/sem.h>
 #include <linux/shm.h>
@@ -27,7 +28,8 @@
 
 struct ipc_namespace init_ipc_ns = {
 	.count = { ATOMIC_INIT(1) },
-	.ns = { .inum = PROC_IPC_INIT_INO, .ops = &ipcns_operations },
+	.ns = { .inum = PROC_IPC_INIT_INO, .ops = &ipcns_operations,
+	        .user_ns = &init_user_ns },
 	.ids = IPC_NS_IDS_INIT,
 	.mq = { .limits = MQ_LIMITS_INIT },
 };
@@ -58,10 +60,12 @@ void put_ipc_ns(struct ipc_namespace *ns)
 	msg_exit_ns(ns);
 	shm_exit_ns(ns);
 	mq_exit_ns(ns);
+	ns_common_free(&ns->ns);
 	kfree(ns);
 }
 
-int copy_ipcs(unsigned long flags, struct ipc_namespace *old,
+int copy_ipcs(unsigned long flags, struct user_namespace *user_ns,
+		struct ipc_namespace *old,
 	      struct ipc_namespace **out)
 {
 	struct ipc_namespace *ns;
@@ -77,14 +81,13 @@ int copy_ipcs(unsigned long flags, struct ipc_namespace *old,
 	ns = kcalloc(1, sizeof(*ns));
 	if (!ns)
 		return -ENOMEM;
-	ret = ns_alloc_inum(&ns->ns);
+	ret = ns_common_init(&ns->ns, &ipcns_operations, user_ns);
 	if (ret != 0)
 	{
 		kfree(ns);
 		return ret;
 	}
 	refcount_set(&ns->count, 1);
-	ns->ns.ops = &ipcns_operations;
 	for (i = 0; i < IPC_KINDS; i++)
 		ns->ids[i] = ipc_ids_init[i];
 	mq_init_ns(ns);

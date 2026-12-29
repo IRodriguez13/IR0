@@ -11,6 +11,7 @@
 #pragma once
 
 #include <ir0/types.h>
+#include <ir0/user_namespace.h>
 #include <stddef.h>
 
 /* Linux PATH_MAX: a user path name with its NUL (uapi/linux/limits.h). */
@@ -39,6 +40,7 @@ struct vfs_file
 	off_t pos;
 	int flags;
 	struct inode *inode;
+	struct ns_cred f_cred; /* who opened it (Linux file->f_cred) */
 	int write_access; /* 1: it writes @inode, -1: it runs it, 0: neither */
 	/* mountinfo: the namespace event this open last reported (Linux seq_file.poll_event). */
 	unsigned long poll_event;

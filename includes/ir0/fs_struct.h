@@ -72,6 +72,8 @@ int get_fs_pwd(struct process *p, struct path *pwd);
 int get_fs_root(struct process *p, struct path *root);
 /* The calling task's cwd or root becomes @path (takes its own reference). */
 void set_fs_pwd(const struct path *path);
+/* The caller's root is not that of its mount namespace. */
+bool current_chrooted(void);
 void set_fs_root(const struct path *path);
 /*
  * Linux chroot_fs_refs(): every task whose root or cwd is @old_root

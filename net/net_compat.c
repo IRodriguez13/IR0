@@ -25,6 +25,7 @@
 #include <ir0/netdevice.h>
 #include <ir0/rtnetlink.h>
 #include <ir0/sock_proc.h>
+#include <ir0/user_namespace.h>
 
 void net_stack_poll(void)
 {
@@ -54,7 +55,8 @@ struct net_device *first_net_device(const struct net *net)
 /* The one network namespace there is, with nothing in it. */
 struct net init_net = {
 	.count = { ATOMIC_INIT(1) },
-	.ns = { .inum = PROC_NET_INIT_INO, .ops = &netns_operations },
+	.ns = { .inum = PROC_NET_INIT_INO, .ops = &netns_operations,
+	        .user_ns = &init_user_ns },
 };
 
 void get_net(struct net *net)
@@ -79,8 +81,10 @@ struct net *task_get_net(struct process *task)
 }
 
 /* Linux without CONFIG_NET_NS. */
-int copy_net_ns(unsigned long flags, struct net *old, struct net **out)
+int copy_net_ns(unsigned long flags, struct user_namespace *user_ns,
+		struct net *old, struct net **out)
 {
+	(void)user_ns;
 	*out = old;
 	return flags & CLONE_NEWNET ? -EINVAL : 0;
 }

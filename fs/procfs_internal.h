@@ -87,6 +87,9 @@ struct proc_pid_entry
 	uint8_t in;          /* PROC_IN_* */
 	int (*read)(char *buf, size_t count, pid_t pid);
 	int (*write)(pid_t pid, const char *buf, size_t count);
+	/* In place of write, judged by who opened the file: 0 or an errno. */
+	int (*write_opened)(pid_t pid, const struct ns_cred *opener,
+			    const char *buf, size_t count, off_t offset);
 	/* For the files named by a descriptor (fd/<n>, fdinfo/<n>). */
 	int (*read_fd)(char *buf, size_t count, pid_t pid, int fd);
 	/* For the files of net/: the network namespace of the task. */
@@ -144,6 +147,22 @@ int proc_loadavg_read(char *buf, size_t count);
 int proc_sys_kernel_osrelease_read(char *buf, size_t count);
 int proc_sys_kernel_version_read(char *buf, size_t count);
 int proc_sys_kernel_ostype_read(char *buf, size_t count);
+/* fs/procfs_userns.c */
+int proc_pid_uid_map_read(char *buf, size_t count, pid_t pid);
+int proc_pid_gid_map_read(char *buf, size_t count, pid_t pid);
+int proc_pid_setgroups_read(char *buf, size_t count, pid_t pid);
+int proc_pid_uid_map_write(pid_t pid, const struct ns_cred *opener,
+			   const char *buf, size_t count, off_t offset);
+int proc_pid_gid_map_write(pid_t pid, const struct ns_cred *opener,
+			   const char *buf, size_t count, off_t offset);
+int proc_pid_setgroups_write(pid_t pid, const struct ns_cred *opener,
+			     const char *buf, size_t count, off_t offset);
+
+/* The number written to a sysctl file: 0 or -EINVAL. */
+int proc_sys_parse_ulong(const char *buf, size_t count, unsigned long *out);
+int proc_sys_user_max_user_namespaces_read(char *buf, size_t count);
+int proc_sys_user_max_user_namespaces_write(const char *buf, size_t count);
+
 int proc_sys_kernel_pid_max_read(char *buf, size_t count);
 int proc_sys_kernel_pid_max_write(const char *buf, size_t count);
 int proc_sys_kernel_tainted_read(char *buf, size_t count);

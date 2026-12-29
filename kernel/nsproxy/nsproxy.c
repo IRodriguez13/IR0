@@ -28,6 +28,7 @@
 #include <ir0/process_domains.h>
 #include <ir0/spinlock.h>
 #include <ir0/sysv_sem.h>
+#include <ir0/user_namespace.h>
 #include <ir0/utsname.h>
 #include "nsproxy_syscalls.h"
 
@@ -36,7 +37,7 @@
 	(CLONE_NEWNS | CLONE_NEWCGROUP | CLONE_NEWUTS | CLONE_NEWIPC |     \
 	 CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET | CLONE_NEWTIME)
 /* The entries of /proc/<pid>/ns. */
-#define NS_ENTRIES 6
+#define NS_ENTRIES 7
 /* The flags unshare(2) takes (Linux check_unshare_flags()). */
 #define UNSHARE_VALID_FLAGS                                                \
 	(CLONE_THREAD | CLONE_FS | CLONE_SIGHAND | CLONE_VM | CLONE_FILES |  \
@@ -55,7 +56,8 @@ static ir0_spinlock_t ns_inum_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 /* Past the initial namespaces' own. */
 static unsigned int ns_next_inum = PROC_NET_INIT_INO + 1;
 
-int ns_alloc_inum(struct ns_common *ns)
+int ns_common_init(struct ns_common *ns, const struct proc_ns_operations *ops,
+		   struct user_namespace *user_ns)
 {
 	unsigned long flags = ir0_spin_lock_irqsave(&ns_inum_lock);
 	int ret = 0;
@@ -66,7 +68,17 @@ int ns_alloc_inum(struct ns_common *ns)
 	else
 		ns->inum = ns_next_inum++;
 	ir0_spin_unlock_irqrestore(&ns_inum_lock, flags);
-	return ret;
+	if (ret != 0)
+		return ret;
+	ns->ops = ops;
+	ns->user_ns = get_user_ns(user_ns);
+	return 0;
+}
+
+void ns_common_free(struct ns_common *ns)
+{
+	put_user_ns(ns->user_ns);
+	ns->user_ns = NULL;
 }
 
 struct nsproxy *task_get_nsproxy(process_t *p)
@@ -110,10 +122,11 @@ void put_nsproxy(struct nsproxy *ns)
 
 /*
  * Linux create_new_namespaces(): a new nsproxy with @old's namespaces, a
- * new one of each kind in @flags. @new_fs is the fs_struct of the task
- * that will use it, for a new mount namespace.
+ * new one of each kind in @flags, of @user_ns. @new_fs is the fs_struct of
+ * the task that will use it, for a new mount namespace.
  */
 static int create_new_namespaces(unsigned long flags, struct nsproxy *old,
+				 struct user_namespace *user_ns,
 				 struct fs_struct *new_fs,
 				 struct nsproxy **out)
 {
@@ -123,18 +136,18 @@ static int create_new_namespaces(unsigned long flags, struct nsproxy *old,
 	if (!ns)
 		return -ENOMEM;
 	refcount_set(&ns->count, 1);
-	ret = copy_utsname(flags, old->uts_ns, &ns->uts_ns);
+	ret = copy_utsname(flags, user_ns, old->uts_ns, &ns->uts_ns);
 	if (ret == 0)
-		ret = copy_ipcs(flags, old->ipc_ns, &ns->ipc_ns);
+		ret = copy_ipcs(flags, user_ns, old->ipc_ns, &ns->ipc_ns);
 	if (ret == 0)
-		ret = copy_mnt_ns(flags, old->mnt_ns, new_fs, &ns->mnt_ns);
+		ret = copy_mnt_ns(flags, user_ns, old->mnt_ns, new_fs, &ns->mnt_ns);
 	if (ret == 0)
-		ret = copy_pid_ns(flags,
+		ret = copy_pid_ns(flags, user_ns,
 				  task_active_pid_ns(process_get_current()),
 				  old->pid_ns_for_children,
 				  &ns->pid_ns_for_children);
 	if (ret == 0)
-		ret = copy_net_ns(flags, old->net_ns, &ns->net_ns);
+		ret = copy_net_ns(flags, user_ns, old->net_ns, &ns->net_ns);
 	if (ret != 0)
 	{
 		free_nsproxy(ns);
@@ -146,10 +159,11 @@ static int create_new_namespaces(unsigned long flags, struct nsproxy *old,
 
 int clone_ns_flags_check(unsigned long flags)
 {
-	if (flags & CLONE_NEWUSER)
-		return -EINVAL;
-	/* Linux copy_process(): a new mount table needs a root of its own. */
-	if ((flags & (CLONE_NEWNS | CLONE_FS)) == (CLONE_NEWNS | CLONE_FS))
+	/*
+	 * Linux copy_process(): a new mount table needs a root of its own, and
+	 * nobody outside a user namespace shares the root of one inside.
+	 */
+	if ((flags & CLONE_FS) && (flags & (CLONE_NEWNS | CLONE_NEWUSER)))
 		return -EINVAL;
 	/*
 	 * Linux copy_namespaces(): the sets of the old namespace are out of
@@ -163,16 +177,26 @@ int clone_ns_flags_check(unsigned long flags)
 	 * while the caller's children go to another (unshare, setns).
 	 */
 	if ((flags & CLONE_THREAD) &&
-	    ((flags & CLONE_NEWPID) ||
+	    ((flags & (CLONE_NEWPID | CLONE_NEWUSER)) ||
 	     current_nsproxy()->pid_ns_for_children !=
 		     task_active_pid_ns(process_get_current())))
 		return -EINVAL;
 	if (!(flags & NS_ALL_FLAGS))
 		return 0;
-	if (!capable(CAP_SYS_ADMIN))
+	/* Whoever makes a user namespace may make the others in it. */
+	if (flags & CLONE_NEWUSER)
+	{
+		int ret = create_user_ns_check();
+
+		if (ret != 0)
+			return ret;
+	}
+	else if (!ns_capable(current_user_ns(), CAP_SYS_ADMIN))
+	{
 		return -EPERM;
+	}
 	/* Linux without CONFIG_<kind>_NS: the kinds IR0 has not are EINVAL. */
-	if (flags & NS_ALL_FLAGS & ~NS_CLONE_FLAGS)
+	if (flags & NS_ALL_FLAGS & ~(NS_CLONE_FLAGS | CLONE_NEWUSER))
 		return -EINVAL;
 	return 0;
 }
@@ -190,7 +214,7 @@ int copy_namespaces(unsigned long flags, process_t *child, process_t *parent)
 		child->nsproxy = old;
 		return 0;
 	}
-	ret = create_new_namespaces(flags, old, child->fs, &ns);
+	ret = create_new_namespaces(flags, old, child->user_ns, child->fs, &ns);
 	if (ret != 0)
 		return ret;
 	child->nsproxy = ns;
@@ -221,6 +245,7 @@ static const struct proc_ns_operations *const ns_entries[NS_ENTRIES] = {
 	&netns_operations,
 	&pidns_operations,
 	&pidns_for_children_operations,
+	&userns_operations,
 	&utsns_operations,
 };
 
@@ -236,7 +261,7 @@ const struct proc_ns_operations *ns_entry_at(size_t i)
  */
 static int setns_mnt_check(process_t *cur)
 {
-	if (!capable(CAP_SYS_CHROOT))
+	if (!ns_capable(current_user_ns(), CAP_SYS_CHROOT))
 		return -EPERM;
 	return cur->fs && refcount_read(&cur->fs->users) > 1 ? -EINVAL : 0;
 }
@@ -254,31 +279,51 @@ static void setns_mnt_root(void)
 
 /*
  * Linux validate_nsset() and commit_nsset(): the caller joins the @n
- * namespaces of @targets at once, or none of them.
+ * namespaces of @targets at once, or none of them. It takes CAP_SYS_ADMIN over
+ * each, and over the user namespace it will be in.
  */
 static int setns_install(process_t *cur, struct ns_common *const *targets,
 			 size_t n)
 {
+	struct user_namespace *user_ns = NULL;
 	struct nsproxy *ns;
 	int mnt = 0;
 	size_t i;
-	int ret;
+	int ret = 0;
 
-	if (!capable(CAP_SYS_ADMIN))
-		return -EPERM;
 	for (i = 0; i < n; i++)
+	{
 		mnt |= targets[i]->ops->type == CLONE_NEWNS;
-	ret = mnt ? setns_mnt_check(cur) : 0;
-	if (ret == 0)
-		ret = create_new_namespaces(0, current_nsproxy(), cur->fs, &ns);
+		if (targets[i]->ops->type == CLONE_NEWUSER)
+			user_ns = ns_container(targets[i], struct user_namespace);
+	}
+	if (user_ns)
+		ret = setns_user_check(cur, user_ns);
+	if (ret == 0 && mnt)
+		ret = user_ns ? 0 : setns_mnt_check(cur);
 	for (i = 0; ret == 0 && i < n; i++)
 	{
+		if (targets[i]->ops->type != CLONE_NEWUSER &&
+		    (!ns_capable(targets[i]->user_ns, CAP_SYS_ADMIN) ||
+		     !ns_capable(user_ns ? user_ns : current_user_ns(),
+				 CAP_SYS_ADMIN)))
+			ret = -EPERM;
+	}
+	if (ret == 0)
+		ret = create_new_namespaces(0, current_nsproxy(),
+					    current_user_ns(), cur->fs, &ns);
+	for (i = 0; ret == 0 && i < n; i++)
+	{
+		if (!targets[i]->ops->install)
+			continue;
 		ret = targets[i]->ops->install(ns, targets[i]);
 		if (ret != 0)
 			put_nsproxy(ns);
 	}
 	if (ret != 0)
 		return ret;
+	if (user_ns)
+		set_task_user_ns(cur, get_user_ns(user_ns));
 	switch_task_namespaces(cur, ns);
 	if (mnt)
 		setns_mnt_root();
@@ -297,7 +342,7 @@ static int setns_task_targets(process_t *task, unsigned long flags,
 	size_t i;
 	int n = 0;
 
-	if (!flags || (flags & ~NS_CLONE_FLAGS))
+	if (!flags || (flags & ~(NS_CLONE_FLAGS | CLONE_NEWUSER)))
 		return -EINVAL;
 	for (i = 0; (ops = ns_entry_at(i)); i++)
 	{
@@ -359,12 +404,13 @@ int64_t sys_setns(int fd, int nstype)
 /*
  * unshare(2) (Linux ksys_unshare()): the caller stops sharing what @flags
  * names with the tasks it shares it with now. A new namespace needs
- * CAP_SYS_ADMIN; for CLONE_THREAD, CLONE_SIGHAND and CLONE_VM there must
+ * CAP_SYS_ADMIN, unless it comes with a new user namespace; for CLONE_THREAD, CLONE_SIGHAND and CLONE_VM there must
  * be nothing to unshare.
  */
 int64_t sys_unshare(unsigned long flags)
 {
 	process_t *cur = process_get_current();
+	struct user_namespace *user_ns = NULL;
 	struct nsproxy *ns = NULL;
 	int ret;
 
@@ -373,6 +419,8 @@ int64_t sys_unshare(unsigned long flags)
 	if (flags & ~UNSHARE_VALID_FLAGS)
 		return -EINVAL;
 	/* Linux ksys_unshare(): what each flag brings along. */
+	if (flags & CLONE_NEWUSER)
+		flags |= CLONE_THREAD | CLONE_FS;
 	if (flags & CLONE_VM)
 		flags |= CLONE_SIGHAND;
 	if (flags & CLONE_SIGHAND)
@@ -397,11 +445,19 @@ int64_t sys_unshare(unsigned long flags)
 		ret = unshare_fs(cur);
 	if (ret == 0 && (flags & CLONE_FILES))
 		ret = unshare_files(cur);
-	if (ret == 0 && (flags & NS_ALL_FLAGS))
-		ret = create_new_namespaces(flags, current_nsproxy(), cur->fs,
-					    &ns);
+	if (ret == 0 && (flags & CLONE_NEWUSER))
+		ret = create_user_ns(&user_ns);
+	if (ret == 0 && (flags & NS_CLONE_FLAGS))
+		ret = create_new_namespaces(flags, current_nsproxy(),
+					    user_ns ? user_ns : current_user_ns(),
+					    cur->fs, &ns);
 	if (ret != 0)
+	{
+		put_user_ns(user_ns);
 		return ret;
+	}
+	if (user_ns)
+		set_task_user_ns(cur, user_ns);
 	/* Linux: CLONE_SYSVSEM is what exit(2) does to the undo list. */
 	if (flags & CLONE_SYSVSEM)
 		exit_sem(cur);

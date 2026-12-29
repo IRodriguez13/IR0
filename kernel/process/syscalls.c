@@ -105,7 +105,8 @@ int64_t sys_setgroups(size_t size, const gid_t *list)
 	if (!process_get_current())
 		return -ESRCH;
 	/* Linux may_setgroups(): CAP_SETGID, not euid 0. */
-	if (!ns_capable(current_user_ns(), CAP_SETGID))
+	if (!ns_capable(current_user_ns(), CAP_SETGID) ||
+	    !userns_may_setgroups(current_user_ns()))
 		return -EPERM;
 	if (size > IR0_NGROUPS_MAX)
 		return -EINVAL;

@@ -21,11 +21,13 @@
 #include <ir0/process.h>
 #include <ir0/rtnetlink.h>
 #include <ir0/spinlock.h>
+#include <ir0/user_namespace.h>
 #include "net_internal.h"
 
 struct net init_net = {
 	.count = { ATOMIC_INIT(1) },
-	.ns = { .inum = PROC_NET_INIT_INO, .ops = &netns_operations },
+	.ns = { .inum = PROC_NET_INIT_INO, .ops = &netns_operations,
+	        .user_ns = &init_user_ns },
 };
 
 /* Namespaces whose last reference is gone. A leaf. */
@@ -134,6 +136,7 @@ static void net_free(struct net *net)
 	net_exit_devices(net);
 	inet_net_exit(net);
 	rtnl_unlock();
+	ns_common_free(&net->ns);
 	kfree(net);
 }
 
@@ -156,23 +159,30 @@ void cleanup_net(void)
 }
 
 /* Linux setup_net(): the inet state, then lo. */
-static int setup_net(struct net *net)
+static int setup_net(struct net *net, struct user_namespace *user_ns)
 {
-	int ret = ns_alloc_inum(&net->ns);
+	int ret = ns_common_init(&net->ns, &netns_operations, user_ns);
 
-	if (ret == 0)
-		ret = inet_net_init(net);
 	if (ret != 0)
 		return ret;
+	ret = inet_net_init(net);
+	if (ret != 0)
+	{
+		ns_common_free(&net->ns);
+		return ret;
+	}
 	rtnl_lock();
 	ret = loopback_net_init(net);
 	if (ret != 0)
 		inet_net_exit(net);
 	rtnl_unlock();
+	if (ret != 0)
+		ns_common_free(&net->ns);
 	return ret;
 }
 
-int copy_net_ns(unsigned long flags, struct net *old, struct net **out)
+int copy_net_ns(unsigned long flags, struct user_namespace *user_ns,
+		struct net *old, struct net **out)
 {
 	struct net *net;
 	int ret;
@@ -187,8 +197,7 @@ int copy_net_ns(unsigned long flags, struct net *old, struct net **out)
 	if (!net)
 		return -ENOMEM;
 	refcount_set(&net->count, 1);
-	net->ns.ops = &netns_operations;
-	ret = setup_net(net);
+	ret = setup_net(net, user_ns);
 	if (ret != 0)
 	{
 		kfree(net);

@@ -43,6 +43,7 @@ struct vfs_file *vfs_file_alloc(const char *path, int flags)
 	memcpy(f->path, path, len - 1);
 	f->path[len - 1] = '\0';
 	f->flags = flags;
+	ns_cred_get(&f->f_cred);
 	return f;
 }
 
@@ -329,7 +330,7 @@ static int vfs_file_io_write(struct vfs_file *f, const void *buf, size_t count,
     /* Linux IS_SWAPFILE(): an active swap file is not written. */
     if (ir0_swap_path_busy(f->path))
         return -ETXTBSY;
-    return inode_write(f->inode, buf, count, done, offset);
+    return inode_write(f->inode, &f->f_cred, buf, count, done, offset);
 }
 
 /* What follows a read: the next poll waits for a change after it. */
@@ -515,6 +516,7 @@ int vfs_close(struct vfs_file *f)
 	vfs_allow_write(f);
 	iput(f->inode);
 	kfree(f->dirents);
+	ns_cred_put(&f->f_cred);
 	kfree(f);
 	return 0;
 }

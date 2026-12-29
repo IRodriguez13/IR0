@@ -859,6 +859,7 @@ FS_OBJS = \
     fs/pseudo_fs_nodes.o \
     fs/procfs.o \
     fs/procfs_process.o \
+    fs/procfs_userns.o \
     fs/procfs_net.o \
     fs/procfs_system.o \
     fs/devfs.o \

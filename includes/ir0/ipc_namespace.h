@@ -16,6 +16,7 @@
 #ifndef _IR0_IPC_NAMESPACE_H
 #define _IR0_IPC_NAMESPACE_H
 
+struct user_namespace;
 struct ipc_namespace;
 
 extern struct ipc_namespace init_ipc_ns;
@@ -25,7 +26,8 @@ extern const struct proc_ns_operations ipcns_operations;
  * Linux copy_ipcs(): *@out is @old with one more reference, or with
  * CLONE_NEWIPC in @flags a new empty namespace. 0, -ENOMEM or -ENOSPC.
  */
-int copy_ipcs(unsigned long flags, struct ipc_namespace *old,
+int copy_ipcs(unsigned long flags, struct user_namespace *user_ns,
+		struct ipc_namespace *old,
 	      struct ipc_namespace **out);
 void get_ipc_ns(struct ipc_namespace *ns);
 /* The last reference removes every object left in @ns. */

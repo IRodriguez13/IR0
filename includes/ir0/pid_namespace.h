@@ -22,6 +22,7 @@
 /* Linux MAX_PID_NS_LEVEL: a deeper CLONE_NEWPID is ENOSPC. */
 #define MAX_PID_NS_LEVEL 32
 
+struct user_namespace;
 struct process;
 
 /*
@@ -55,7 +56,8 @@ void put_pid_ns(struct pid_namespace *ns);
  * (@old is not @active: an unshare(CLONE_NEWPID) still to be used),
  * -ENOSPC (MAX_PID_NS_LEVEL) or -ENOMEM.
  */
-int copy_pid_ns(unsigned long flags, struct pid_namespace *active,
+int copy_pid_ns(unsigned long flags, struct user_namespace *user_ns,
+		struct pid_namespace *active,
 		struct pid_namespace *old, struct pid_namespace **out);
 
 /* The namespace @p's own numbers come from (Linux task_active_pid_ns()). */

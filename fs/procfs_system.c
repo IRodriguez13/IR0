@@ -1100,8 +1100,7 @@ int proc_sys_kernel_random_boot_id_read(char *buf, size_t count)
  * proc_doulongvec_minmax(), trailing blanks allowed. Its test_perm() asks
  * for euid 0, not for a capability.
  */
-static int proc_sys_parse_ulong(const char *buf, size_t count,
-				unsigned long *out)
+int proc_sys_parse_ulong(const char *buf, size_t count, unsigned long *out)
 {
 	char text[24];
 	char *end;

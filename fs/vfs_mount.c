@@ -35,6 +35,7 @@
 #include <ir0/fs_struct.h>
 #include <ir0/file.h>
 #include <ir0/poll.h>
+#include <ir0/user_namespace.h>
 #include <ir0/wait.h>
 #include <string.h>
 #include "vfs_internal.h"
@@ -53,7 +54,8 @@ static ir0_spinlock_t mount_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_LEAF);
 
 struct mnt_namespace init_mnt_ns = {
     .count = { ATOMIC_INIT(1) },
-    .ns = { .inum = PROC_MNT_INIT_INO, .ops = &mntns_operations },
+    .ns = { .inum = PROC_MNT_INIT_INO, .ops = &mntns_operations,
+	        .user_ns = &init_user_ns },
     .poll = WAIT_QUEUE_HEAD_INIT,
 };
 /* Every mount namespace, for the names their filesystems answer to. */
@@ -1849,7 +1851,8 @@ struct vfs_mount *vfs_mount_copy(const struct vfs_mount *m)
     return c;
 }
 
-int copy_mnt_ns(unsigned long flags, struct mnt_namespace *old,
+int copy_mnt_ns(unsigned long flags, struct user_namespace *user_ns,
+		struct mnt_namespace *old,
                 struct fs_struct *new_fs, struct mnt_namespace **out)
 {
     struct mnt_namespace *ns;
@@ -1866,14 +1869,13 @@ int copy_mnt_ns(unsigned long flags, struct mnt_namespace *old,
     ns = kcalloc(1, sizeof(*ns));
     if (!ns)
         return -ENOMEM;
-    ret = ns_alloc_inum(&ns->ns);
+    ret = ns_common_init(&ns->ns, &mntns_operations, user_ns);
     if (ret != 0)
     {
         kfree(ns);
         return ret;
     }
     refcount_set(&ns->count, 1);
-    ns->ns.ops = &mntns_operations;
     init_waitqueue_head(&ns->poll);
     vfs_fs_op_acquire();
     tail = &ns->mounts;
@@ -1889,6 +1891,7 @@ int copy_mnt_ns(unsigned long flags, struct mnt_namespace *old,
                 vfs_mount_free(c);
             }
             vfs_fs_op_release();
+            ns_common_free(&ns->ns);
             kfree(ns);
             return -ENOMEM;
         }

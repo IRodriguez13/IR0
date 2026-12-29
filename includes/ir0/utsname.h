@@ -92,6 +92,7 @@ int uts_proc_write(enum uts_field field, const char *buf, size_t count);
  * Linux struct uts_namespace: the names above, one set per namespace. The
  * calls above use the caller's.
  */
+struct user_namespace;
 struct uts_namespace;
 extern struct uts_namespace init_uts_ns;
 extern const struct proc_ns_operations utsns_operations;
@@ -100,7 +101,8 @@ extern const struct proc_ns_operations utsns_operations;
  * Linux copy_utsname(): *@out is @old with one more reference, or with
  * CLONE_NEWUTS in @flags a copy of it. 0, -ENOMEM or -ENOSPC.
  */
-int copy_utsname(unsigned long flags, struct uts_namespace *old,
+int copy_utsname(unsigned long flags, struct user_namespace *user_ns,
+		struct uts_namespace *old,
 		 struct uts_namespace **out);
 void get_uts_ns(struct uts_namespace *ns);
 void put_uts_ns(struct uts_namespace *ns);

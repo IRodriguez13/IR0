@@ -63,22 +63,85 @@ struct user_namespace
 {
 	refcount_t count;
 	struct ns_common ns;
-	struct user_namespace *parent; /* referenced; NULL for init_user_ns */
+	struct user_namespace *parent; /* ns.user_ns; NULL for init_user_ns */
 	unsigned int level;
 	struct uid_gid_map uid_map;
 	struct uid_gid_map gid_map;
 	/* The effective ids of who made it, who has every capability in it. */
 	uint32_t owner;
 	uint32_t group;
+	/* setgroups(2) is allowed; "deny" in /proc/<pid>/setgroups ends it. */
+	bool setgroups_allowed;
+	/* Its maker had CAP_SETFCAP over the parent (Linux verify_root_map()). */
+	bool parent_could_setfcap;
 };
 
 extern struct user_namespace init_user_ns;
 
+/* init_user_ns is not counted: every open file would write to it. */
 struct user_namespace *get_user_ns(struct user_namespace *ns);
 void put_user_ns(struct user_namespace *ns);
 
+/*
+ * What a task may do, kept past the moment (Linux struct cred of a file's
+ * f_cred): its user namespace, referenced, effective ids and capabilities.
+ */
+struct ns_cred
+{
+	struct user_namespace *user_ns;
+	uint32_t euid;
+	uint32_t egid;
+	uint64_t cap_effective;
+};
+
+/* That of @p, referenced (task_lock()). */
+struct user_namespace *task_get_user_ns(struct process *p);
+
+enum userns_map
+{
+	USERNS_UID_MAP,
+	USERNS_GID_MAP,
+};
+
+/*
+ * /proc/<pid>/uid_map, gid_map and setgroups of @ns. A map is written once,
+ * whole, through a file @opener opened (Linux map_write()): 0 or a negative
+ * errno. Reading gives the outer ids as the caller's namespace has them.
+ */
+int userns_map_show(const struct user_namespace *ns, enum userns_map which,
+		    char *buf, size_t count);
+int userns_map_write(struct user_namespace *ns, enum userns_map which,
+		     const struct ns_cred *opener, const char *text, size_t len);
+int userns_setgroups_write(struct user_namespace *ns,
+			   const struct ns_cred *opener, const char *text,
+			   size_t len);
+/* Linux userns_may_setgroups(): not before gid_map says which there are. */
+bool userns_may_setgroups(const struct user_namespace *ns);
+
 /* That of the caller; the initial one before the first task. */
 struct user_namespace *current_user_ns(void);
+
+extern const struct proc_ns_operations userns_operations;
+
+/* How many there may be besides the initial (/proc/sys/user). */
+extern int max_user_namespaces;
+
+/*
+ * Whether the caller may make a user namespace: 0, -ENOSPC for too many or too
+ * deep, -EPERM in a chroot or without its own ids in the namespace it is in.
+ */
+int create_user_ns_check(void);
+/* A new one below the caller's, of its effective ids: 0, -ENOMEM or -ENOSPC. */
+int create_user_ns(struct user_namespace **out);
+/* clone(2): @child goes into a new one with CLONE_NEWUSER in @flags. */
+int copy_user_ns(unsigned long flags, struct process *child);
+/*
+ * @p, the caller or its unborn child, goes into @ns, whose reference it takes,
+ * with every capability there and none elsewhere (Linux set_cred_user_ns()).
+ */
+void set_task_user_ns(struct process *p, struct user_namespace *ns);
+/* Linux userns_install(): may the caller go into @ns by setns(2)? */
+int setns_user_check(struct process *cur, const struct user_namespace *ns);
 
 /*
  * The kernel keeps ids of the initial namespace (Linux kuid_t); programs give
@@ -101,6 +164,13 @@ uint32_t from_kgid_munged(const struct user_namespace *ns, uint32_t id);
  */
 int current_make_kuid(uint32_t *id);
 int current_make_kgid(uint32_t *id);
+
+/* The caller's; every capability before the first task. */
+void ns_cred_get(struct ns_cred *cred);
+void ns_cred_put(struct ns_cred *cred);
+/* Linux file_ns_capable(): ns_capable() for the one @cred was taken from. */
+bool cred_ns_capable(const struct ns_cred *cred, const struct user_namespace *ns,
+		     int cap);
 
 /*
  * Linux cap_capable(): do the effective capabilities of @p have @cap over

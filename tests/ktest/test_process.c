@@ -547,6 +547,7 @@ void ktest_user_ns_ids(void)
 	/* CAP_SETUID in a namespace is none over the one above. */
 	p->user_ns = &init_user_ns;
 	p->cap_effective = 0;
+	p->cap_permitted = 0;
 	KASSERT_EQ(sys_setuid(0), 0);
 	KASSERT_EQ(sys_setuid(77), -EPERM);
 

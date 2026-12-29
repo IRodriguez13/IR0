@@ -1,0 +1,499 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * IR0 Kernel — Conformance suite
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * File: cases_userns.c
+ * Description: User namespaces (user_namespaces(7)): who may make one and
+ *              write its id maps, and that root in one is nobody outside.
+ */
+
+#include "conf.h"
+#include <signal.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <sys/time.h>
+#include <sys/utsname.h>
+
+#define WAIT_MS 5000L
+#define CHILD_OK 7
+#define USER_ID 1000
+#define OTHER_ID 1001
+#define NOBODY 65534
+#define USERNS_BUF 512
+/* include/uapi/linux/sched.h */
+#define CONF_CLONE_VM 0x00000100UL
+#define CONF_CLONE_FS 0x00000200UL
+#define CONF_CLONE_FILES 0x00000400UL
+#define CONF_CLONE_NEWNS 0x00020000UL
+#define CONF_CLONE_NEWUTS 0x04000000UL
+#define CONF_CLONE_NEWIPC 0x08000000UL
+#define CONF_CLONE_NEWUSER 0x10000000UL
+#define CONF_CLONE_NEWPID 0x20000000UL
+/* include/uapi/linux/reboot.h */
+#define REBOOT_MAGIC1 0xfee1deadL
+#define REBOOT_MAGIC2 672274793L
+#define REBOOT_CAD_ON 0x89abcdefL
+#define PROC_USER_INIT_LINK "user:[4026531837]"
+
+/* The step a child reached, as its exit code, when @cond does not hold. */
+#define STEP(code, cond)                                                     \
+	do                                                                   \
+	{                                                                    \
+		if (!(cond))                                                 \
+			return code;                                         \
+	} while (0)
+
+static long child_code(long pid)
+{
+	int status = 0;
+	long ret = conf_child_status(pid, &status, WAIT_MS);
+
+	if (ret != pid)
+		return -1000 + ret;
+	return RT_EXITED(status) ? RT_EXITCODE(status) : -RT_TERMSIG(status);
+}
+
+/* @fn in a child of its own: its exit code. */
+static long run_child(int (*fn)(void))
+{
+	long pid = rt_fork();
+
+	if (pid == 0)
+		rt_exit(fn());
+	return pid < 0 ? pid : child_code(pid);
+}
+
+static int become(long id)
+{
+	return S2(SYS_setgroups, 0, 0) == 0 &&
+	       S3(SYS_setresgid, id, id, id) == 0 &&
+	       S3(SYS_setresuid, id, id, id) == 0;
+}
+
+/* write(2) of the whole @text to @path: 0 or -errno. */
+static long put(const char *path, const char *text)
+{
+	long fd = S4(SYS_openat, AT_FDCWD, path, O_WRONLY, 0);
+	long ret;
+
+	if (fd < 0)
+		return fd;
+	ret = S3(SYS_write, fd, text, rt_strlen(text));
+	S1(SYS_close, fd);
+	return ret < 0 ? ret : ret == (long)rt_strlen(text) ? 0 : -EIO;
+}
+
+static int text_is(const char *path, const char *want)
+{
+	char buf[USERNS_BUF];
+	long fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
+	long n;
+
+	if (fd < 0)
+		return 0;
+	n = S3(SYS_read, fd, buf, sizeof(buf) - 1);
+	S1(SYS_close, fd);
+	if (n < 0)
+		return 0;
+	buf[n] = '\0';
+	return rt_streq(buf, want);
+}
+
+/* /proc/<pid>/<name> */
+static const char *proc_file(long pid, const char *name)
+{
+	static char path[64];
+
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), "/proc/");
+	rt_catn(path, sizeof(path), pid);
+	rt_cat(path, sizeof(path), "/");
+	return rt_cat(path, sizeof(path), name);
+}
+
+/* USER_ID makes a namespace and is its root. */
+static int root_inside(void)
+{
+	return become(USER_ID) && S1(SYS_unshare, CONF_CLONE_NEWUSER) == 0 &&
+	       put("/proc/self/setgroups", "deny") == 0 &&
+	       put("/proc/self/gid_map", "0 1000 1") == 0 &&
+	       put("/proc/self/uid_map", "0 1000 1\n") == 0;
+}
+
+static int unshare_child(void)
+{
+	struct stat st;
+	gid_t g = 0;
+
+	STEP(10, text_is("/proc/self/uid_map",
+			 "         0          0 4294967295\n"));
+	STEP(11, text_is("/proc/self/setgroups", "allow\n"));
+	STEP(12, put("/proc/self/uid_map", "0 0 1") == -EPERM);
+	STEP(13, become(USER_ID));
+	STEP(14, S1(SYS_unshare, CONF_CLONE_NEWUSER) == 0);
+
+	/* No id has a name yet, and none can be taken. */
+	STEP(15, S0(SYS_getuid) == NOBODY && S0(SYS_getegid) == NOBODY);
+	STEP(16, S1(SYS_setuid, 0) == -EINVAL);
+	STEP(17, text_is("/proc/self/uid_map", ""));
+	STEP(18, S2(SYS_setgroups, 0, 0) == -EPERM);
+
+	/* Its own id and nothing else; the group after setgroups is gone. */
+	STEP(20, put("/proc/self/uid_map", "0 0 1") == -EPERM);
+	STEP(21, put("/proc/self/uid_map", "0 1000 2") == -EPERM);
+	STEP(22, put("/proc/self/uid_map", "0 1001 1") == -EPERM);
+	STEP(23, put("/proc/self/uid_map", "0 1000") == -EINVAL);
+	STEP(24, put("/proc/self/uid_map", "0 1000 0") == -EINVAL);
+	STEP(25, put("/proc/self/gid_map", "0 1000 1") == -EPERM);
+	STEP(26, put("/proc/self/setgroups", "no") == -EINVAL);
+	STEP(27, put("/proc/self/setgroups", "deny") == 0);
+	STEP(28, put("/proc/self/setgroups", "allow") == -EPERM);
+	STEP(29, put("/proc/self/gid_map", "0 1000 1") == 0);
+	STEP(30, put("/proc/self/uid_map", "0 1000 1") == 0);
+	STEP(31, put("/proc/self/uid_map", "0 1000 1") == -EPERM);
+	STEP(32, text_is("/proc/self/uid_map",
+			 "         0       1000          1\n"));
+	STEP(33, text_is("/proc/self/setgroups", "deny\n"));
+
+	STEP(34, S0(SYS_getuid) == 0 && S0(SYS_geteuid) == 0 &&
+		 S0(SYS_getgid) == 0);
+	STEP(35, S1(SYS_setuid, 1000) == -EINVAL && S1(SYS_setuid, 0) == 0);
+	STEP(36, S2(SYS_setgroups, 1, &g) == -EPERM);
+	/* Files of its user are root's here, and root's are nobody's. */
+	STEP(37, S4(SYS_newfstatat, AT_FDCWD, "mine", &st, 0) == 0 &&
+		 st.st_uid == 0 && st.st_gid == 0);
+	STEP(38, S4(SYS_newfstatat, AT_FDCWD, "/proc/1", &st, 0) == 0 &&
+		 st.st_uid == NOBODY);
+	return CHILD_OK;
+}
+
+/* unshare(CLONE_NEWUSER) by a user, and what its id maps take. */
+int userns_unshare(void)
+{
+	long fd;
+
+	OK(fd, conf_creat("mine", "x"));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S5(SYS_fchownat, AT_FDCWD, "mine", USER_ID, USER_ID, 0), 0);
+	EXPECT(run_child(unshare_child), CHILD_OK);
+	return CONF_PASS;
+}
+
+/*
+ * Every capability in the namespace, and each of these acts on the system: all
+ * are refused as to any user.
+ */
+static int confined_child(void)
+{
+	struct rlimit lim = { 1UL << 40, 1UL << 40 };
+	struct timeval tv = { 1000000000, 0 };
+	struct utsname u;
+	char c;
+	long fd;
+
+	STEP(10, root_inside());
+	STEP(11, S0(SYS_geteuid) == 0);
+	STEP(12, S4(SYS_openat, AT_FDCWD, "secret", O_RDONLY, 0) == -EACCES);
+	STEP(13, S4(SYS_openat, AT_FDCWD, "secret", O_WRONLY, 0) == -EACCES);
+	STEP(14, S3(SYS_fchmodat, AT_FDCWD, "secret", 0777) == -EPERM);
+	STEP(15, S5(SYS_fchownat, AT_FDCWD, "secret", 0, 0, 0) == -EPERM);
+	STEP(16, S4(SYS_mknodat, AT_FDCWD, "dir/mem", S_IFCHR | 0666,
+		    makedev(1, 1)) == -EPERM);
+	STEP(17, S5(SYS_mount, "none", "dir", "tmpfs", 0, 0) == -EPERM);
+	STEP(18, S2(SYS_umount2, "/proc", 0) == -EPERM);
+	STEP(19, S4(SYS_reboot, REBOOT_MAGIC1, REBOOT_MAGIC2, REBOOT_CAD_ON, 0) ==
+			 -EPERM);
+	STEP(20, S2(SYS_settimeofday, &tv, 0) == -EPERM);
+	STEP(21, S2(SYS_kill, S0(SYS_getppid), 0) == -EPERM);
+	STEP(22, S4(SYS_prlimit64, 0, RLIMIT_NOFILE, &lim, 0) == -EPERM);
+	STEP(23, S2(SYS_swapon, "secret", 0) == -EPERM);
+	STEP(24, S1(SYS_uname, &u) == 0 &&
+		 S2(SYS_sethostname, "owned", 5) == -EPERM);
+	STEP(25, S3(SYS_setpriority, 0, 0, -5) == -EACCES);
+	STEP(26, S4(SYS_openat, AT_FDCWD, "/proc/sys/kernel/pid_max", O_WRONLY,
+		    0) == -EACCES);
+	STEP(27, S1(SYS_unshare, CONF_CLONE_NEWUSER) == 0);
+	STEP(28, S4(SYS_openat, AT_FDCWD, "secret", O_RDONLY, 0) == -EACCES);
+	fd = S4(SYS_openat, AT_FDCWD, proc_file(S0(SYS_getppid), "environ"),
+		O_RDONLY, 0);
+	STEP(29, fd == -EACCES || S3(SYS_read, fd, &c, 1) == -EACCES);
+	return CHILD_OK;
+}
+
+/* Root of a namespace has no power over what is outside it. */
+int userns_confined(void)
+{
+	struct utsname before;
+	struct utsname after;
+	long fd;
+
+	OK(fd, conf_creat("secret", "x"));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "secret", 0600), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "dir", 0777), 0);
+	EXPECT(S1(SYS_uname, &before), 0);
+	EXPECT(run_child(confined_child), CHILD_OK);
+	EXPECT(S1(SYS_uname, &after), 0);
+	CHECK(rt_streq(before.nodename, after.nodename));
+	return CONF_PASS;
+}
+
+/* A child in a new namespace, which waits for its maps and then runs @fn. */
+static long held_child(int go[2], int (*fn)(void))
+{
+	long pid;
+	char c;
+
+	if (S2(SYS_pipe2, go, 0) != 0)
+		return -1;
+	pid = S5(SYS_clone, CONF_CLONE_NEWUSER | SIGCHLD, 0, 0, 0, 0);
+	if (pid == 0)
+	{
+		S1(SYS_close, go[1]);
+		(void)S3(SYS_read, go[0], &c, 1);
+		rt_exit(fn());
+	}
+	S1(SYS_close, go[0]);
+	return pid;
+}
+
+static int mapped_child(void)
+{
+	struct stat st;
+	gid_t groups[2] = { 5, 6 };
+
+	STEP(10, S0(SYS_getuid) == NOBODY);
+	STEP(11, S1(SYS_setuid, 70000) == -EINVAL);
+	STEP(12, S2(SYS_setgroups, 2, groups) == 0);
+	STEP(13, S3(SYS_setresgid, 7, 7, 7) == 0);
+	STEP(14, S3(SYS_setresuid, 8, 8, 8) == 0);
+	STEP(15, S0(SYS_getuid) == 8 && S0(SYS_getgid) == 7);
+	STEP(16, S2(SYS_getgroups, 2, groups) == 2 && groups[0] == 5);
+	STEP(17, conf_creat("shared/file", "x") >= 0);
+	STEP(18, S4(SYS_newfstatat, AT_FDCWD, "shared/file", &st, 0) == 0 &&
+		 st.st_uid == 8 && st.st_gid == 7);
+	return CHILD_OK;
+}
+
+/* Root maps a range for its child, as newuidmap(1) does. */
+int userns_map_range(void)
+{
+	struct stat st;
+	int go[2];
+	long pid;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "shared", 0777), 0);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "shared", 0777), 0);
+	OK(pid, held_child(go, mapped_child));
+	EXPECT(put(proc_file(pid, "uid_map"), "0 100000 65536"), 0);
+	EXPECT(put(proc_file(pid, "gid_map"), "0 200000 65536"), 0);
+	EXPECT_ERR(put(proc_file(pid, "setgroups"), "deny"), EPERM);
+	CHECK(text_is(proc_file(pid, "uid_map"),
+		      "         0     100000      65536\n"));
+	EXPECT(S1(SYS_close, go[1]), 0);
+	EXPECT(child_code(pid), CHILD_OK);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "shared/file", &st, 0), 0);
+	EXPECT(st.st_uid, 100008);
+	EXPECT(st.st_gid, 200007);
+	return CONF_PASS;
+}
+
+/*
+ * USER_ID opens the map of a namespace of its own and leaves the descriptor
+ * to root, as it would to a set-uid program: root's write gives it no more
+ * than its own would.
+ */
+static int opener_child(void)
+{
+	int go[2];
+	int up[2];
+	long target;
+	long pid;
+	long fd = -1;
+
+	STEP(10, S2(SYS_pipe2, up, 0) == 0);
+	pid = S5(SYS_clone, CONF_CLONE_FILES | SIGCHLD, 0, 0, 0, 0);
+	if (pid == 0)
+	{
+		if (!become(USER_ID))
+			rt_exit(20);
+		target = held_child(go, mapped_child);
+		if (target < 0)
+			rt_exit(21);
+		fd = S4(SYS_openat, AT_FDCWD, proc_file(target, "uid_map"),
+			O_WRONLY, 0);
+		(void)S3(SYS_write, up[1], &fd, sizeof(fd));
+		(void)S3(SYS_write, up[1], &target, sizeof(target));
+		rt_exit(fd < 0 ? 22 : CHILD_OK);
+	}
+	STEP(11, pid > 0 && S3(SYS_read, up[0], &fd, sizeof(fd)) == sizeof(fd));
+	STEP(12, S3(SYS_read, up[0], &target, sizeof(target)) == sizeof(target));
+	STEP(13, child_code(pid) == CHILD_OK);
+	STEP(14, S0(SYS_getuid) == 0);
+	STEP(15, S3(SYS_write, fd, "0 0 1", 5) == -EPERM);
+	STEP(16, S3(SYS_write, fd, "0 1000 1", 8) == 8);
+	(void)S2(SYS_kill, target, SIGKILL);
+	return CHILD_OK;
+}
+
+/* A map is judged by who opened it, not only by who writes it. */
+int userns_map_opener(void)
+{
+	EXPECT(run_child(opener_child), CHILD_OK);
+	return CONF_PASS;
+}
+
+static int setns_target(void)
+{
+	rt_sleep_ms(WAIT_MS);
+	return CHILD_OK;
+}
+
+static long userns_target;
+
+static int setns_join(void)
+{
+	long fd = S4(SYS_openat, AT_FDCWD, proc_file(userns_target, "ns/user"),
+		     O_RDONLY, 0);
+
+	STEP(10, fd >= 0);
+	STEP(11, S2(SYS_setns, fd, CONF_CLONE_NEWUTS) == -EINVAL);
+	STEP(12, S2(SYS_setns, fd, CONF_CLONE_NEWUSER) == 0);
+	STEP(13, S0(SYS_getuid) == NOBODY);
+	STEP(14, S2(SYS_setns, fd, 0) == -EINVAL);
+	STEP(15, S3(SYS_setresuid, 3, 3, 3) == 0 && S0(SYS_getuid) == 3);
+	/* No way back: what is above gives no capability. */
+	fd = S4(SYS_openat, AT_FDCWD, "/proc/1/ns/user", O_RDONLY, 0);
+	STEP(16, fd < 0 || S2(SYS_setns, fd, 0) == -EPERM);
+	return CHILD_OK;
+}
+
+static int setns_other(void)
+{
+	long fd = S4(SYS_openat, AT_FDCWD, proc_file(userns_target, "ns/user"),
+		     O_RDONLY, 0);
+
+	STEP(20, fd >= 0 && become(OTHER_ID));
+	STEP(21, S2(SYS_setns, fd, 0) == -EPERM);
+	return CHILD_OK;
+}
+
+/* setns(2) into a user namespace, by who may and who may not. */
+int userns_setns(void)
+{
+	char link[64];
+	int go[2];
+	long n;
+
+	OK(n, S4(SYS_readlinkat, AT_FDCWD, "/proc/self/ns/user", link,
+		 sizeof(link) - 1));
+	link[n] = '\0';
+	CHECK(rt_streq(link, PROC_USER_INIT_LINK));
+	OK(userns_target, held_child(go, setns_target));
+	EXPECT(put(proc_file(userns_target, "uid_map"), "0 100000 10"), 0);
+	EXPECT(run_child(setns_join), CHILD_OK);
+	EXPECT(run_child(setns_other), CHILD_OK);
+	EXPECT(S2(SYS_kill, userns_target, SIGKILL), 0);
+	EXPECT(child_code(userns_target), -SIGKILL);
+	return CONF_PASS;
+}
+
+static int limits_child(void)
+{
+	STEP(10, S1(SYS_unshare, CONF_CLONE_NEWUSER | CONF_CLONE_VM) == 0);
+	STEP(11, S5(SYS_clone, CONF_CLONE_NEWUSER | CONF_CLONE_FS | SIGCHLD, 0, 0,
+		    0, 0) == -EINVAL);
+	/* Its own ids have no name here, so nobody could own the next. */
+	STEP(12, S1(SYS_unshare, CONF_CLONE_NEWUSER) == -EPERM);
+	return CHILD_OK;
+}
+
+static int chroot_child(void)
+{
+	STEP(10, S1(SYS_chroot, "jail") == 0);
+	STEP(11, become(USER_ID));
+	STEP(12, S1(SYS_unshare, CONF_CLONE_NEWUSER) == -EPERM);
+	return CHILD_OK;
+}
+
+static int nested_child(void)
+{
+	int depth;
+
+	for (depth = 0; depth < 40; depth++)
+	{
+		if (S1(SYS_unshare, CONF_CLONE_NEWUSER) != 0)
+			break;
+		STEP(10, put("/proc/self/uid_map", "0 0 1") == 0);
+		STEP(11, put("/proc/self/setgroups", "deny") == 0);
+		STEP(14, put("/proc/self/gid_map", "0 0 1") == 0);
+	}
+	STEP(12, depth == 33);
+	STEP(13, S1(SYS_unshare, CONF_CLONE_NEWUSER) == -ENOSPC);
+	return CHILD_OK;
+}
+
+static int none_child(void)
+{
+	STEP(10, become(USER_ID));
+	STEP(11, S1(SYS_unshare, CONF_CLONE_NEWUSER) == -ENOSPC);
+	return CHILD_OK;
+}
+
+/* When there is no new user namespace: chroot, depth, sysctl, no ids. */
+int userns_refused(void)
+{
+	char max[32];
+	long code;
+	long fd;
+	long n;
+
+	EXPECT(run_child(limits_child), CHILD_OK);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "jail", 0755), 0);
+	EXPECT(run_child(chroot_child), CHILD_OK);
+	EXPECT(run_child(nested_child), CHILD_OK);
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/proc/sys/user/max_user_namespaces",
+		  O_RDONLY, 0));
+	OK(n, S3(SYS_read, fd, max, sizeof(max) - 1));
+	max[n] = '\0';
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(put("/proc/sys/user/max_user_namespaces", "0"), 0);
+	code = run_child(none_child);
+	EXPECT(put("/proc/sys/user/max_user_namespaces", max), 0);
+	EXPECT(code, CHILD_OK);
+	return CONF_PASS;
+}
+
+static int setid_child(void)
+{
+	char *argv[] = { (char *)"suid", (char *)"--probe", (char *)"euid",
+			 (char *)"0", 0 };
+
+	STEP(10, root_inside());
+	S3(SYS_execve, "suid", argv, 0);
+	return 11;
+}
+
+/*
+ * A set-uid file of an id the namespace does not have changes nobody's: with
+ * root's, geteuid(2) would be NOBODY and not the 0 of the caller.
+ */
+int userns_setid_exec(void)
+{
+	struct stat st;
+	long in;
+	long out;
+
+	OK(in, S4(SYS_openat, AT_FDCWD, conf_self, O_RDONLY, 0));
+	EXPECT(S2(SYS_fstat, in, &st), 0);
+	OK(out, S4(SYS_openat, AT_FDCWD, "suid", O_WRONLY | O_CREAT, 0755));
+	EXPECT(S4(SYS_sendfile, out, in, 0, st.st_size), st.st_size);
+	EXPECT(S2(SYS_fchmod, out, 04755), 0);
+	EXPECT(S1(SYS_close, out), 0);
+	EXPECT(S1(SYS_close, in), 0);
+	EXPECT(run_child(setid_child), 0);
+	return CONF_PASS;
+}

@@ -18,10 +18,12 @@
 #include <ir0/clock.h>
 #include <ir0/kmem.h>
 #include <ir0/signals.h>
+#include <ir0/user_namespace.h>
 
 struct pid_namespace init_pid_ns = {
 	.count = { ATOMIC_INIT(1) },
-	.ns = { .inum = PROC_PID_INIT_INO, .ops = &pidns_operations },
+	.ns = { .inum = PROC_PID_INIT_INO, .ops = &pidns_operations,
+	        .user_ns = &init_user_ns },
 	.child_reaper = 1,
 };
 
@@ -36,12 +38,14 @@ void put_pid_ns(struct pid_namespace *ns)
 	{
 		struct pid_namespace *parent = ns->parent;
 
+		ns_common_free(&ns->ns);
 		kfree(ns);
 		ns = parent;
 	}
 }
 
-int copy_pid_ns(unsigned long flags, struct pid_namespace *active,
+int copy_pid_ns(unsigned long flags, struct user_namespace *user_ns,
+		struct pid_namespace *active,
 		struct pid_namespace *old, struct pid_namespace **out)
 {
 	struct pid_namespace *ns;
@@ -61,14 +65,13 @@ int copy_pid_ns(unsigned long flags, struct pid_namespace *active,
 	ns = kcalloc(1, sizeof(*ns));
 	if (!ns)
 		return -ENOMEM;
-	ret = ns_alloc_inum(&ns->ns);
+	ret = ns_common_init(&ns->ns, &pidns_operations, user_ns);
 	if (ret != 0)
 	{
 		kfree(ns);
 		return ret;
 	}
 	refcount_set(&ns->count, 1);
-	ns->ns.ops = &pidns_operations;
 	ns->level = active->level + 1;
 	get_pid_ns(active);
 	ns->parent = active;

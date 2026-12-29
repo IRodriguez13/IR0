@@ -115,6 +115,7 @@ static process_t *fork_process_create(process_t *parent, pid_t *child_pid_out,
 	/* Each fault point fires after its domain acquired its resources. */
 	if (process_rel_init_child(child, parent, child_pid) < 0 ||
 	    process_cred_clone(child, parent) < 0 ||
+	    copy_user_ns(clone_flags, child) < 0 ||
 	    KTM_FAULT_HIT("process.fork_cred") ||
 	    process_session_attrs_clone(child, parent) < 0 ||
 	    KTM_FAULT_HIT("process.fork_session_attrs") ||

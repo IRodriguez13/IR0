@@ -26,7 +26,6 @@
 #define CONF_CLONE_NEWNS 0x00020000UL
 #define CONF_CLONE_NEWUTS 0x04000000UL
 #define CONF_CLONE_NEWIPC 0x08000000UL
-#define CONF_CLONE_NEWUSER 0x10000000UL
 #define CONF_CLONE_NEWPID 0x20000000UL
 #define CONF_CLONE_FS 0x00000200UL
 #define CONF_CLONE_THREAD 0x00010000UL
@@ -117,9 +116,7 @@ int ns_uts(void)
 
 	EXPECT(S1(SYS_uname, &u), 0);
 	rt_copy(host, u.nodename, sizeof(host));
-	EXPECT_ERR(S1(SYS_unshare, CONF_CLONE_NEWUSER), EINVAL);
 	EXPECT_ERR(S1(SYS_unshare, 1), EINVAL);
-	EXPECT_ERR(ns_clone(CONF_CLONE_NEWUSER), EINVAL);
 
 	/* Without CAP_SYS_ADMIN no namespace is made. */
 	OK(pid, rt_fork());
