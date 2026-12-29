@@ -54,6 +54,7 @@ WASM_LDFLAGS = -mwasm64 --no-entry --fatal-warnings --error-limit=0 \
 	--import-memory --shared-memory --max-memory=17179869184 \
 	--thinlto-jobs=4 --thinlto-cache-dir=$(WASM_BUILD)/lto \
 	--stack-first -z stack-size=262144 --export=__stack_pointer --export-table \
+	--table-base=$(WASM_TABLE_BASE) \
 	$(addprefix --wrap=,$(WASM_WRAP))
 
 # Another KWEMU= is another kernel.

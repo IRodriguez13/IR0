@@ -2,9 +2,10 @@
 # Lanes run at the same time, each in its own worktree of the tip (an
 # in-tree build is one ISA at a time); inside a lane, gates run in order.
 # x86 and arm64 hold the QEMU guests of each ISA; host holds the builds that
-# boot nothing; hosted holds IR0 hosted (out of tree, build/hosted) and the
-# SMP=n and USB kernels (a clean rebuild of their own). Lanes are balanced by the
-# times in the gate's summary-<lane>.txt.
+# boot nothing; hosted holds IR0 hosted (out of tree, build/hosted), the
+# WebAssembly kernel (build/wasm, booted in a headless Chrome) and the SMP=n and
+# USB kernels (a clean rebuild of their own). Lanes are balanced by the times in
+# the gate's summary-<lane>.txt.
 # The in-guest suite is one boot per ISA: ir0-conformance-<isa> runs the
 # conformance cases, the Linux ABI groups (tests/conformance/suite.h) and the
 # kselftests of tests/selftests/suite.txt on QEMU_SMP CPUs. A selftest keeps
@@ -56,3 +57,4 @@ ir0-selftest-bigmem-arm64	arm64	full	qemu,bigmem	ir0-selftest-bigmem-arm64
 up-smoke-arm64	up	full	qemu,link,bg	up-smoke-arm64
 hosted-tests	hosted	quick,full	link,bg	hosted-tests
 conformance-hosted	hosted	full	link,bg	ir0-conformance-hosted
+smoke-wasm-boot	hosted	full	link,bg	-j{J} smoke-wasm-boot

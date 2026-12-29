@@ -15,6 +15,10 @@ KWEMU ?=
 WASM_BUILD := build/wasm$(if $(WASM_TESTS),-test)$(if $(WASM_DEBUG),-debug)$(if $(WASM_MINI),-mini)
 WASM_BIN := $(WASM_BUILD)/ir0.wasm
 
+# Where the functions with an address begin in the module's table. Below, as on
+# a machine, is the address of none: kfree_rcu() and NULL count on it.
+WASM_TABLE_BASE := 4096
+
 CC := clang
 # The linker makes the code (-flto): a pointer to a function is an index of
 # the module's table, of 64 bits for the LLVM of Rust and of 32 for clang 18,
@@ -24,7 +28,7 @@ CC := clang
 CFLAGS := --target=wasm64-unknown-unknown -matomics -mbulk-memory -flto=thin \
 	-I$(KERNEL_ROOT)/arch/wasm/include -I$(KERNEL_ROOT)/arch/wasm/kwemu \
 	$(filter-out -mgeneral-regs-only -mno-outline-atomics -DIR0_ARM64_BOARD_%,$(CFLAGS)) \
-	-D__linux__ '-D__builtin_return_address(n)=((void *)0)' $(if $(WASM_TESTS),-DIR0_KERNEL_TESTS=1) \
+	-D__linux__ -DWASM_TABLE_BASE=$(WASM_TABLE_BASE)UL '-D__builtin_return_address(n)=((void *)0)' $(if $(WASM_TESTS),-DIR0_KERNEL_TESTS=1) \
 	$(if $(WASM_TESTS)$(WASM_DEBUG),,-DIR0_WASM_PRODUCT=1)
 
 PLATFORM_OBJS = drivers/bluetooth/bluetooth_iface_stub.o \

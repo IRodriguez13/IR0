@@ -60,6 +60,15 @@ static size_t ram_size(void)
 
 HOST_EXPORT(ir0_start) void ir0_start(void)
 {
+	/* Or the first call_rcu() frees what is not of the heap. */
+	if ((uintptr_t)kmain < WASM_TABLE_BASE)
+	{
+		static const char msg[] = "wasm: functions have addresses below WASM_TABLE_BASE: "
+					  "link with --table-base (wasm-link.mk)\n";
+
+		host_console_write(msg, sizeof(msg) - 1);
+		host_exit(1);
+	}
 	kmain(0);
 	host_exit(1);
 }
