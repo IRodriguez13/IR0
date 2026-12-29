@@ -1527,6 +1527,119 @@ int dir_getdents64_again(void)
 	return CONF_PASS;
 }
 
+/* Open the directory @name, new and with one file, @file. */
+static long dir_with(const char *name, const char *file)
+{
+	long dir;
+	long fd;
+
+	if (S3(SYS_mkdirat, AT_FDCWD, name, 0700) != 0)
+		return -1;
+	dir = S4(SYS_openat, AT_FDCWD, name, O_RDONLY | O_DIRECTORY, 0);
+	fd = S4(SYS_openat, dir, file, O_RDWR | O_CREAT, 0600);
+	return fd < 0 || S1(SYS_close, fd) != 0 ? -1 : dir;
+}
+
+/* As user 1000: open(2) asked for the permission, getdents(2) does not again. */
+static int dirs_as_user(long private)
+{
+	long own;
+
+	if (S2(SYS_setgroups, 0, 0) != 0 || S3(SYS_setresgid, 1000, 1000, 1000) != 0 ||
+	    S3(SYS_setresuid, 1000, 1000, 1000) != 0)
+		return 1;
+	if (S4(SYS_openat, AT_FDCWD, "ld/priv", O_RDONLY | O_DIRECTORY, 0) != -EACCES)
+		return 2;
+	if (dir_letters(private) != 1)
+		return 3;
+	/* What takes the name of an open directory is not listed for it. */
+	own = dir_with("ld/own", "b");
+	if (own < 0 || dir_letters(own) != 2)
+		return 4;
+	if (S4(SYS_renameat, AT_FDCWD, "ld/own", AT_FDCWD, "ld/moved") != 0 ||
+	    S3(SYS_symlinkat, "priv", AT_FDCWD, "ld/own") != 0)
+		return 5;
+	return dir_letters(own) == 2 ? 0 : 6;
+}
+
+int dir_getdents64_dropped(void)
+{
+	int status = 0;
+	long pid;
+	long dir;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "ld", 0777), 0);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "ld", 0777), 0);
+	OK(dir, dir_with("ld/priv", "a"));
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(dirs_as_user(dir));
+	EXPECT(conf_child_status(pid, &status, 5000), pid);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 0);
+	return CONF_PASS;
+}
+
+/* An open directory is the same one under another name, and with none. */
+int dir_getdents64_moved(void)
+{
+	char buf[256];
+	struct stat before;
+	struct stat st;
+	long dir;
+	long fd;
+
+	OK(dir, dir_with("lm", "a"));
+	EXPECT(S2(SYS_fstat, dir, &before), 0);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "lm", AT_FDCWD, "ln"), 0);
+	EXPECT(dir_letters(dir), 1);
+	OK(fd, conf_creat("ln/b", 0));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(dir_letters(dir), 3);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "ln/a", 0), 0);
+	EXPECT(dir_letters(dir), 2);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "ln/b", 0), 0);
+	EXPECT(S2(SYS_fchmod, dir, 0711), 0);
+	EXPECT(S2(SYS_fstat, dir, &st), 0);
+	EXPECT(st.st_ino, before.st_ino);
+	EXPECT(st.st_mode & 07777, 0711);
+
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "ln", AT_REMOVEDIR), 0);
+	EXPECT(S3(SYS_lseek, dir, 0, SEEK_SET), 0);
+	EXPECT_ERR(S3(SYS_getdents64, dir, buf, sizeof(buf)), ENOENT);
+	EXPECT(S2(SYS_fstat, dir, &st), 0);
+	EXPECT(st.st_ino, before.st_ino);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "ln", 0755), 0);
+	EXPECT_ERR(S3(SYS_getdents64, dir, buf, sizeof(buf)), ENOENT);
+	EXPECT(S1(SYS_close, dir), 0);
+	return CONF_PASS;
+}
+
+/* An open directory keeps its mount busy, and is listed once detached. */
+int dir_getdents64_umount(void)
+{
+	long dir;
+	long top;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "t", "tmpfs", 0, 0), 0);
+	OK(dir, dir_with("t/d", "a"));
+	EXPECT_ERR(S2(SYS_umount2, "t", 0), EBUSY);
+	OK(top, S4(SYS_openat, AT_FDCWD, "t", O_RDONLY | O_DIRECTORY, 0));
+	EXPECT(S1(SYS_close, dir), 0);
+	EXPECT_ERR(S2(SYS_umount2, "t", 0), EBUSY);
+	OK(dir, S4(SYS_openat, AT_FDCWD, "t/d", O_RDONLY | O_DIRECTORY, 0));
+	EXPECT(S2(SYS_umount2, "t", UMOUNT_DETACH), 0);
+	EXPECT(dir_letters(top), 1U << ('d' - 'a'));
+	EXPECT(dir_letters(dir), 1);
+	EXPECT(S1(SYS_close, top), 0);
+	EXPECT(S1(SYS_close, dir), 0);
+	EXPECT(S5(SYS_mount, "none", "t", "tmpfs", 0, 0), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t", AT_REMOVEDIR), 0);
+	return CONF_PASS;
+}
+
 int dir_getdents64_not_dir(void)
 {
 	char buf[256];

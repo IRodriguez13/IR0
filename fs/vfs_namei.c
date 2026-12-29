@@ -1593,6 +1593,18 @@ int vfs_rmdir(const char *path)
     return ret;
 }
 
+int vfs_iterate_dir(struct vfs_file *f, struct vfs_dirent *entries, int max)
+{
+    int ret;
+
+    if (!f->f_dentry)
+        return -ENOTDIR;
+    dir_lock_shared(f->inode);
+    ret = d_is_dead(f->f_dentry) ? -ENOENT : inode_readdir(f->inode, entries, max);
+    dir_unlock_shared(f->inode);
+    return ret;
+}
+
 int vfs_readdir(const char *path, struct vfs_dirent *entries, int max)
 {
     char *rpath __free(putname) = __getname();
@@ -1818,6 +1830,8 @@ int vfs_fchown(struct vfs_file *f, uid_t owner, gid_t group)
         return ret;
     ret = chown_inode(f->inode, owner, group);
     mnt_drop_write(f->f_mnt);
+    if (ret == 0)
+        fsnotify_change(f->path, f->inode, IN_ATTRIB);
     return ret;
 }
 
@@ -1834,6 +1848,8 @@ int vfs_fchmod(struct vfs_file *f, mode_t mode)
         return ret;
     ret = chmod_inode(f->inode, mode);
     mnt_drop_write(f->f_mnt);
+    if (ret == 0)
+        fsnotify_change(f->path, f->inode, IN_ATTRIB);
     return ret;
 }
 

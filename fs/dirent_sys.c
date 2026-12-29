@@ -8,6 +8,8 @@
  */
 
 #include "fs_syscalls_internal.h"
+#include <ir0/dcache.h>
+#include <ir0/fs_struct.h>
 
 /* Linux getdents (NR 78) — legacy filldir layout: d_type at reclen-1. */
 struct linux_dirent {
@@ -39,7 +41,7 @@ struct linux_dirent64 {
  */
 #define GETDENTS_LIST_FIRST 64
 #define GETDENTS_LIST_MAX 4096
-#define GETDENTS_RESOLVED_MAX 512
+#define GETDENTS_RESOLVED_MAX VFS_PATH_MAX
 #define GETDENTS_DOT_PATH_MAX 256
 
 /* Directory entry types (Linux DT_* subset) */
@@ -180,25 +182,6 @@ static size_t linux_dirent64_reclen(size_t name_len_with_nul)
   return (LINUX_DIRENT64_NAME_OFF + namlen + 1U + 7U) & ~((size_t)7U);
 }
 
-static const char *file_dir_path(const struct file *f, char *buf, size_t bufsz)
-{
-  const char *path = file_path(f);
-
-  if (path[0] == '\0')
-    return NULL;
-  if (is_absolute_path(path))
-  {
-    if (normalize_path(path, buf, bufsz) != 0)
-      return NULL;
-    return buf;
-  }
-
-  /* A relative name is below the current directory. */
-  if (ir0_resolve_kpath_at(NULL, path, buf, bufsz) != 0)
-    return NULL;
-  return buf;
-}
-
 #define GETDENTS_KBUF_MAX 4096
 
 /*
@@ -219,11 +202,11 @@ struct getdents_scratch
 };
 
 /*
- * getdents_list - Read the whole listing of @dir_path into a heap array.
+ * getdents_list - Read the whole listing of @dir into a heap array.
  * Returns the entry count with *@out set (the caller kfree()s it), or
  * -errno with *@out NULL.
  */
-static int getdents_list(const char *dir_path, struct vfs_dirent **out)
+static int getdents_list(struct vfs_file *dir, struct vfs_dirent **out)
 {
   int cap = GETDENTS_LIST_FIRST;
 
@@ -235,7 +218,7 @@ static int getdents_list(const char *dir_path, struct vfs_dirent **out)
 
     if (!ents)
       return -ENOMEM;
-    n = vfs_readdir(dir_path, ents, cap);
+    n = vfs_iterate_dir(dir, ents, cap);
     if (n < 0)
     {
       kfree(ents);
@@ -263,7 +246,8 @@ static int64_t getdents_scratch(struct file *f, void *dirent, size_t count,
 {
   struct vfs_file *vf = file_vfs(f);
   struct vfs_dirent *entries;
-  const char *dir_path;
+  const char *dir_path = scr->resolved_dir;
+  struct path path;
   int entry_count;
   int cached = 0;
   int may_cache;
@@ -271,10 +255,19 @@ static int64_t getdents_scratch(struct file *f, void *dirent, size_t count,
   stat_t st;
   int64_t rc;
 
-  dir_path = file_dir_path(f, scr->resolved_dir, GETDENTS_RESOLVED_MAX);
-  if (!dir_path || !vf || vfs_stat(dir_path, &st) < 0 ||
-      !S_ISDIR(st.st_mode))
+  if (!vf || !vf->f_dentry)
     return -ENOTDIR;
+  if (d_is_dead(vf->f_dentry))
+    return -ENOENT;
+  rc = inode_stat(vf->inode, &st);
+  if (rc != 0)
+    return rc;
+  /* The name it has now, for the numbers that the backend does not give. */
+  path.mnt = vf->f_mnt;
+  path.dentry = vf->f_dentry;
+  rc = d_absolute_path(&path, scr->resolved_dir, GETDENTS_RESOLVED_MAX);
+  if (rc < 0)
+    return rc;
 
   /*
    * The open file keeps the listing while no name of the directory changes:
@@ -283,7 +276,7 @@ static int64_t getdents_scratch(struct file *f, void *dirent, size_t count,
    * behind the VFS. Times of zero mean that the filesystem does not stamp the
    * directory (proc), so that listing is read every time.
    */
-  may_cache = vf->inode && !(vf->inode->i_sb->s_flags & SB_NOCACHE) &&
+  may_cache = !(vf->inode->i_sb->s_flags & SB_NOCACHE) &&
               (st.st_mtime != 0 || st.st_ctime != 0);
   if (may_cache)
     version = atomic64_read(&vf->inode->i_version);
@@ -296,7 +289,7 @@ static int64_t getdents_scratch(struct file *f, void *dirent, size_t count,
   }
   else
   {
-    entry_count = getdents_list(dir_path, &entries);
+    entry_count = getdents_list(vf, &entries);
     if (entry_count < 0)
       return entry_count;
     kfree(vf->dirents);

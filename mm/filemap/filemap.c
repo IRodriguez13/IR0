@@ -384,7 +384,7 @@ int generic_file_mmap(struct file *f, struct mmap_region *vma)
 	size_t size = 0;
 	int ret = 0;
 
-	if (!inode || inode_is_generated(inode))
+	if (!inode || S_ISDIR(inode->i_mode) || inode_is_generated(inode))
 		return -ENODEV;
 	mutex_lock(&inode->i_map_mutex);
 	fm = fm_of(inode);

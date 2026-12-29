@@ -68,13 +68,18 @@ void vfs_allow_write(struct vfs_file *f)
 	f->write_access = 0;
 }
 
-/* @f is an open of @inode, which it holds if it is a regular file. */
+/* @f is an open of @inode, which it holds if it is a regular file or a directory. */
 static int vfs_file_bind_inode(struct inode *inode, struct vfs_file *f)
 {
     const struct inode_io_operations *io = inode->i_sb->io_op;
     int ret = 0;
 
-    /* A directory is read by its name. */
+    if (S_ISDIR(inode->i_mode))
+    {
+        f->inode = inode;
+        ihold(inode);
+        return 0;
+    }
     if (!S_ISREG(inode->i_mode))
         return 0;
     if (io->open && !(f->flags & IR0_O_PATH))
@@ -251,15 +256,18 @@ static int open_create(struct vfs_name *n, int flags, mode_t mode)
 }
 
 /*
- * @f is an open of @inode through @mnt, which stays writable while @f is open
+ * @f is an open of @dentry through @mnt, which stays writable while @f is open
  * to write.
  */
 static int vfs_file_bind(struct vfs_file *f, struct vfs_mount *mnt,
-                         struct inode *inode)
+                         struct dentry *dentry)
 {
+    struct inode *inode = dentry->d_inode;
     int ret = 0;
 
     f->f_mnt = mntget(mnt);
+    if (S_ISDIR(inode->i_mode))
+        f->f_dentry = dget(dentry);
     if ((f->flags & IR0_O_ACCMODE) != IR0_O_RDONLY &&
         !(f->flags & IR0_O_PATH))
     {
@@ -292,7 +300,7 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
     if (ret == 0)
     {
         f = vfs_file_alloc(n.path, flags);
-        ret = f ? vfs_file_bind(f, n.mounted ? n.mounted : n.nd.mnt, inode)
+        ret = f ? vfs_file_bind(f, n.mounted ? n.mounted : n.nd.mnt, n.dentry)
                 : -ENOMEM;
     }
     if (ret == 0 && (flags & IR0_O_TRUNC) && S_ISREG(inode->i_mode) &&
@@ -361,17 +369,19 @@ int vfs_open_exec(const char *path, struct vfs_file **out)
 	return ret;
 }
 
-/* read(2) and pread(2) of an open file; a directory has no inode here. */
+/* read(2) and pread(2) of an open file. */
 static int vfs_file_io_read(struct vfs_file *f, void *buf, size_t count,
                             size_t *done, off_t offset)
 {
-    return f->inode ? inode_read(f->inode, buf, count, done, offset) : -EISDIR;
+    if (!f->inode || S_ISDIR(f->inode->i_mode))
+        return -EISDIR;
+    return inode_read(f->inode, buf, count, done, offset);
 }
 
 static int vfs_file_io_write(struct vfs_file *f, const void *buf, size_t count,
                              size_t *done, off_t offset)
 {
-    if (!f->inode)
+    if (!f->inode || S_ISDIR(f->inode->i_mode))
         return -EISDIR;
     /* Linux IS_SWAPFILE(): an active swap file is not written. */
     if (ir0_swap_path_busy(f->path))
@@ -548,7 +558,7 @@ int vfs_close(struct vfs_file *f)
 {
 	if (!f)
 		return -EBADF;
-	if (f->inode)
+	if (f->inode && !f->f_dentry)
 		fsnotify_change(f->path, f->inode,
 				(f->flags & IR0_O_ACCMODE) == IR0_O_RDONLY ?
 					IN_CLOSE_NOWRITE :
@@ -556,6 +566,7 @@ int vfs_close(struct vfs_file *f)
 	locks_remove_file(f);
 	vfs_allow_write(f);
 	iput(f->inode);
+	dput(f->f_dentry);
 	kfree(f->dirents);
 	ns_cred_put(&f->f_cred);
 	if (f->mnt_writer)

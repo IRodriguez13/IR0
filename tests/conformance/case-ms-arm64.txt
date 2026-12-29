@@ -12,6 +12,9 @@ dir_chdir_getcwd 29
 dir_deep_fd_paths 114
 dir_getdents64 28
 dir_getdents64_again 28
+dir_getdents64_dropped 30
+dir_getdents64_moved 30
+dir_getdents64_umount 30
 dir_getdents64_not_dir 30
 dir_mkdir_rmdir 30
 dir_openat_dirfd 31

@@ -24,6 +24,7 @@
  */
 #define IR0_VFS_PATH_MAX (IR0_PATH_MAX + 256)
 
+struct dentry;
 struct file;
 struct inode;
 struct vfs_dirent;
@@ -31,15 +32,17 @@ struct vfs_dirent;
 /*
  * What a struct file of a file system names: path, cursor and flags. It has
  * one owner, which vfs_close() ends: the struct file, or the kernel code
- * that opened it. A regular file pins its inode (@inode, one reference); its
- * I/O goes through the inode, so it keeps working after the file lost the
- * name in @path.
+ * that opened it. A regular file and a directory pin their inode (@inode, one
+ * reference); what is done to them goes through it, so it keeps working after
+ * the file lost the name in @path.
  */
 struct vfs_file
 {
 	off_t pos;
 	int flags;
 	struct inode *inode;
+	/* A directory: its place in the tree, referenced; with @f_mnt a path. */
+	struct dentry *f_dentry;
 	struct ns_cred f_cred; /* who opened it (Linux file->f_cred) */
 	struct vfs_mount *f_mnt; /* it was opened through, referenced */
 	int mnt_writer;		 /* and holds writable: mnt_want_write() */
