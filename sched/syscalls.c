@@ -23,6 +23,7 @@
 #include <ir0/process.h>
 #include <ir0/sched.h>
 #include <ir0/sysfs.h>
+#include <ir0/user_namespace.h>
 #include <linux/sched.h>
 #include <linux/sched/types.h>
 
@@ -41,6 +42,7 @@
 /*
  * Linux kernel/sys.c: @who selects one process (PRIO_PROCESS), a process
  * group (PRIO_PGRP) or a user's processes (PRIO_USER); 0 is the caller's.
+ * A user is the one prio_user() gave.
  */
 static int prio_who_matches(const process_t *p, int which, int who)
 {
@@ -56,7 +58,7 @@ static int prio_who_matches(const process_t *p, int which, int who)
 		return who ? pid_vnr_locked(p->pgid) == (pid_t)who
 			   : p->pgid == process_get_current()->pgid;
 	default:
-		return p->uid == (uid_t)(who ? who : (int)process_get_current()->uid);
+		return p->uid == (uid_t)who;
 	}
 }
 
@@ -94,6 +96,19 @@ static int set_one_prio(process_t *target, int prio)
 	return 0;
 }
 
+/*
+ * The user a program names with PRIO_USER, 0 for its own, as the kernel's id.
+ * -ESRCH when its user namespace has no such user.
+ */
+static int prio_user(int *who)
+{
+	if (*who == 0)
+		*who = (int)process_get_current()->uid;
+	else
+		*who = (int)make_kuid(current_user_ns(), (uint32_t)*who);
+	return *who == -1 ? -ESRCH : 0;
+}
+
 /* setpriority(2): every process @which/@who selects; ESRCH if none. */
 int64_t sys_setpriority(int which, int who, int prio)
 {
@@ -106,6 +121,8 @@ int64_t sys_setpriority(int which, int who, int prio)
 		return -ESRCH;
 	if (which != PRIO_PROCESS && which != PRIO_PGRP && which != PRIO_USER)
 		return -EINVAL;
+	if (which == PRIO_USER && prio_user(&who) != 0)
+		return -ESRCH;
 
 	if (prio < -20)
 		prio = -20;
@@ -272,6 +289,8 @@ int64_t sys_getpriority(int which, int who)
 		return -ESRCH;
 	if (which != PRIO_PROCESS && which != PRIO_PGRP && which != PRIO_USER)
 		return -EINVAL;
+	if (which == PRIO_USER && prio_user(&who) != 0)
+		return -ESRCH;
 
 	/* The highest priority (lowest nice) among the matches. */
 	flags = process_registry_lock();

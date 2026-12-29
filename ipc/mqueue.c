@@ -31,6 +31,7 @@
 #include <ir0/spinlock.h>
 #include <ir0/time.h>
 #include <ir0/timekeeping.h>
+#include <ir0/user_namespace.h>
 #include <ir0/wait.h>
 #include <string.h>
 
@@ -530,7 +531,8 @@ static void mq_notify_send(process_t *owner, int signo, uint64_t value)
 	memset(&info, 0, sizeof(info));
 	info.si_signo = signo;
 	info.si_code = SI_MESGQ;
-	info._sifields._rt.si_uid = (uint32_t)cur->uid;
+	info._sifields._rt.si_uid =
+		from_kuid_munged(cur->user_ns, cur->uid);
 	info._sifields._rt.si_value = value;
 	flags = process_registry_lock();
 	info._sifields._rt.si_pid =

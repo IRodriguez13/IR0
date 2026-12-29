@@ -131,6 +131,31 @@ int posix_acl_xattr_valid(const void *acl, size_t acl_len)
 	return state == 0 ? 0 : -EINVAL;
 }
 
+int posix_acl_map_ids(void *acl, size_t acl_len, uint32_t (*map_uid)(uint32_t),
+		      uint32_t (*map_gid)(uint32_t))
+{
+	int count = acl_count(acl_len);
+	int ret = 0;
+	int i;
+
+	for (i = 0; i < count; i++)
+	{
+		uint8_t *e = acl_entry_w(acl, i);
+		uint16_t tag = le16(e);
+		uint32_t id;
+
+		if (tag != ACL_USER && tag != ACL_GROUP)
+			continue;
+		id = le32(e + 4);
+		id = tag == ACL_USER ? map_uid(id) : map_gid(id);
+		if (id == UINT32_MAX)
+			ret = -EINVAL;
+		put_le16(e + 4, (uint16_t)id);
+		put_le16(e + 6, (uint16_t)(id >> 16));
+	}
+	return ret;
+}
+
 int posix_acl_equiv_mode(const void *acl, size_t acl_len, mode_t *mode,
 			 int *not_equiv)
 {

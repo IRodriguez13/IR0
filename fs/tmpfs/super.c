@@ -8,6 +8,7 @@
  */
 
 #include "tmpfs_internal.h"
+#include <ir0/user_namespace.h>
 
 /*
  * Inode numbers are unique across mounts, so a regular file is found by
@@ -72,6 +73,7 @@ int tmpfs_parse_one(tmpfs_data_t *tmpfs, const char *key, const char *val)
     size_t used = 0;
     size_t free_frames = 0;
     uint64_t n;
+    uint32_t id;
     char *end;
     int i;
 
@@ -88,12 +90,16 @@ int tmpfs_parse_one(tmpfs_data_t *tmpfs, const char *key, const char *val)
         n = strtoul(val, &end, key[0] == 'm' ? 8 : 10);
         if (*end || (key[0] == 'm' && n > 07777) || n > UINT32_MAX)
             return -EINVAL;
+        id = key[0] == 'g' ? make_kgid(current_user_ns(), (uint32_t)n) :
+                             make_kuid(current_user_ns(), (uint32_t)n);
+        if (key[0] != 'm' && id == UINT32_MAX)
+            return -EINVAL;
         if (key[0] == 'm')
             tmpfs->root->mode = (uint16_t)(S_IFDIR | n);
         else if (key[0] == 'u')
-            tmpfs->root->uid = (uint32_t)n;
+            tmpfs->root->uid = id;
         else
-            tmpfs->root->gid = (uint32_t)n;
+            tmpfs->root->gid = id;
         return 0;
     }
     if (strcmp(key, "size") == 0 && val[strlen(val) - 1] == '%')

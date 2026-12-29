@@ -396,7 +396,7 @@ static int shm_stat(int shmid, int cmd, void *buf)
 	if (ret == 0)
 	{
 		ds = seg->ds;
-		ds.shm_perm = seg->ipc.perm;
+		ds.shm_perm = ipc_perm_user(&seg->ipc);
 		ret = cmd == IPC_STAT ? 0 : seg->ipc.id;
 	}
 	mutex_unlock(&shm_lock);
@@ -406,15 +406,17 @@ static int shm_stat(int shmid, int cmd, void *buf)
 }
 
 /* IPC_SET with the owner and mode of @perm, SHM_LOCK or SHM_UNLOCK. */
-static void shm_update(struct shm_segment *seg, int cmd,
-		       const struct ipc64_perm *perm)
+static int shm_update(struct shm_segment *seg, int cmd,
+		      const struct ipc64_perm *perm)
 {
 	struct ipc64_perm *own = &seg->ipc.perm;
+	int ret = 0;
 
 	if (cmd == IPC_SET)
 	{
-		ipc_set_perm(&seg->ipc, perm);
-		seg->ds.shm_ctime = clock_get_current_time();
+		ret = ipc_set_perm(&seg->ipc, perm);
+		if (ret == 0)
+			seg->ds.shm_ctime = clock_get_current_time();
 	}
 	else if (cmd == SHM_LOCK)
 	{
@@ -425,6 +427,7 @@ static void shm_update(struct shm_segment *seg, int cmd,
 	{
 		own->mode &= ~SHM_LOCKED;
 	}
+	return ret;
 }
 
 static int shm_change(int shmid, int cmd, const void *buf)
@@ -441,7 +444,7 @@ static int shm_change(int shmid, int cmd, const void *buf)
 		ret = ipc_owner(&seg->ipc);
 	if (ret == 0 && cmd != IPC_RMID)
 	{
-		shm_update(seg, cmd, &ds.shm_perm);
+		ret = shm_update(seg, cmd, &ds.shm_perm);
 	}
 	else if (ret == 0 && seg->ds.shm_nattch)
 	{

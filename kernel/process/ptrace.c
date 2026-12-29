@@ -174,7 +174,8 @@ static void ptrace_notify_info(struct ptrace_state *ps, const process_t *p,
 	ps->siginfo.si_signo = sig;
 	ps->siginfo.si_code = code;
 	ps->siginfo._sifields._kill.si_pid = (int32_t)p->task.pid;
-	ps->siginfo._sifields._kill.si_uid = (uint32_t)p->uid;
+	ps->siginfo._sifields._kill.si_uid =
+		from_kuid_munged(p->user_ns, p->uid);
 	ps->has_siginfo = 1;
 }
 

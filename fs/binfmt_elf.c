@@ -54,6 +54,7 @@
 #include <ir0/overflow.h>
 #include <asm-generic/setup.h>
 #include <ir0/path_user.h>
+#include <ir0/user_namespace.h>
 #include <ir0/vma.h>
 #include <linux/auxvec.h>
 #include <linux/elf.h>
@@ -849,10 +850,10 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
             { AT_PHDR, prog->at_phdr },
             { AT_PHENT, sizeof(struct elf64_phdr) },
             { AT_PHNUM, prog->main.hdr.e_phnum },
-            { AT_UID, process->uid },
-            { AT_EUID, process->euid },
-            { AT_GID, process->gid },
-            { AT_EGID, process->egid },
+            { AT_UID, from_kuid_munged(process->user_ns, process->uid) },
+            { AT_EUID, from_kuid_munged(process->user_ns, process->euid) },
+            { AT_GID, from_kgid_munged(process->user_ns, process->gid) },
+            { AT_EGID, from_kgid_munged(process->user_ns, process->egid) },
             { AT_CLKTCK, USER_HZ },
             { AT_SECURE, at_secure },
             { AT_FLAGS, 0 },

@@ -33,6 +33,7 @@
 #include <ir0/spinlock.h>
 #include <ir0/utimens.h>
 #include <ir0/errno.h>
+#include <ir0/user_namespace.h>
 #include <ir0/vma.h>
 #include <fs/vfs.h>
 #include <string.h>
@@ -298,8 +299,8 @@ static void core_prpsinfo(uint8_t *ps, const process_t *p)
 	memset(ps, 0, PRPSINFO_SIZE);
 	ps[1] = 'R';
 	ps[3] = (uint8_t)p->sched_nice;
-	put32(ps + 16, p->uid);
-	put32(ps + 20, p->gid);
+	put32(ps + 16, from_kuid_munged(p->user_ns, p->uid));
+	put32(ps + 20, from_kgid_munged(p->user_ns, p->gid));
 	put32(ps + 24, (uint32_t)p->tgid);
 	put32(ps + 28, (uint32_t)p->ppid);
 	put32(ps + 32, (uint32_t)p->pgid);

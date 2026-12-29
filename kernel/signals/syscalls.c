@@ -33,6 +33,7 @@
 #include <ir0/task_ops.h>
 #include <ir0/timekeeping.h>
 #include <ir0/tls.h>
+#include <ir0/user_namespace.h>
 
 static uint64_t rt_sigaction_mask_from_sigset(const sigset_t *set, size_t sigsetsize)
 {
@@ -374,7 +375,8 @@ static void sender_info(siginfo_t *info, int sig, int code)
 	 */
 	info->_sifields._kill.si_pid =
 		(int32_t)pid_vnr(process_get_current()->tgid);
-	info->_sifields._kill.si_uid = (uint32_t)process_get_current()->uid;
+	info->_sifields._kill.si_uid =
+		from_kuid_munged(current_user_ns(), process_get_current()->uid);
 }
 
 /*

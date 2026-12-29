@@ -32,6 +32,7 @@
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/spinlock.h>
+#include <ir0/user_namespace.h>
 #include <stddef.h>
 #include <string.h>
 #include "signal_diag.h"
@@ -853,8 +854,8 @@ static void signal_flush_group(process_t *t, uint64_t mask)
  * task names itself by its number in its own pid namespace (Linux
  * prepare_kill_siginfo(), task_tgid_vnr()), which stays as it is, also
  * for a receiver of an ancestor namespace; only a receiver whose namespace
- * does not see the caller gets si_pid 0. Without user namespaces si_uid
- * needs no change. The kernel's own (si_code > 0, SI_TIMER, SI_SIGIO)
+ * does not see the caller gets si_pid 0. si_uid is of the caller's user
+ * namespace and becomes of @t's. The kernel's own (si_code > 0, SI_TIMER, SI_SIGIO)
  * carry no sender. Registry lock held.
  */
 static void signal_info_for(siginfo_t *info, const process_t *t)
@@ -866,6 +867,9 @@ static void signal_info_for(siginfo_t *info, const process_t *t)
 		return;
 	if (!pid_nr_ns_locked(cur->tgid, task_active_pid_ns(t)))
 		info->_sifields._kill.si_pid = 0;
+	if (cur->user_ns != t->user_ns)
+		info->_sifields._kill.si_uid = from_kuid_munged(t->user_ns,
+			make_kuid(cur->user_ns, info->_sifields._kill.si_uid));
 }
 
 /*

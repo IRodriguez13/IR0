@@ -36,6 +36,7 @@
 #include <ir0/power_manag.h>
 #include <ir0/sched.h>
 #include <ir0/sysfs.h>
+#include <ir0/user_namespace.h>
 #include <ir0/wait_status.h>
 
 /*
@@ -87,7 +88,9 @@ int64_t sys_getgroups(int size, gid_t *list)
 
 	for (i = 0; i < (int)n; i++)
 	{
-		gid_t g = process_get_current()->groups[i];
+		gid_t g = from_kgid_munged(current_user_ns(),
+					   process_get_current()->groups[i]);
+
 		if (copy_to_user(&list[i], &g, sizeof(g)) != 0)
 			return -EFAULT;
 	}
@@ -102,16 +105,17 @@ int64_t sys_setgroups(size_t size, const gid_t *list)
 	if (!process_get_current())
 		return -ESRCH;
 	/* Linux may_setgroups(): CAP_SETGID, not euid 0. */
-	if (!capable(CAP_SETGID))
+	if (!ns_capable(current_user_ns(), CAP_SETGID))
 		return -EPERM;
 	if (size > IR0_NGROUPS_MAX)
 		return -EINVAL;
 	/* Copy the whole list first: a fault part-way must change nothing. */
 	if (size > 0 && copy_from_user(groups, list, size * sizeof(gid_t)) != 0)
 		return -EFAULT;
-	/* Linux groups_from_user: (gid_t)-1 is not a valid group. */
+	/* Linux groups_from_user(): each is a group of the namespace. */
 	for (i = 0; i < size; i++)
 	{
+		groups[i] = make_kgid(current_user_ns(), groups[i]);
 		if (groups[i] == (gid_t)-1)
 			return -EINVAL;
 	}
@@ -173,9 +177,13 @@ int64_t sys_setreuid(uid_t ruid, uid_t euid)
 	if (!process_get_current())
 		return -ESRCH;
 
+	if (current_make_kuid(&ruid) != 0 ||
+	    current_make_kuid(&euid) != 0)
+		return -EINVAL;
 	process_cred_load_uid(process_get_current(), &ids);
 	ret = ir0_cred_setreid(&ids, (uint32_t)ruid, (uint32_t)euid,
-			       capable(CAP_SETUID));
+
+			       ns_capable(current_user_ns(), CAP_SETUID));
 	if (ret < 0)
 		return ret;
 	process_cred_store_uid(process_get_current(), &ids);
@@ -190,9 +198,13 @@ int64_t sys_setregid(gid_t rgid, gid_t egid)
 	if (!process_get_current())
 		return -ESRCH;
 
+	if (current_make_kgid(&rgid) != 0 ||
+	    current_make_kgid(&egid) != 0)
+		return -EINVAL;
 	process_cred_load_gid(process_get_current(), &ids);
 	ret = ir0_cred_setreid(&ids, (uint32_t)rgid, (uint32_t)egid,
-			       capable(CAP_SETGID));
+
+			       ns_capable(current_user_ns(), CAP_SETGID));
 	if (ret < 0)
 		return ret;
 	process_cred_store_gid(process_get_current(), &ids);
@@ -207,9 +219,14 @@ int64_t sys_setresuid(uid_t ruid, uid_t euid, uid_t suid)
 	if (!process_get_current())
 		return -ESRCH;
 
+	if (current_make_kuid(&ruid) != 0 ||
+	    current_make_kuid(&euid) != 0 ||
+	    current_make_kuid(&suid) != 0)
+		return -EINVAL;
 	process_cred_load_uid(process_get_current(), &ids);
 	ret = ir0_cred_setresid(&ids, (uint32_t)ruid, (uint32_t)euid,
-				(uint32_t)suid, capable(CAP_SETUID));
+				(uint32_t)suid,
+			       ns_capable(current_user_ns(), CAP_SETUID));
 	if (ret < 0)
 		return ret;
 	process_cred_store_uid(process_get_current(), &ids);
@@ -218,6 +235,7 @@ int64_t sys_setresuid(uid_t ruid, uid_t euid, uid_t suid)
 
 int64_t sys_getresuid(uid_t *ruid, uid_t *euid, uid_t *suid)
 {
+	const struct user_namespace *ns = current_user_ns();
 	uid_t u;
 	uid_t eu;
 	uid_t su;
@@ -226,9 +244,9 @@ int64_t sys_getresuid(uid_t *ruid, uid_t *euid, uid_t *suid)
 	if (!process_get_current())
 		return -ESRCH;
 
-	u = (uid_t)process_get_current()->uid;
-	eu = (uid_t)process_get_current()->euid;
-	su = (uid_t)process_get_current()->suid;
+	u = from_kuid_munged(ns, process_get_current()->uid);
+	eu = from_kuid_munged(ns, process_get_current()->euid);
+	su = from_kuid_munged(ns, process_get_current()->suid);
 
 	ret = cred_copy_out_u32(ruid, u);
 	if (ret < 0)
@@ -247,9 +265,14 @@ int64_t sys_setresgid(gid_t rgid, gid_t egid, gid_t sgid)
 	if (!process_get_current())
 		return -ESRCH;
 
+	if (current_make_kgid(&rgid) != 0 ||
+	    current_make_kgid(&egid) != 0 ||
+	    current_make_kgid(&sgid) != 0)
+		return -EINVAL;
 	process_cred_load_gid(process_get_current(), &ids);
 	ret = ir0_cred_setresid(&ids, (uint32_t)rgid, (uint32_t)egid,
-				(uint32_t)sgid, capable(CAP_SETGID));
+				(uint32_t)sgid,
+			       ns_capable(current_user_ns(), CAP_SETGID));
 	if (ret < 0)
 		return ret;
 	process_cred_store_gid(process_get_current(), &ids);
@@ -258,6 +281,7 @@ int64_t sys_setresgid(gid_t rgid, gid_t egid, gid_t sgid)
 
 int64_t sys_getresgid(gid_t *rgid, gid_t *egid, gid_t *sgid)
 {
+	const struct user_namespace *ns = current_user_ns();
 	gid_t g;
 	gid_t eg;
 	gid_t sg;
@@ -266,9 +290,9 @@ int64_t sys_getresgid(gid_t *rgid, gid_t *egid, gid_t *sgid)
 	if (!process_get_current())
 		return -ESRCH;
 
-	g = (gid_t)process_get_current()->gid;
-	eg = (gid_t)process_get_current()->egid;
-	sg = (gid_t)process_get_current()->sgid;
+	g = from_kgid_munged(ns, process_get_current()->gid);
+	eg = from_kgid_munged(ns, process_get_current()->egid);
+	sg = from_kgid_munged(ns, process_get_current()->sgid);
 
 	ret = cred_copy_out_u32(rgid, g);
 	if (ret < 0)
@@ -573,28 +597,32 @@ int64_t sys_getuid(void)
 {
   if (!process_get_current())
     return -ESRCH;
-  return (int64_t)process_get_current()->uid;
+  return (int64_t)from_kuid_munged(current_user_ns(),
+                                   process_get_current()->uid);
 }
 
 int64_t sys_geteuid(void)
 {
   if (!process_get_current())
     return -ESRCH;
-  return (int64_t)process_get_current()->euid;
+  return (int64_t)from_kuid_munged(current_user_ns(),
+                                   process_get_current()->euid);
 }
 
 int64_t sys_getgid(void)
 {
   if (!process_get_current())
     return -ESRCH;
-  return (int64_t)process_get_current()->gid;
+  return (int64_t)from_kgid_munged(current_user_ns(),
+                                   process_get_current()->gid);
 }
 
 int64_t sys_getegid(void)
 {
   if (!process_get_current())
     return -ESRCH;
-  return (int64_t)process_get_current()->egid;
+  return (int64_t)from_kgid_munged(current_user_ns(),
+                                   process_get_current()->egid);
 }
 
 int64_t sys_setuid(uid_t uid)
@@ -604,9 +632,12 @@ int64_t sys_setuid(uid_t uid)
   if (!process_get_current())
     return -ESRCH;
 
+  uid = make_kuid(current_user_ns(), uid);
+  if (uid == (uid_t)-1)
+    return -EINVAL;
   process_cred_load_uid(process_get_current(), &ids);
   /* Privileged: real, effective and saved UID all become @uid (no way back). */
-  if (capable(CAP_SETUID))
+  if (ns_capable(current_user_ns(), CAP_SETUID))
   {
     ids.real = (uint32_t)uid;
     ids.effective = (uint32_t)uid;
@@ -631,7 +662,10 @@ int64_t sys_setgid(gid_t gid)
   if (!process_get_current())
     return -ESRCH;
 
-  if (capable(CAP_SETGID))
+  gid = make_kgid(current_user_ns(), gid);
+  if (gid == (gid_t)-1)
+    return -EINVAL;
+  if (ns_capable(current_user_ns(), CAP_SETGID))
   {
     process_get_current()->gid = (uint32_t)gid;
     process_get_current()->egid = (uint32_t)gid;
@@ -1127,7 +1161,8 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 	info._sifields._sigchld.si_pid = child_pid;
 	info._sifields._sigchld.si_status = child_status;
 	if (ret > 0)
-		info._sifields._sigchld.si_uid = child.uid;
+		info._sifields._sigchld.si_uid =
+			from_kuid_munged(current_user_ns(), child.uid);
 
 	if (process_get_current()->mode == KERNEL_MODE)
 	{

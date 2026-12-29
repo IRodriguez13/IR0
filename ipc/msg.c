@@ -435,7 +435,7 @@ static int msg_stat(int msqid, int cmd, void *buf)
 			ipc_permission(&q->ipc, IPC_WANT_READ);
 	if (ret == 0)
 	{
-		ds.msg_perm = q->ipc.perm;
+		ds.msg_perm = ipc_perm_user(&q->ipc);
 		ds.msg_stime = q->stime;
 		ds.msg_rtime = q->rtime;
 		ds.msg_ctime = q->ctime;
@@ -472,7 +472,10 @@ static int msg_change(int msqid, int cmd, const void *buf)
 		}
 		else
 		{
-			ipc_set_perm(&q->ipc, &ds.msg_perm);
+			ret = ipc_set_perm(&q->ipc, &ds.msg_perm);
+		}
+		if (ret == 0)
+		{
 			q->qbytes = ds.msg_qbytes;
 			q->ctime = clock_get_current_time();
 			/* Room may have changed: the senders look again. */

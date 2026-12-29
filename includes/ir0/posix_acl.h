@@ -30,6 +30,14 @@ int posix_acl_permission(const struct ir0_task_cred *cred, const stat_t *st,
 int posix_acl_xattr_valid(const void *acl, size_t acl_len);
 
 /*
+ * The ids of the named users and groups of @acl through @map_uid and @map_gid,
+ * in place. -EINVAL when one gave (uint32_t)-1, with all of them done. Not a
+ * check of @acl: what is not one is left alone.
+ */
+int posix_acl_map_ids(void *acl, size_t acl_len, uint32_t (*map_uid)(uint32_t),
+		      uint32_t (*map_gid)(uint32_t));
+
+/*
  * Mode bits implied by @acl (Linux posix_acl_equiv_mode()). *@not_equiv
  * is 1 when named users, groups or a mask are present.
  */

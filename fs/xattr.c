@@ -19,9 +19,11 @@
 #include <ir0/inode.h>
 #include <ir0/kmem.h>
 #include <ir0/path_user.h>
+#include <ir0/posix_acl.h>
 #include <ir0/process.h>
 #include <ir0/stat.h>
 #include <ir0/types.h>
+#include <ir0/user_namespace.h>
 #include <linux/limits.h>
 #include <linux/xattr.h>
 #include <string.h>
@@ -72,6 +74,32 @@ static int xattr_may_write(const char *path, const char *name)
 	    vfs_permission(path, ACCESS_WRITE, cred) != 0)
 		return -EACCES;
 	return 0;
+}
+
+static bool xattr_is_acl(const char *name)
+{
+	return !strcmp(name, XATTR_NAME_POSIX_ACL_ACCESS) ||
+	       !strcmp(name, XATTR_NAME_POSIX_ACL_DEFAULT);
+}
+
+static uint32_t acl_uid_in(uint32_t id)
+{
+	return make_kuid(current_user_ns(), id);
+}
+
+static uint32_t acl_gid_in(uint32_t id)
+{
+	return make_kgid(current_user_ns(), id);
+}
+
+static uint32_t acl_uid_out(uint32_t id)
+{
+	return from_kuid(current_user_ns(), id);
+}
+
+static uint32_t acl_gid_out(uint32_t id)
+{
+	return from_kgid(current_user_ns(), id);
 }
 
 static int xattr_may_read(const char *path, const char *name)
@@ -129,7 +157,10 @@ static int64_t do_setxattr_path(const char *path, const char *uname,
 			return -EFAULT;
 		}
 	}
-	ret = xattr_may_write(path, kname);
+	ret = xattr_is_acl(kname) ? posix_acl_map_ids(kvalue, size, acl_uid_in,
+						      acl_gid_in) : 0;
+	if (ret == 0)
+		ret = xattr_may_write(path, kname);
 	if (ret == 0)
 		ret = vfs_lookup_inode(path, &inode);
 	if (ret == 0)
@@ -166,6 +197,10 @@ static int64_t do_getxattr_path(const char *path, const char *uname,
 	n = vfs_getxattr_kernel(path, kname, kvalue, size);
 	if (n > 0 && size)
 	{
+		/* An id its namespace does not have reads as -1 (Linux). */
+		if ((size_t)n <= size && xattr_is_acl(kname))
+			(void)posix_acl_map_ids(kvalue, (size_t)n, acl_uid_out,
+						acl_gid_out);
 		if ((size_t)n > size)
 			n = -ERANGE;
 		else if (copy_to_user(uvalue, kvalue, (size_t)n) != 0)

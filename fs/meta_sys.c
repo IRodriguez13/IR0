@@ -11,6 +11,7 @@
 #include <ir0/file.h>
 #include <ir0/inode.h>
 #include <ir0/shmem.h>
+#include <ir0/user_namespace.h>
 
 /* fs_resolve_fchmodat_path(): the call acts on its dirfd (> 0, not errno). */
 #define FCHMODAT_ON_FD 1
@@ -318,8 +319,8 @@ int64_t sys_statx(int dirfd, const char *pathname, int flags,
   sx.stx_mask = STATX_BASIC_STATS;
   sx.stx_blksize = (uint32_t)kst.st_blksize;
   sx.stx_nlink = (uint32_t)kst.st_nlink;
-  sx.stx_uid = (uint32_t)kst.st_uid;
-  sx.stx_gid = (uint32_t)kst.st_gid;
+  sx.stx_uid = from_kuid_munged(current_user_ns(), kst.st_uid);
+  sx.stx_gid = from_kgid_munged(current_user_ns(), kst.st_gid);
   sx.stx_mode = (uint16_t)kst.st_mode;
   sx.stx_ino = (uint64_t)kst.st_ino;
   sx.stx_size = (uint64_t)kst.st_size;
@@ -468,7 +469,10 @@ static int64_t fd_chmod(int fd, mode_t mode)
   return rc != 0 ? rc : vfs_chmod(resolved, mode);
 }
 
-/* fchown(2) of @fd: through its open file, which may have no name. */
+/*
+ * fchown(2) of @fd: through its open file, which may have no name. The ids
+ * are the kernel's.
+ */
 static int64_t fd_chown(int fd, uid_t owner, gid_t group)
 {
   struct file *f __free(fput) = fget(fd);
@@ -493,6 +497,8 @@ int64_t sys_fchmod(int fd, mode_t mode)
 
 int64_t sys_fchown(int fd, uid_t owner, gid_t group)
 {
+  if (current_make_kuid(&owner) != 0 || current_make_kgid(&group) != 0)
+    return -EINVAL;
   return fd_chown(fd, owner, group);
 }
 
@@ -533,6 +539,10 @@ int64_t sys_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,
     return -ESRCH;
 
   rc = fs_resolve_fchmodat_path(dirfd, pathname, resolved, VFS_PATH_MAX, flags);
+  /* Linux: a wrong path is told before a wrong id. */
+  if (rc >= 0 &&
+      (current_make_kuid(&owner) != 0 || current_make_kgid(&group) != 0))
+    return -EINVAL;
   if (rc == FCHMODAT_ON_FD)
     return fd_chown(dirfd, owner, group);
   if (rc != 0)

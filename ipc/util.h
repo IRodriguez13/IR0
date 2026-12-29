@@ -134,8 +134,14 @@ int ipc_add(struct ipc_ids *ids, struct ipc_object *obj, int key, int flg);
 
 void ipc_remove(struct ipc_object *obj);
 
-/* IPC_SET: the owner and the permission bits of @in. */
-void ipc_set_perm(struct ipc_object *obj, const struct ipc64_perm *in);
+/*
+ * IPC_SET: the owner and the permission bits of @in, or -EINVAL when the
+ * caller's user namespace has no such owner.
+ */
+int ipc_set_perm(struct ipc_object *obj, const struct ipc64_perm *in);
+
+/* The permissions of @obj as the caller's user namespace sees them. */
+struct ipc64_perm ipc_perm_user(const struct ipc_object *obj);
 
 /* The highest slot in use, what IPC_INFO and *_INFO return; 0 if none. */
 int ipc_last_slot(const struct ipc_ids *ids);

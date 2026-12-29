@@ -17,6 +17,7 @@
 #include <ir0/sched.h>
 #include <ir0/signals.h>
 #include <ir0/timekeeping.h>
+#include <ir0/user_namespace.h>
 #include <stdint.h>
 
 /* An id is the slot of the object plus a generation (Linux ipc_buildid()). */
@@ -115,12 +116,30 @@ void ipc_remove(struct ipc_object *obj)
 	*link = obj->next;
 }
 
-void ipc_set_perm(struct ipc_object *obj, const struct ipc64_perm *in)
+int ipc_set_perm(struct ipc_object *obj, const struct ipc64_perm *in)
 {
-	obj->perm.uid = in->uid;
-	obj->perm.gid = in->gid;
+	uint32_t uid = make_kuid(current_user_ns(), in->uid);
+	uint32_t gid = make_kgid(current_user_ns(), in->gid);
+
+	if (uid == UINT32_MAX || gid == UINT32_MAX)
+		return -EINVAL;
+	obj->perm.uid = uid;
+	obj->perm.gid = gid;
 	obj->perm.mode = (obj->perm.mode & ~IPC_PERM_MASK) |
 			 (in->mode & IPC_PERM_MASK);
+	return 0;
+}
+
+struct ipc64_perm ipc_perm_user(const struct ipc_object *obj)
+{
+	const struct user_namespace *ns = current_user_ns();
+	struct ipc64_perm out = obj->perm;
+
+	out.uid = from_kuid_munged(ns, out.uid);
+	out.gid = from_kgid_munged(ns, out.gid);
+	out.cuid = from_kuid_munged(ns, out.cuid);
+	out.cgid = from_kgid_munged(ns, out.cgid);
+	return out;
 }
 
 int ipc_last_slot(const struct ipc_ids *ids)

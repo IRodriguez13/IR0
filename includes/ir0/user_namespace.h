@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <ir0/atomic.h>
 #include <ir0/nsproxy.h>
 #include <ir0/refcount.h>
 #include <stdbool.h>
@@ -51,12 +52,21 @@ int idmap_parse(const char *text, size_t len, struct uid_gid_extent *map,
 int idmap_compose(struct uid_gid_extent *map, size_t n,
 		  const struct uid_gid_extent *parent, size_t parent_n);
 
+/* Written once, so what atomic_read_acquire(&nr) covers does not change. */
+struct uid_gid_map
+{
+	struct uid_gid_extent *extent;
+	atomic_t nr;
+};
+
 struct user_namespace
 {
 	refcount_t count;
 	struct ns_common ns;
 	struct user_namespace *parent; /* referenced; NULL for init_user_ns */
 	unsigned int level;
+	struct uid_gid_map uid_map;
+	struct uid_gid_map gid_map;
 	/* The effective ids of who made it, who has every capability in it. */
 	uint32_t owner;
 	uint32_t group;
@@ -66,6 +76,31 @@ extern struct user_namespace init_user_ns;
 
 struct user_namespace *get_user_ns(struct user_namespace *ns);
 void put_user_ns(struct user_namespace *ns);
+
+/* That of the caller; the initial one before the first task. */
+struct user_namespace *current_user_ns(void);
+
+/*
+ * The kernel keeps ids of the initial namespace (Linux kuid_t); programs give
+ * and get those of their own. make_*(): the kernel's for @id of @ns.
+ * from_*(): that of @ns for the kernel's @id. Both (uint32_t)-1 when there is
+ * none, where the _munged ones say OVERFLOW_ID.
+ */
+#define OVERFLOW_ID 65534
+
+uint32_t make_kuid(const struct user_namespace *ns, uint32_t id);
+uint32_t make_kgid(const struct user_namespace *ns, uint32_t id);
+uint32_t from_kuid(const struct user_namespace *ns, uint32_t id);
+uint32_t from_kgid(const struct user_namespace *ns, uint32_t id);
+uint32_t from_kuid_munged(const struct user_namespace *ns, uint32_t id);
+uint32_t from_kgid_munged(const struct user_namespace *ns, uint32_t id);
+
+/*
+ * An id the caller gives where (uint32_t)-1 is "leave it as it is", made the
+ * kernel's in place. -EINVAL when its namespace has no such id.
+ */
+int current_make_kuid(uint32_t *id);
+int current_make_kgid(uint32_t *id);
 
 /*
  * Linux cap_capable(): do the effective capabilities of @p have @cap over

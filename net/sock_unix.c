@@ -28,6 +28,7 @@
 #include <ir0/sock_proc.h>
 #include <ir0/stat.h>
 #include <ir0/timekeeping.h>
+#include <ir0/user_namespace.h>
 #include <ir0/vfs.h>
 #include <string.h>
 
@@ -1348,6 +1349,11 @@ static int unix_getsockopt(struct socket *sock, int level, int name, void *val,
 	{
 		uc.uid = (uint32_t)-1;
 		uc.gid = (uint32_t)-1;
+	}
+	else
+	{
+		uc.uid = from_kuid_munged(current_user_ns(), uc.uid);
+		uc.gid = from_kgid_munged(current_user_ns(), uc.gid);
 	}
 	if (*len > sizeof(uc))
 		*len = sizeof(uc);

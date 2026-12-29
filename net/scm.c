@@ -21,6 +21,7 @@
 #include <ir0/file.h>
 #include <ir0/kmem.h>
 #include <ir0/process.h>
+#include <ir0/user_namespace.h>
 #include <string.h>
 
 /* The descriptors of one SCM_RIGHTS message, added to @rights. */
@@ -50,21 +51,26 @@ static int scm_fp_copy(const struct cmsghdr *cmsg, struct scm_rights *rights)
  */
 static int scm_creds_check(const struct cmsghdr *cmsg, struct ucred *out)
 {
-	const struct ucred *uc = (const struct ucred *)IR0_CMSG_DATA(cmsg);
 	const process_t *p = process_get_current();
+	struct ucred uc;
 
-	if (cmsg->cmsg_len != IR0_CMSG_LEN(sizeof(*uc)))
+	if (cmsg->cmsg_len != IR0_CMSG_LEN(sizeof(uc)))
 		return -EINVAL;
-	if (uc->pid != p->tgid && !capable(CAP_SYS_ADMIN))
+	memcpy(&uc, IR0_CMSG_DATA(cmsg), sizeof(uc));
+	uc.uid = make_kuid(p->user_ns, uc.uid);
+	uc.gid = make_kgid(p->user_ns, uc.gid);
+	if (uc.pid != p->tgid && !capable(CAP_SYS_ADMIN))
 		return -EPERM;
-	if (uc->uid != p->uid && uc->uid != p->euid && uc->uid != p->suid &&
-	    !capable(CAP_SETUID))
+	if (uc.uid != p->uid && uc.uid != p->euid && uc.uid != p->suid &&
+	    !ns_capable(p->user_ns, CAP_SETUID))
 		return -EPERM;
-	if (uc->gid != p->gid && uc->gid != p->egid && uc->gid != p->sgid &&
-	    !capable(CAP_SETGID))
+	if (uc.gid != p->gid && uc.gid != p->egid && uc.gid != p->sgid &&
+	    !ns_capable(p->user_ns, CAP_SETGID))
 		return -EPERM;
+	if (uc.uid == (uint32_t)-1 || uc.gid == (uint32_t)-1)
+		return -EINVAL;
 	if (out)
-		memcpy(out, uc, sizeof(*out));
+		*out = uc;
 	return 0;
 }
 
@@ -72,15 +78,18 @@ int scm_creds_put(const struct ucred *cred, struct msghdr *msg)
 {
 	char *ctl = msg->msg_control;
 	struct cmsghdr cmsg;
+	struct ucred uc = *cred;
 	size_t space = IR0_CMSG_SPACE(sizeof(*cred));
 
 	if (!ctl || msg->msg_controllen < IR0_CMSG_LEN(sizeof(*cred)))
 		return MSG_CTRUNC;
+	uc.uid = from_kuid_munged(current_user_ns(), cred->uid);
+	uc.gid = from_kgid_munged(current_user_ns(), cred->gid);
 	cmsg.cmsg_len = IR0_CMSG_LEN(sizeof(*cred));
 	cmsg.cmsg_level = SOL_SOCKET;
 	cmsg.cmsg_type = SCM_CREDENTIALS;
 	if (copy_to_user(ctl, &cmsg, sizeof(cmsg)) != 0 ||
-	    copy_to_user(ctl + IR0_CMSG_LEN(0), cred, sizeof(*cred)) != 0)
+	    copy_to_user(ctl + IR0_CMSG_LEN(0), &uc, sizeof(uc)) != 0)
 		return MSG_CTRUNC;
 	if (space > msg->msg_controllen)
 		space = msg->msg_controllen;

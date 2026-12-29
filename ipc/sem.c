@@ -509,7 +509,7 @@ static int sem_stat(int semid, int cmd, void *buf)
 			ipc_permission(&set->ipc, IPC_WANT_READ);
 	if (ret == 0)
 	{
-		ds.sem_perm = set->ipc.perm;
+		ds.sem_perm = ipc_perm_user(&set->ipc);
 		ds.sem_otime = set->otime;
 		ds.sem_ctime = set->ctime;
 		ds.sem_nsems = (unsigned long)set->nsems;
@@ -535,8 +535,9 @@ static int sem_change(int semid, int cmd, const void *buf)
 		ret = ipc_owner(&set->ipc);
 	if (ret == 0 && cmd == IPC_SET)
 	{
-		ipc_set_perm(&set->ipc, &ds.sem_perm);
-		set->ctime = clock_get_current_time();
+		ret = ipc_set_perm(&set->ipc, &ds.sem_perm);
+		if (ret == 0)
+			set->ctime = clock_get_current_time();
 	}
 	else if (ret == 0)
 	{

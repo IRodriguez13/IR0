@@ -14,6 +14,7 @@
 
 #include <ir0/stat_user.h>
 #include <ir0/copy_user.h>
+#include <ir0/user_namespace.h>
 #include <string.h>
 
 static void ir0_stat_to_user(const stat_t *kst, struct ir0_user_stat *ust)
@@ -26,8 +27,8 @@ static void ir0_stat_to_user(const stat_t *kst, struct ir0_user_stat *ust)
     ust->st_ino = (uint64_t)kst->st_ino;
     ust->st_mode = (uint32_t)kst->st_mode;
     ust->st_nlink = kst->st_nlink;
-    ust->st_uid = (uint32_t)kst->st_uid;
-    ust->st_gid = (uint32_t)kst->st_gid;
+    ust->st_uid = from_kuid_munged(current_user_ns(), kst->st_uid);
+    ust->st_gid = from_kgid_munged(current_user_ns(), kst->st_gid);
     ust->st_rdev = (uint64_t)kst->st_rdev;
     ust->st_size = (int64_t)kst->st_size;
     ust->st_blksize = kst->st_blksize;

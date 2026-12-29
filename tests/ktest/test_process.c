@@ -22,6 +22,7 @@
 #include <ir0/wait_status.h>
 #include <ir0/clone.h>
 #include <ir0/capability.h>
+#include <ir0/posix_acl.h>
 #include <ir0/user_namespace.h>
 #include <string.h>
 
@@ -477,5 +478,91 @@ void ktest_user_ns_capable(void)
 	p.cap_effective = 1ULL << CAP_KILL;
 	KASSERT(task_ns_capable(&p, &grandchild, CAP_KILL));
 	KASSERT(!task_ns_capable(&p, &grandchild, CAP_SYS_ADMIN));
+	KTEST_END();
+}
+
+static uint32_t ktest_child_id(uint32_t id)
+{
+	return id < 10 ? id + 1000 : (uint32_t)-1;
+}
+
+/*
+ * A task whose namespace has the ids 0 to 9, 1000 to 1009 outside, gives and
+ * gets those; the kernel keeps the outer ones. One it does not have is EINVAL
+ * going in and 65534 coming out.
+ */
+void ktest_user_ns_ids(void)
+{
+	static struct uid_gid_extent ten = { 0, 1000, 10 };
+	static struct user_namespace child;
+	static const uint8_t acl_in[] = {
+		2, 0, 0, 0,				/* version */
+		2, 0, 7, 0, 3, 0, 0, 0,			/* user 3 */
+		8, 0, 7, 0, 200, 0, 0, 0,		/* group 200 */
+	};
+	process_t *p = process_get_current();
+	struct user_namespace *own = p->user_ns;
+	uint32_t ids[6] = { p->uid, p->euid, p->suid, p->gid, p->egid, p->sgid };
+	uint64_t caps = p->cap_effective;
+	uint64_t permitted = p->cap_permitted;
+	uint32_t opt;
+	uint8_t acl[sizeof(acl_in)];
+	uid_t r;
+	uid_t e;
+	uid_t s;
+
+	KTEST_BEGIN("user_ns_ids");
+	child.parent = &init_user_ns;
+	child.level = 1;
+	child.uid_map.extent = &ten;
+	child.gid_map.extent = &ten;
+	atomic_set(&child.uid_map.nr, 1);
+	atomic_set(&child.gid_map.nr, 1);
+
+	p->user_ns = &child;
+	p->cap_effective = CAP_VALID_MASK;
+	KASSERT_EQ(sys_setresgid(4, 5, 6), 0);
+	KASSERT(p->gid == 1004 && p->egid == 1005 && p->sgid == 1006);
+	KASSERT(sys_getgid() == 4 && sys_getegid() == 5);
+	KASSERT_EQ(sys_setuid(10), -EINVAL);
+	KASSERT_EQ(sys_setgid(1004), -EINVAL);
+	KASSERT_EQ(sys_setresuid(1, 2, 10), -EINVAL);
+	KASSERT_EQ(sys_setresuid(1, 2, 3), 0);
+	KASSERT(p->uid == 1001 && p->euid == 1002 && p->suid == 1003);
+	KASSERT_EQ(sys_setreuid((uid_t)-1, 1), 0);
+	KASSERT(p->uid == 1001 && p->euid == 1001);
+	p->uid = 0;
+	p->suid = 1009;
+	KASSERT_EQ(sys_getuid(), OVERFLOW_ID);
+	KASSERT_EQ(sys_getresuid(&r, &e, &s), 0);
+	KASSERT(r == OVERFLOW_ID && e == 1 && s == 9);
+
+	opt = (uint32_t)-1;
+	KASSERT(current_make_kuid(&opt) == 0 && opt == (uint32_t)-1);
+	opt = 7;
+	KASSERT(current_make_kgid(&opt) == 0 && opt == 1007);
+	KASSERT(from_kuid(&child, 0) == (uint32_t)-1);
+	KASSERT(from_kuid(&init_user_ns, 0) == 0);
+
+	/* CAP_SETUID in a namespace is none over the one above. */
+	p->user_ns = &init_user_ns;
+	p->cap_effective = 0;
+	KASSERT_EQ(sys_setuid(0), 0);
+	KASSERT_EQ(sys_setuid(77), -EPERM);
+
+	p->user_ns = own;
+	p->uid = ids[0];
+	p->euid = ids[1];
+	p->suid = ids[2];
+	p->gid = ids[3];
+	p->egid = ids[4];
+	p->sgid = ids[5];
+	p->cap_effective = caps;
+	p->cap_permitted = permitted;
+
+	memcpy(acl, acl_in, sizeof(acl));
+	KASSERT_EQ(posix_acl_map_ids(acl, sizeof(acl), ktest_child_id,
+				     ktest_child_id), -EINVAL);
+	KASSERT(acl[8] == 0xeb && acl[9] == 0x03 && acl[16] == 0xff);
 	KTEST_END();
 }

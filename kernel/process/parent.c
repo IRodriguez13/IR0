@@ -11,6 +11,7 @@
 #include <ir0/clock.h>
 #include <ir0/process_exit.h>
 #include <ir0/signals.h>
+#include <ir0/user_namespace.h>
 #include <ir0/wait_status.h>
 #include <string.h>
 
@@ -51,7 +52,8 @@ static void child_sigchld_info(siginfo_t *info, const process_t *child,
 	/* Linux do_notify_parent(): the child as the parent's namespace sees it. */
 	info->_sifields._sigchld.si_pid =
 		pid_nr_ns_locked(child->tgid, task_active_pid_ns(parent));
-	info->_sifields._sigchld.si_uid = child->uid;
+	info->_sifields._sigchld.si_uid =
+		from_kuid_munged(parent->user_ns, child->uid);
 	info->_sifields._sigchld.si_status = status;
 	info->_sifields._sigchld.si_utime =
 		(int64_t)jiffies_to_clock_t(used.utime);

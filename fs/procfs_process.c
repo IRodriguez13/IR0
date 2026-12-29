@@ -18,6 +18,7 @@
 #include <ir0/inode.h>
 #include <ir0/vma.h>
 #include <ir0/ptrace.h>
+#include <ir0/user_namespace.h>
 
 /* Where the name starts in a line of maps (Linux seq_pad()). */
 #define PROC_MAPS_NAME_COLUMN 73
@@ -113,6 +114,7 @@ static int proc_stop_kind(const process_t *p)
 static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 {
 	process_t *proc __free(put_task) = NULL;
+	const struct user_namespace *user_ns = current_user_ns();
 	const struct pid_namespace *ns;
 	files_struct_t *files;
 	uint64_t irqf;
@@ -199,12 +201,12 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 	}
 	if (snap->threads == 0)
 		snap->threads = 1;
-	snap->uid = proc->uid;
-	snap->gid = proc->gid;
-	snap->euid = proc->euid;
-	snap->egid = proc->egid;
-	snap->suid = proc->suid;
-	snap->sgid = proc->sgid;
+	snap->uid = from_kuid_munged(user_ns, proc->uid);
+	snap->gid = from_kgid_munged(user_ns, proc->gid);
+	snap->euid = from_kuid_munged(user_ns, proc->euid);
+	snap->egid = from_kgid_munged(user_ns, proc->egid);
+	snap->suid = from_kuid_munged(user_ns, proc->suid);
+	snap->sgid = from_kgid_munged(user_ns, proc->sgid);
 	snap->ngroups = proc->ngroups;
 	if (snap->ngroups > IR0_NGROUPS_MAX)
 	{
@@ -215,7 +217,7 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 
 		for (gi = 0; gi < snap->ngroups; gi++)
 		{
-			snap->groups[gi] = proc->groups[gi];
+			snap->groups[gi] = from_kgid_munged(user_ns, proc->groups[gi]);
 		}
 	}
 	snap->oom_score_adj = process_oom_score_adj_get(proc);
@@ -307,7 +309,8 @@ int proc_ps_read(char *buf, size_t count)
 				  (int)task_pid_nr_ns(p, ns),
 				  (int)pid_nr_ns_locked(p->ppid, ns),
 				  proc_state((int)p->state, proc_stop_kind(p))[0],
-				  (unsigned)p->uid,
+				  (unsigned)from_kuid_munged(current_user_ns(),
+							     p->uid),
 				  p->comm[0] ? p->comm : "(none)");
 	process_registry_unlock(irqf);
 	return (int)off;
