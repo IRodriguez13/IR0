@@ -348,6 +348,75 @@ int ptrace_signal_stops(void)
 	return CONF_PASS;
 }
 
+static char *g_guarded;
+
+static void fault_handler(int sig, siginfo_t *info, void *uctx)
+{
+	(void)uctx;
+	rt_exit(sig == SIGSEGV && info->si_addr == g_guarded + 8 ? 42 : 1);
+}
+
+static void fault_with_handler(void)
+{
+	(void)rt_sigaction(SIGSEGV, (void (*)(int))(void *)fault_handler,
+			   SA_SIGINFO, 0);
+	*(volatile char *)(g_guarded + 8) = 1;
+	rt_exit(2);
+}
+
+static void fault_while_blocked(void)
+{
+	unsigned long mask = 1UL << (SIGSEGV - 1);
+
+	(void)S4(SYS_rt_sigprocmask, SIG_BLOCK, &mask, 0, 8);
+	*(volatile char *)(g_guarded + 8) = 1;
+	rt_exit(2);
+}
+
+/*
+ * The signal of a fault stops the tracee too, with the address in its
+ * siginfo. Dropped, the instruction faults again; delivered, the handler runs
+ * or the task dies, also when it had the signal blocked.
+ */
+int ptrace_fault_stops(void)
+{
+	void (*const body[])(void) = { fault_with_handler,
+				       fault_while_blocked };
+	siginfo_t info;
+	int status;
+	long pid;
+	long at;
+	int i;
+	int n;
+
+	OK(at, S6(SYS_mmap, 0, 4096, PROT_NONE,
+		  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	g_guarded = (char *)at;
+	for (i = 0; i < 2; i++)
+	{
+		pid = traced_child(body[i]);
+		CHECK(pid > 0);
+		EXPECT(next_stop(pid, &status), SIGSTOP);
+		for (n = 0; n < 2; n++)
+		{
+			EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+			EXPECT(next_stop(pid, &status), SIGSEGV);
+			EXPECT(pt(PT_GETSIGINFO, pid, 0, (long)&info), 0);
+			EXPECT(info.si_signo, SIGSEGV);
+			EXPECT(info.si_code, SEGV_ACCERR);
+			EXPECT((long)info.si_addr, (long)(g_guarded + 8));
+		}
+		EXPECT(pt(PT_CONT, pid, 0, SIGSEGV), 0);
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+		if (i == 0)
+			EXPECT(status, 42 << 8);
+		else
+			EXPECT(RT_TERMSIG(status), SIGSEGV);
+	}
+	S2(SYS_munmap, g_guarded, 4096);
+	return CONF_PASS;
+}
+
 typedef int (*vdso_clock_fn)(long clock, struct timespec *ts);
 
 /* @name in the dynamic symbols of the vDSO (what libc's lookup does), or NULL. */

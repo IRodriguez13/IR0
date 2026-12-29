@@ -880,3 +880,4 @@ x86_ia32_limits 5
 x86_ia32_misc_task 5
 x86_ia32_misc_files 10
 x86_ia32_misc_ldt 5
+ptrace_fault_stops 21

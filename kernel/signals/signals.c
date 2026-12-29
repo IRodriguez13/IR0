@@ -231,6 +231,56 @@ static void signal_note_user_fault(process_t *p, const void *irq_frame)
 	signal_fill_syscall_frame_from_sigcontext(&p->syscall_frame, &ctx);
 }
 
+/* si_code of the signal @fault raises, 0 when it has no address. */
+static int fault_si_code(const struct ir0_fault *fault)
+{
+	if (!fault)
+		return 0;
+	if (fault->si_code != 0)
+		return fault->si_code;
+	if (fault->kind == IR0_FAULT_PAGE)
+		return fault->present ? SEGV_ACCERR : SEGV_MAPERR;
+	return fault->addr != 0 ? SEGV_MAPERR : 0;
+}
+
+/*
+ * Linux force_sig_info_to_task(): @sig becomes pending for current @p, and
+ * its default action does when it is blocked or ignored.
+ */
+static void force_sig_info(process_t *p, int sig, const siginfo_t *info)
+{
+	struct k_sigaction *ka = &p->sighand->action[sig];
+	uint64_t flags = process_registry_lock();
+
+	if ((p->signal_mask & SIGNAL_MASK(sig)) || ka->handler == SIG_IGN)
+	{
+		ka->handler = SIG_DFL;
+		p->signal_mask &= ~SIGNAL_MASK(sig);
+	}
+	(void)send_signal_locked(sig, info, p, 0);
+	process_registry_unlock(flags);
+}
+
+/*
+ * The signal of a fault of traced @p waits for the way out of the exception:
+ * there do_signal() stops @p for its tracer, which can change the registers,
+ * drop the signal or give another one.
+ */
+static void signal_queue_fault(process_t *p, int sig,
+			       const struct ir0_fault *fault)
+{
+	const int si_code = fault_si_code(fault);
+	siginfo_t info;
+
+	memset(&info, 0, sizeof(info));
+	info.si_signo = sig;
+	info.si_code = si_code ? si_code : SI_KERNEL;
+	if (si_code)
+		info._sifields._sigfault.si_addr =
+			(void *)(uintptr_t)fault->addr;
+	force_sig_info(p, sig, &info);
+}
+
 int signal_deliver_fault(int sig, const struct ir0_fault *fault,
 			 void *irq_frame)
 {
@@ -245,17 +295,14 @@ int signal_deliver_fault(int sig, const struct ir0_fault *fault,
 	 */
 	if (irq_frame)
 	{
-		int si_code = 0;
-
-		if (fault && fault->si_code != 0)
-			si_code = fault->si_code;
-		else if (fault && fault->kind == IR0_FAULT_PAGE)
-			si_code = fault->present ? SEGV_ACCERR : SEGV_MAPERR;
-		else if (fault && fault->addr != 0)
-			si_code = SEGV_MAPERR;
+		if (p->ptrace)
+		{
+			signal_queue_fault(p, sig, fault);
+			return 1;
+		}
 		if (signals_deliver_from_irq_frame(p, sig, irq_frame,
 						   fault ? fault->addr : 0,
-						   si_code))
+						   fault_si_code(fault)))
 			return 1;
 		/*
 		 * Only a fault nobody handles is logged (Linux
