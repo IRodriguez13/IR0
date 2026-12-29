@@ -100,6 +100,12 @@ static const pseudo_fs_ops_t proc_sysctl_ops = {
     .stat = proc_sysctl_stat,
 };
 
+static const pseudo_fs_ops_t proc_sys_net_ipv4_tcp_ops = {
+    .read = proc_sys_net_ipv4_tcp_read,
+    .write = proc_sys_net_ipv4_tcp_write,
+    .stat = proc_sysctl_stat,
+};
+
 static const struct proc_sysctl proc_sys_fs_nr_open = {
     proc_sys_fs_nr_open_read, proc_sys_fs_nr_open_write,
 };
@@ -411,6 +417,14 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)&proc_sys_fs_pipe[2]);
     pseudo_fs_register("/proc", "sys/net/ipv4/ping_group_range", &proc_sysctl_ops,
                        (void *)&proc_sys_net_ipv4_ping_group_range);
+    pseudo_fs_register("/proc", "sys/net/ipv4/tcp_keepalive_time", &proc_sys_net_ipv4_tcp_ops,
+                       (void *)(uintptr_t)TCP_SYSCTL_KEEPALIVE_TIME);
+    pseudo_fs_register("/proc", "sys/net/ipv4/tcp_keepalive_intvl", &proc_sys_net_ipv4_tcp_ops,
+                       (void *)(uintptr_t)TCP_SYSCTL_KEEPALIVE_INTVL);
+    pseudo_fs_register("/proc", "sys/net/ipv4/tcp_keepalive_probes", &proc_sys_net_ipv4_tcp_ops,
+                       (void *)(uintptr_t)TCP_SYSCTL_KEEPALIVE_PROBES);
+    pseudo_fs_register("/proc", "sys/net/ipv4/tcp_retries2", &proc_sys_net_ipv4_tcp_ops,
+                       (void *)(uintptr_t)TCP_SYSCTL_RETRIES2);
     pseudo_fs_register("/proc", "sys/fs/mqueue/queues_max", &proc_sysctl_ops,
                        (void *)&proc_sys_fs_mqueue[0]);
     pseudo_fs_register("/proc", "sys/fs/mqueue/msg_max", &proc_sysctl_ops,

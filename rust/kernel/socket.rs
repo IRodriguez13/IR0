@@ -10,6 +10,7 @@ use core::mem::{align_of, size_of};
 use core::ptr::NonNull;
 
 use crate::bindings;
+pub use crate::bindings::{TCP_SYSCTL_KEEPALIVE_INTVL, TCP_SYSCTL_KEEPALIVE_PROBES, TCP_SYSCTL_KEEPALIVE_TIME, TCP_SYSCTL_RETRIES2};
 use crate::net::{Net, NetId};
 use crate::errno::{from_c, Errno, Result, EFAULT, EINVAL, ENOMEM, ENOPROTOOPT, EOPNOTSUPP};
 use crate::heap::KVec;
@@ -971,12 +972,22 @@ c_show! {
     fn ping_group_range_show(out) {
         crate::ping::group_range_show(&Net::current(), out)
     }
+
+    /// /proc/sys/net/ipv4/tcp_*.
+    fn tcp_sysctl_show(out, which: u32) {
+        crate::tcp::sysctl_show(&Net::current(), which, out)
+    }
 }
 
 c_store! {
     /// A write to /proc/sys/net/ipv4/ping_group_range.
     fn ping_group_range_store(text) {
         crate::ping::group_range_store(&Net::current(), text)
+    }
+
+    /// A write to one of them.
+    fn tcp_sysctl_store(text, which: u32) {
+        crate::tcp::sysctl_store(&Net::current(), which, text)
     }
 }
 

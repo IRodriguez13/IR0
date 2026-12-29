@@ -32,9 +32,6 @@ const TCP_QUICKACK: i32 = 12;
 const MAX_TCP_KEEPIDLE: i32 = 32767;
 const MAX_TCP_KEEPINTVL: i32 = 32767;
 const MAX_TCP_KEEPCNT: i32 = 127;
-const TCP_KEEPALIVE_TIME: i32 = 7200;
-const TCP_KEEPALIVE_INTVL: i32 = 75;
-const TCP_KEEPALIVE_PROBES: i32 = 9;
 /// Linux TCP_MSS_DEFAULT: the MSS before a connection has one.
 const TCP_MSS_DEFAULT: i32 = 536;
 
@@ -45,9 +42,8 @@ const TCP_MSS_DEFAULT: i32 = 536;
 struct TcpOpt {
     nodelay: bool,
     quickack: bool,
-    keepidle: i32,
-    keepintvl: i32,
-    keepcnt: i32,
+    /// The bounds of set() fit.
+    keep: Keep,
     /// SO_KEEPALIVE.
     keepalive: bool,
 }
@@ -57,20 +53,14 @@ impl TcpOpt {
         Self {
             nodelay: false,
             quickack: true,
-            keepidle: TCP_KEEPALIVE_TIME,
-            keepintvl: TCP_KEEPALIVE_INTVL,
-            keepcnt: TCP_KEEPALIVE_PROBES,
+            keep: Keep { idle: 0, interval: 0, count: 0 },
             keepalive: false,
         }
     }
 
-    /// What the connection has to know of them; the bounds of set() fit.
+    /// What the connection has to know of them.
     fn keep(&self) -> Option<Keep> {
-        self.keepalive.then_some(Keep {
-            idle: self.keepidle as u32 * 1000,
-            interval: self.keepintvl as u32 * 1000,
-            count: self.keepcnt as u8,
-        })
+        self.keepalive.then_some(self.keep)
     }
 
     /// Linux do_tcp_setsockopt(). TCP_MAXSEG is not set yet: ENOPROTOOPT.
@@ -80,22 +70,23 @@ impl TcpOpt {
         match name {
             TCP_NODELAY => self.nodelay = v != 0,
             TCP_QUICKACK => self.quickack = v != 0,
-            TCP_KEEPIDLE => self.keepidle = bounded(MAX_TCP_KEEPIDLE)?,
-            TCP_KEEPINTVL => self.keepintvl = bounded(MAX_TCP_KEEPINTVL)?,
-            TCP_KEEPCNT => self.keepcnt = bounded(MAX_TCP_KEEPCNT)?,
+            TCP_KEEPIDLE => self.keep.idle = bounded(MAX_TCP_KEEPIDLE)? as u32,
+            TCP_KEEPINTVL => self.keep.interval = bounded(MAX_TCP_KEEPINTVL)? as u32,
+            TCP_KEEPCNT => self.keep.count = bounded(MAX_TCP_KEEPCNT)? as u8,
             _ => return Err(ENOPROTOOPT),
         }
         Ok(())
     }
 
     /// Linux do_tcp_getsockopt(); `mss` is the connection's, if any.
-    fn get(&self, name: i32, mss: Option<u32>, out: &mut [u8]) -> Result<usize> {
+    fn get(&self, net: &Net, name: i32, mss: Option<u32>, out: &mut [u8]) -> Result<usize> {
+        let keep = self.keep.or(net.tcp.lock().keep);
         let v = match name {
             TCP_NODELAY => i32::from(self.nodelay),
             TCP_QUICKACK => i32::from(self.quickack),
-            TCP_KEEPIDLE => self.keepidle,
-            TCP_KEEPINTVL => self.keepintvl,
-            TCP_KEEPCNT => self.keepcnt,
+            TCP_KEEPIDLE => keep.idle as i32,
+            TCP_KEEPINTVL => keep.interval as i32,
+            TCP_KEEPCNT => keep.count.into(),
             TCP_MAXSEG => mss.map_or(TCP_MSS_DEFAULT, |m| i32::try_from(m).unwrap_or(i32::MAX)),
             _ => return Err(ENOPROTOOPT),
         };
@@ -564,7 +555,7 @@ impl<F: Family> Proto for TcpSock<F> {
     fn getsockopt(&self, sock: &Socket, level: i32, name: i32, out: &mut [u8]) -> Result<usize> {
         let v6 = inet::ipv6_level(level, F::V6)?;
         self.with_me(sock, |s| match level {
-            IPPROTO_TCP => s.tcp.get(name, s.conn.and_then(tcp::mss), out),
+            IPPROTO_TCP => s.tcp.get(sock.net(), name, s.conn.and_then(tcp::mss), out),
             _ if v6 => s.ip6.get(name, out),
             _ => s.ip.get(level, name, out),
         })

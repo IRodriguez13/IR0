@@ -884,8 +884,43 @@ int netns_veth(void)
 	return CONF_PASS;
 }
 
+static long tcp_sysctl_open(const char *name, int flags)
+{
+	char path[64] = "/proc/sys/net/ipv4/";
+
+	rt_copy(path + rt_strlen(path), name, rt_strlen(name) + 1);
+	return S4(SYS_openat, AT_FDCWD, path, flags, 0);
+}
+
+static long tcp_sysctl_set(const char *name, const char *value)
+{
+	long fd = tcp_sysctl_open(name, O_WRONLY);
+	long n = fd < 0 ? fd : S3(SYS_write, fd, value, rt_strlen(value));
+
+	(void)S1(SYS_close, fd);
+	return n;
+}
+
+static int tcp_sysctl_is(const char *name, const char *want)
+{
+	char text[32];
+	long fd = tcp_sysctl_open(name, O_RDONLY);
+	long n = fd < 0 ? fd : S3(SYS_read, fd, text, sizeof(text));
+
+	(void)S1(SYS_close, fd);
+	return n == (long)rt_strlen(want) && rt_memeq(text, want, (size_t)n);
+}
+
+/* What tells that the peer is gone. */
+enum gone_by
+{
+	GONE_KEEP_OPTIONS,	/* SO_KEEPALIVE and TCP_KEEP* */
+	GONE_KEEP_SYSCTL,	/* SO_KEEPALIVE and tcp_keepalive_* */
+	GONE_RETRIES2,		/* data without an answer, and tcp_retries2 */
+};
+
 /* A TCP connection between two namespaces, one of which is then cut off. */
-static int keep_child(void)
+static int gone_child(enum gone_by by)
 {
 	struct sockaddr_in a = veth_addr(2, ECHO_PORT);
 	struct timeval limit = { KEEP_WAIT_S, 0 };
@@ -910,21 +945,33 @@ static int keep_child(void)
 		return 53;
 	s = S2(SYS_setns, near, 0) ? -1 : S3(SYS_socket, AF_INET, SOCK_STREAM, 0);
 	/* Set before there is a connection, as most programs do. */
-	if (S5(SYS_setsockopt, s, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on)) != 0 ||
+	if (by != GONE_RETRIES2 &&
+	    S5(SYS_setsockopt, s, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on)) != 0)
+		return 54;
+	if (by == GONE_KEEP_SYSCTL && (tcp_sysctl_set("tcp_keepalive_time", "1\n") != 2 ||
+				       tcp_sysctl_set("tcp_keepalive_intvl", "1") != 1 ||
+				       tcp_sysctl_set("tcp_keepalive_probes", "2") != 1))
+		return 59;
+	if (by == GONE_RETRIES2 && tcp_sysctl_set("tcp_retries2", "2") != 1)
+		return 59;
+	if (by == GONE_KEEP_OPTIONS && (
 	    S5(SYS_setsockopt, s, IPPROTO_TCP, 4 /* TCP_KEEPIDLE */, &on, sizeof(on)) != 0 ||
 	    S5(SYS_setsockopt, s, IPPROTO_TCP, 5 /* TCP_KEEPINTVL */, &on, sizeof(on)) != 0 ||
-	    S5(SYS_setsockopt, s, IPPROTO_TCP, 6 /* TCP_KEEPCNT */, &count, sizeof(count)) != 0)
+	    S5(SYS_setsockopt, s, IPPROTO_TCP, 6 /* TCP_KEEPCNT */, &count, sizeof(count)) != 0))
 		return 54;
 	if (S3(SYS_connect, s, &a, sizeof(a)) != 0 || (c = S3(SYS_accept, l, 0, 0)) < 0)
 		return 55;
 	/* The peer answers the probes: still there after more than their time. */
-	rt_sleep_ms(KEEP_ALIVE_MS);
+	if (by != GONE_RETRIES2)
+		rt_sleep_ms(KEEP_ALIVE_MS);
 	if (S6(SYS_recvfrom, s, &b, 1, MSG_DONTWAIT, 0, 0) != -EAGAIN)
 		return 56;
 	/* It is gone: the read that waits is told. */
 	if (S2(SYS_setns, far, 0) != 0 || link_down("kb") != 0 ||
 	    S5(SYS_setsockopt, s, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit)) != 0)
 		return 57;
+	if (by == GONE_RETRIES2 && S3(SYS_write, s, "x", 1) != 1)
+		return 60;
 	t0 = rt_now_ms();
 	l = S3(SYS_read, s, &b, 1);
 	rt_diag("read=", l);
@@ -932,18 +979,79 @@ static int keep_child(void)
 	return l == -ETIMEDOUT ? CHILD_OK : 58;
 }
 
-/* SO_KEEPALIVE finds out that the peer is gone (tcp(7)). */
-int netns_tcp_keepalive(void)
+static int gone_case(enum gone_by by)
 {
 	int status = 0;
 	long pid;
 
 	OK(pid, rt_fork());
 	if (pid == 0)
-		rt_exit(keep_child());
+		rt_exit(gone_child(by));
 	EXPECT(conf_child_status(pid, &status, KEEP_CHILD_MS), pid);
 	EXPECT(RT_EXITED(status) ? RT_EXITCODE(status) : -1, CHILD_OK);
 	return CONF_PASS;
+}
+
+/* SO_KEEPALIVE finds out that the peer is gone (tcp(7)). */
+int netns_tcp_keepalive(void)
+{
+	return gone_case(GONE_KEEP_OPTIONS);
+}
+
+static int tcp_sysctl_child(void)
+{
+	int seven = 7, v = 0;
+	unsigned int len = sizeof(v);
+	long s;
+
+	if (S1(SYS_unshare, CONF_CLONE_NEWNET) != 0)
+		return 50;
+	if (!tcp_sysctl_is("tcp_keepalive_time", "7200\n") || !tcp_sysctl_is("tcp_keepalive_intvl", "75\n") ||
+	    !tcp_sysctl_is("tcp_keepalive_probes", "9\n") || !tcp_sysctl_is("tcp_retries2", "15\n"))
+		return 51;
+	if (tcp_sysctl_set("tcp_retries2", "256") != -EINVAL ||
+	    tcp_sysctl_set("tcp_keepalive_probes", "256") != -EINVAL ||
+	    tcp_sysctl_set("tcp_keepalive_time", "2147483648") != -EINVAL ||
+	    tcp_sysctl_set("tcp_keepalive_intvl", "x") != -EINVAL)
+		return 52;
+	/* A socket has the namespace's until it sets its own. */
+	s = S3(SYS_socket, AF_INET, SOCK_STREAM, 0);
+	if (tcp_sysctl_set("tcp_keepalive_time", "600\n") != 4 || !tcp_sysctl_is("tcp_keepalive_time", "600\n") ||
+	    S5(SYS_getsockopt, s, IPPROTO_TCP, 4 /* TCP_KEEPIDLE */, &v, &len) != 0 || v != 600)
+		return 53;
+	if (S5(SYS_setsockopt, s, IPPROTO_TCP, 4, &seven, sizeof(seven)) != 0 ||
+	    tcp_sysctl_set("tcp_keepalive_time", "601") != 3 ||
+	    S5(SYS_getsockopt, s, IPPROTO_TCP, 4, &v, &len) != 0 || v != 7)
+		return 54;
+	/* Another namespace has its own. */
+	if (S1(SYS_unshare, CONF_CLONE_NEWNET) != 0 || !tcp_sysctl_is("tcp_keepalive_time", "7200\n"))
+		return 55;
+	return CHILD_OK;
+}
+
+/* net.ipv4.tcp_keepalive_* and tcp_retries2 (tcp(7)), of each namespace. */
+int netns_tcp_sysctl(void)
+{
+	int status = 0;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(tcp_sysctl_child());
+	EXPECT(conf_child_status(pid, &status, KEEP_CHILD_MS), pid);
+	EXPECT(RT_EXITED(status) ? RT_EXITCODE(status) : -1, CHILD_OK);
+	return CONF_PASS;
+}
+
+/* A connection that only the sysctls end. */
+int netns_tcp_sysctl_keepalive(void)
+{
+	return gone_case(GONE_KEEP_SYSCTL);
+}
+
+int netns_tcp_sysctl_retries2(void)
+{
+	return gone_case(GONE_RETRIES2);
 }
 
 struct lossy_ll

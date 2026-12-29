@@ -353,10 +353,17 @@ static int proc_net_unix_read(struct net *net, char *buf, size_t count)
 	return (int)c.off;
 }
 
+#if CONFIG_ENABLE_NETWORKING
+/* Root or CAP_NET_ADMIN writes /proc/sys/net (Linux net_ctl_permissions()). */
+static bool net_ctl_may_write(void)
+{
+	return ir0_current_cred()->euid == ROOT_UID || capable(CAP_NET_ADMIN);
+}
+#endif
+
 /*
  * /proc/sys/net/ipv4/ping_group_range: the groups that may make ping
- * sockets (net/ping.rs). Root or CAP_NET_ADMIN writes it (Linux
- * net_ctl_permissions()).
+ * sockets (net/ping.rs).
  */
 int proc_sys_net_ipv4_ping_group_range_read(char *buf, size_t count)
 {
@@ -374,11 +381,42 @@ int proc_sys_net_ipv4_ping_group_range_write(const char *buf, size_t count)
 #if CONFIG_ENABLE_NETWORKING
 	int err;
 
-	if (ir0_current_cred()->euid != ROOT_UID && !capable(CAP_NET_ADMIN))
+	if (!net_ctl_may_write())
 		return -EACCES;
 	err = ping_group_range_store(buf, count);
 	return err ? err : (int)count;
 #else
+	(void)buf;
+	(void)count;
+	return -ENOENT;
+#endif
+}
+
+/* /proc/sys/net/ipv4/tcp_* (net/tcp.rs). */
+int64_t proc_sys_net_ipv4_tcp_read(void *ctx, char *buf, size_t count, off_t *offset)
+{
+	(void)offset;
+#if CONFIG_ENABLE_NETWORKING
+	return tcp_sysctl_show(buf, count, (unsigned int)(uintptr_t)ctx);
+#else
+	(void)ctx;
+	(void)buf;
+	(void)count;
+	return -ENOENT;
+#endif
+}
+
+int64_t proc_sys_net_ipv4_tcp_write(void *ctx, const char *buf, size_t count)
+{
+#if CONFIG_ENABLE_NETWORKING
+	int err;
+
+	if (!net_ctl_may_write())
+		return -EACCES;
+	err = tcp_sysctl_store(buf, count, (unsigned int)(uintptr_t)ctx);
+	return err ? err : (int64_t)count;
+#else
+	(void)ctx;
 	(void)buf;
 	(void)count;
 	return -ENOENT;

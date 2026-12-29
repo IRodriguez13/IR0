@@ -23,8 +23,10 @@ use crate::errno::{
 };
 use crate::inet::{self, Ip};
 use crate::net::{Bytes, Dev, Net, NetId, NetRef};
-use crate::socket::Waker;
+use crate::socket::{Waker, TCP_SYSCTL_KEEPALIVE_INTVL, TCP_SYSCTL_KEEPALIVE_PROBES, TCP_SYSCTL_KEEPALIVE_TIME, TCP_SYSCTL_RETRIES2};
 use crate::sync::SpinLock;
+use crate::text::Text;
+use core::fmt::Write;
 use output::Outbox;
 use queue::{Ooo, Queue};
 
@@ -45,11 +47,12 @@ const WSCALE: u8 = 2;
 const RTO_INIT: u32 = 1000;
 const RTO_MIN: u32 = 200;
 const RTO_MAX: u32 = 120_000;
-/// Linux tcp_syn_retries 6, tcp_retries2 15, and tcp_orphan_retries(): 8
-/// for a connection that no socket holds.
+/// Linux tcp_syn_retries 6, and tcp_orphan_retries(): 8 for a connection
+/// that no socket holds.
 const SYN_RETRIES: u8 = 6;
-const DATA_RETRIES: u8 = 15;
 const ORPHAN_RETRIES: u8 = 8;
+/// The longest time in seconds that is an int of ms (Linux INT_MAX / HZ).
+const KEEP_MAX_S: u32 = i32::MAX as u32 / 1000;
 /// Linux TCP_TIMEWAIT_LEN and tcp_fin_timeout: 60 s.
 const TIME_WAIT_MS: u32 = 60_000;
 const FIN_TIMEOUT_MS: u32 = 60_000;
@@ -146,12 +149,76 @@ pub struct Tcb {
     keep_at: Option<u32>,
 }
 
-/// TCP_KEEPIDLE and TCP_KEEPINTVL, in ms, and TCP_KEEPCNT.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// TCP_KEEPIDLE and TCP_KEEPINTVL, in seconds, and TCP_KEEPCNT; 0 in a
+/// socket is what its namespace has.
+#[derive(Clone, Copy)]
 pub struct Keep {
     pub idle: u32,
     pub interval: u32,
     pub count: u8,
+}
+
+impl Keep {
+    /// Linux keepalive_time_when(), keepalive_intvl_when(), keepalive_probes().
+    pub fn or(self, net: Keep) -> Keep {
+        let pick = |own: u32, net: u32| if own != 0 { own } else { net };
+        Keep {
+            idle: pick(self.idle, net.idle),
+            interval: pick(self.interval, net.interval),
+            count: if self.count != 0 { self.count } else { net.count },
+        }
+    }
+
+    fn idle_ms(&self) -> u32 {
+        (self.idle * 1000).max(1)
+    }
+
+    fn interval_ms(&self) -> u32 {
+        (self.interval * 1000).max(1)
+    }
+}
+
+/// What /proc/sys/net/ipv4/tcp_* sets for a namespace.
+#[derive(Clone, Copy)]
+pub struct Sysctl {
+    pub keep: Keep,
+    pub retries2: u8,
+}
+
+impl Sysctl {
+    pub const fn new() -> Self {
+        Self { keep: Keep { idle: 7200, interval: 75, count: 9 }, retries2: 15 }
+    }
+}
+
+/// /proc/sys/net/ipv4/tcp_*: `which` is a TCP_SYSCTL_* of <ir0/net.h>.
+pub fn sysctl_show(net: &Net, which: u32, out: &mut Text<'_>) -> Result {
+    let s = *net.tcp.lock();
+    let v = match which {
+        TCP_SYSCTL_KEEPALIVE_TIME => s.keep.idle,
+        TCP_SYSCTL_KEEPALIVE_INTVL => s.keep.interval,
+        TCP_SYSCTL_KEEPALIVE_PROBES => s.keep.count.into(),
+        TCP_SYSCTL_RETRIES2 => s.retries2.into(),
+        _ => return Err(EINVAL),
+    };
+    writeln!(out, "{v}").map_err(|_| EINVAL)
+}
+
+/// Linux proc_dointvec_jiffies() for the times, proc_dou8vec_minmax() for
+/// the counts. The connections see it at their next timer.
+pub fn sysctl_store(net: &Net, which: u32, text: &[u8]) -> Result {
+    let v: u32 = core::str::from_utf8(text).ok().and_then(|t| t.trim().parse().ok()).ok_or(EINVAL)?;
+    let time = if v <= KEEP_MAX_S { Ok(v) } else { Err(EINVAL) };
+    let count = u8::try_from(v).map_err(|_| EINVAL);
+    let mut s = net.tcp.lock();
+    match which {
+        TCP_SYSCTL_KEEPALIVE_TIME => s.keep.idle = time?,
+        TCP_SYSCTL_KEEPALIVE_INTVL => s.keep.interval = time?,
+        TCP_SYSCTL_KEEPALIVE_PROBES => s.keep.count = count?,
+        TCP_SYSCTL_RETRIES2 => s.retries2 = count?,
+        _ => return Err(EINVAL),
+    }
+    Ok(())
 }
 
 struct Listener {
@@ -304,6 +371,11 @@ impl Tcb {
         self.rexmit_at = None;
         self.deadline = None;
         self.keep_at = None;
+    }
+
+    /// Its namespace's, which it holds while it has timers that ask.
+    fn sysctl(&self) -> Sysctl {
+        self.hold.as_ref().map_or(Sysctl::new(), |net| *net.tcp.lock())
     }
 
     /// Only the 4-tuple and the sequence numbers are needed from here on
@@ -730,12 +802,14 @@ pub fn set_keepalive(id: i32, keep: Option<Keep>) {
         return;
     };
     let now = clock::uptime_ms();
+    let net = t.sysctl().keep;
+    let idle = |k: Keep| k.or(net).idle_ms();
     match (t.keep, keep) {
         (_, None) => t.keep_at = None,
         (_, _) if matches!(t.state, State::Closed | State::TimeWait) => {}
-        (None, Some(k)) => t.keep_at = Some(now.wrapping_add(k.idle)),
-        (Some(old), Some(k)) if old.idle != k.idle => {
-            t.keep_at = Some(now.wrapping_add(k.idle.saturating_sub(now.wrapping_sub(t.heard))));
+        (None, Some(k)) => t.keep_at = Some(now.wrapping_add(idle(k))),
+        (Some(old), Some(k)) if idle(old) != idle(k) => {
+            t.keep_at = Some(now.wrapping_add(idle(k).saturating_sub(now.wrapping_sub(t.heard))));
         }
         _ => {}
     }

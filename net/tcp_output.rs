@@ -2,7 +2,7 @@
 //! TCP segments out (Linux tcp_output.c, tcp_timer.c): what the windows
 //! allow, the SYN and FIN, the retransmission timeout and resets.
 
-use super::{seq_le, seq_lt, State, Tcb, DATA_RETRIES, IPPROTO_TCP, ORPHAN_RETRIES, RTO_MAX, RTO_MIN, SYN_RETRIES};
+use super::{seq_le, seq_lt, State, Tcb, IPPROTO_TCP, ORPHAN_RETRIES, RTO_MAX, RTO_MIN, SYN_RETRIES};
 use crate::errno::ETIMEDOUT;
 use crate::inet::{self, Ip};
 use crate::net::{Bytes, Dev, Net, NetRef, PacketBuf, HEADROOM};
@@ -313,7 +313,7 @@ fn give_up(t: &mut Tcb, out: &mut Outbox<'_>) {
 pub fn timeout(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
     t.rexmit_at = None;
     let orphan = !t.owned && t.listener == 0;
-    let limit = if orphan { ORPHAN_RETRIES } else { DATA_RETRIES };
+    let limit = if orphan { ORPHAN_RETRIES } else { t.sysctl().retries2 };
     let waiting = (t.una.wrapping_sub(t.tx_seq) as usize) < t.tx.len();
     if t.una == t.max_sent && !(t.wnd == 0 && waiting) {
         return;
@@ -368,19 +368,21 @@ pub fn keepalive(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
         t.keep_at = None;
         return;
     };
+    let k = k.or(t.sysctl().keep);
+    let idle = k.idle_ms();
     let quiet = now.wrapping_sub(t.heard);
     // What is not acknowledged has a timer of its own.
     let busy = t.una != t.max_sent || t.tx.len() != 0 || !t.synced();
     let next = if busy {
-        k.idle
-    } else if quiet < k.idle {
-        k.idle - quiet
+        idle
+    } else if quiet < idle {
+        idle - quiet
     } else if t.probes >= k.count {
         reset(t, out);
         return give_up(t, out);
     } else {
         probe(t, out);
-        k.interval
+        k.interval_ms()
     };
     t.keep_at = Some(now.wrapping_add(next));
 }

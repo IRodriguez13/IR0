@@ -14,6 +14,7 @@ use crate::ipv6::Route6;
 use crate::net::{Dev, Net, NetId};
 use crate::reassembly;
 use crate::sync::SpinLock;
+use crate::tcp;
 
 pub struct NetState {
     /// The IPv4 addresses. Taken with the routes' lock never held: level
@@ -36,6 +37,8 @@ pub struct NetState {
     pub ip_id: SpinLock<u16>,
     /// net.ipv4.ping_group_range, (low, high): nobody while high < low.
     pub ping_range: SpinLock<(u32, u32)>,
+    /// net.ipv4.tcp_*. A leaf.
+    pub tcp: SpinLock<tcp::Sysctl>,
     /// The IPv6 datagrams that wait for fragments. A leaf.
     pub frags: SpinLock<reassembly::Table>,
     /// The namespaces this one has a number for (IFLA_LINK_NETNSID), each at
@@ -55,6 +58,7 @@ impl NetState {
             solicits: SpinLock::new_leaf(KVec::new()),
             ip_id: SpinLock::new_leaf(1),
             ping_range: SpinLock::new_leaf((1, 0)),
+            tcp: SpinLock::new_leaf(tcp::Sysctl::new()),
             frags: SpinLock::new_leaf(reassembly::Table::new()),
             nsids: SpinLock::new_leaf(KVec::new()),
         }

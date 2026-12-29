@@ -218,6 +218,9 @@ int proc_modules_read(char *buf, size_t count);
 int proc_timer_list_read(char *buf, size_t count);
 int proc_sys_net_ipv4_ping_group_range_read(char *buf, size_t count);
 int proc_sys_net_ipv4_ping_group_range_write(const char *buf, size_t count);
+/* net.ipv4.tcp_*: @ctx is its TCP_SYSCTL_*. */
+int64_t proc_sys_net_ipv4_tcp_read(void *ctx, char *buf, size_t count, off_t *offset);
+int64_t proc_sys_net_ipv4_tcp_write(void *ctx, const char *buf, size_t count);
 int proc_kmsg_read(char *buf, size_t count);
 int proc_swaps_read(char *buf, size_t count);
 int proc_consoles_read(char *buf, size_t count);

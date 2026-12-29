@@ -36,6 +36,12 @@ static inline uint32_t ir0_host_to_be32(uint32_t value)
 #endif
 }
 
+/* Which net.ipv4.tcp_* tcp_sysctl_show() and tcp_sysctl_store() take. */
+#define TCP_SYSCTL_KEEPALIVE_TIME	0U
+#define TCP_SYSCTL_KEEPALIVE_INTVL	1U
+#define TCP_SYSCTL_KEEPALIVE_PROBES	2U
+#define TCP_SYSCTL_RETRIES2		3U
+
 #define htons(n) ir0_host_to_be16((uint16_t)(n))
 #define ntohs(n) ir0_host_to_be16((uint16_t)(n))
 #define htonl(n) ir0_host_to_be32((uint32_t)(n))
@@ -83,6 +89,9 @@ int ip_pnp_show(char *buf, size_t len);
 int ping_group_range_show(char *buf, size_t len);
 /* Set the caller's net.ipv4.ping_group_range from the @len bytes of text at @buf. */
 int ping_group_range_store(const char *buf, size_t len);
+/* The caller's net.ipv4.tcp_* (net/tcp.rs), one TCP_SYSCTL_*: as ping_group_range. */
+int tcp_sysctl_show(char *buf, size_t len, unsigned int which);
+int tcp_sysctl_store(const char *buf, size_t len, unsigned int which);
 
 /*
  * Run every device's ndo_poll_controller: receive without waiting for an

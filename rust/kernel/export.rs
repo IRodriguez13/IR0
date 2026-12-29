@@ -31,14 +31,14 @@ macro_rules! c_fn {
 /// `int name(char *buf, size_t len)`: text, cut to the buffer and ended by a
 /// NUL. Returns its length, or the error of the body.
 macro_rules! c_show {
-    ($($(#[$meta:meta])* fn $name:ident($out:ident) $body:block)+) => {
+    ($($(#[$meta:meta])* fn $name:ident($out:ident $(, $arg:ident: $ty:ty)*) $body:block)+) => {
         $(
             $(#[$meta])*
             #[allow(unsafe_code)]
             #[no_mangle]
-            pub extern "C" fn $name(buf: *mut u8, len: usize) -> i32 {
+            pub extern "C" fn $name(buf: *mut u8, len: usize $(, $arg: $ty)*) -> i32 {
                 #[deny(unsafe_code)]
-                fn show($out: &mut $crate::text::Text) -> $crate::errno::Result $body
+                fn show($out: &mut $crate::text::Text $(, $arg: $ty)*) -> $crate::errno::Result $body
 
                 if buf.is_null() || len == 0 {
                     return $crate::errno::EINVAL.to_c();
@@ -47,7 +47,7 @@ macro_rules! c_show {
                 // call, by the contract of this macro.
                 let buf = unsafe { core::slice::from_raw_parts_mut(buf, len) };
                 let mut text = $crate::text::Text::new(buf);
-                match show(&mut text) {
+                match show(&mut text $(, $arg)*) {
                     Ok(()) => text.len() as i32,
                     Err(err) => err.to_c(),
                 }
@@ -85,21 +85,21 @@ macro_rules! c_read {
 
 /// `int name(const char *buf, size_t len)`: the body reads `data`.
 macro_rules! c_store {
-    ($($(#[$meta:meta])* fn $name:ident($data:ident) $body:block)+) => {
+    ($($(#[$meta:meta])* fn $name:ident($data:ident $(, $arg:ident: $ty:ty)*) $body:block)+) => {
         $(
             $(#[$meta])*
             #[allow(unsafe_code)]
             #[no_mangle]
-            pub extern "C" fn $name(buf: *const u8, len: usize) -> i32 {
+            pub extern "C" fn $name(buf: *const u8, len: usize $(, $arg: $ty)*) -> i32 {
                 #[deny(unsafe_code)]
-                fn store($data: &[u8]) -> $crate::errno::Result $body
+                fn store($data: &[u8] $(, $arg: $ty)*) -> $crate::errno::Result $body
 
                 if buf.is_null() {
                     return $crate::errno::EINVAL.to_c();
                 }
                 // SAFETY: the C caller owns len readable bytes at buf for the
                 // call, by the contract of this macro.
-                $crate::errno::to_c(store(unsafe { core::slice::from_raw_parts(buf, len) }))
+                $crate::errno::to_c(store(unsafe { core::slice::from_raw_parts(buf, len) } $(, $arg)*))
             }
         )+
     };
