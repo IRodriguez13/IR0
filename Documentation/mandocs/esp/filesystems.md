@@ -27,7 +27,7 @@ Ver IR0-vfs para el diagrama del router en dos etapas.
 | Backend | Router | Almacenamiento | Archivo clave |
 |---------|--------|----------------|---------------|
 | minix | Montaje VFS | Dispositivo de bloque (ATA/AHCI) | `fs/minix/super.c` |
-| fat16 | Montaje VFS | Dispositivo de bloque | `fs/fat16/super.c` |
+| vfat | Montaje VFS | Dispositivo de bloque | `fs/fat/` (Rust) |
 | ext2 | Montaje VFS (RO) | Dispositivo de bloque | backend EXT2 |
 | tmpfs | Montaje VFS | Árbol inode RAM | `fs/tmpfs/` |
 | 9p hostshare | Montaje VFS | Dir host virtio-9p QEMU | `fs/9p/super.c`, `drivers/virtio/virtio_9p.c` |

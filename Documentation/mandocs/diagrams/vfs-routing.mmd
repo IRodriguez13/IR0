@@ -26,7 +26,7 @@ flowchart TD
   subgraph backends [Mounted backends]
     MINIX[minix block-backed]
     TMPFS[tmpfs in-memory]
-    OTHER[simplefs fat16 optional]
+    OTHER[simplefs vfat optional]
   end
 
   APP --> OPEN

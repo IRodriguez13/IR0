@@ -64,7 +64,7 @@ dispositivo son inodos del filesystem que los guarda.
 - `tmpfs` — árbol en RAM (`fs/tmpfs/`, alias `ramfs`)
 - `minix` — MINIX v1, solo en el disco raíz (`fs/minix/`, legacy)
 - `simplefs` — almacén plano en RAM (`fs/simplefs/`)
-- `fat16` — FAT16 en un dispositivo de bloque o partición (`fs/fat16/`)
+- `vfat` — FAT12/16/32 en un dispositivo de bloque o partición (`fs/fat/`, Rust)
 - `ext2` — ext2 en un dispositivo de bloque (`fs/ext2/`), la raíz por defecto
 - `9p` — virtio-9p hostshare (`fs/9p/super.c`)
 

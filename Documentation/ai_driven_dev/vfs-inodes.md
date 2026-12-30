@@ -176,8 +176,9 @@ globals are rows of `tests/tools/smp_entry_gate/global_state.tsv` (SMP-0).
 - **B (dentries):** `struct super_block` per mount (done; umount of a
   busy filesystem is `EBUSY`); ext2 and simplefs get `iops` (done).
   FAT16 and 9p keep per-file backend state in `i_private`
-  (`s_op->open_inode`/`free_inode`): FAT16 its directory slot (st_ino is
-  the slot, Linux i_pos), 9p a fid (st_ino is the folded qid.path). The
+  (`s_op->open_inode`/`free_inode`): vfat the place of its entry and
+  its clusters (st_ino is the slot, or a spare number when a file that moved
+  has it), 9p a fid (st_ino is the folded qid.path). The
   path-named inode is gone (done): a pseudo-filesystem file has no inode
   until stage D. Every inode filesystem has `lookup`, the dentry cache
   exists and namei walks dentries (done). Proof: conformance

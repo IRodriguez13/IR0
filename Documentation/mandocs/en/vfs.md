@@ -65,7 +65,7 @@ nodes are inodes of the filesystem that holds them.
 - `tmpfs` — in-memory tree (`fs/tmpfs/`, alias `ramfs`)
 - `minix` — MINIX v1 on the root disk only (`fs/minix/`, legacy)
 - `simplefs` — in-memory flat store (`fs/simplefs/`)
-- `fat16` — FAT16 on a block device or partition (`fs/fat16/`)
+- `vfat` — FAT12/16/32 on a block device or partition (`fs/fat/`, Rust)
 - `ext2` — ext2 on a block device (`fs/ext2/`), the default root
 - `9p` — virtio-9p hostshare (`fs/9p/super.c`)
 

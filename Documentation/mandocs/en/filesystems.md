@@ -26,7 +26,7 @@ See IR0-vfs for the two-stage router diagram.
 | Backend | Router | Storage | Key file |
 |---------|--------|---------|----------|
 | minix | VFS mount | Block device (ATA/AHCI) | `fs/minix/super.c` |
-| fat16 | VFS mount | Block device | `fs/fat16/super.c` |
+| vfat | VFS mount | Block device | `fs/fat/` (Rust) |
 | ext2 | VFS mount (RO) | Block device | EXT2 backend |
 | tmpfs | VFS mount | RAM inode tree | `fs/tmpfs/` |
 | 9p hostshare | VFS mount | QEMU virtio-9p host dir | `fs/9p/super.c`, `drivers/virtio/virtio_9p.c` |

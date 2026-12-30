@@ -2,7 +2,7 @@
 
 > **Last verified:** 2026-10-18  
 > **Source of truth:** `fs/vfs_namei.c`, `fs/vfs_mount.c`, `fs/filesystems.c`,
-> `scripts/make/fs.mk`, `fs/tmpfs/`, `fs/minix/`, `fs/simplefs/`, `fs/fat16/`,
+> `scripts/make/fs.mk`, `fs/tmpfs/`, `fs/minix/`, `fs/simplefs/`, `fs/fat/`,
 > `fs/ext2/`, `fs/9p/`, `drivers/storage/ata/`, `includes/ir0/blockdev.h`,
 > [`BACKLOG_REMAINING.md`](BACKLOG_REMAINING.md)
 
@@ -16,7 +16,7 @@ provide concrete operations.
    operations (`vfs_namei.c`); inode and dentry caches (`inode.c`,
    `dcache.c`).
 2. Backend filesystems, one directory each (`fs/<name>/`):
-   - on a block device: `minix`, **FAT16** (`fs/fat16/`), **EXT2**
+   - on a block device: `minix`, **vfat** (`fs/fat/`, Rust), **EXT2**
    - in-memory: `tmpfs` (also `ramfs`), `simplefs`
    - host share: `9p` (`fs/9p/`)
    - pseudo: `procfs`, `devfs`, `sysfs`, **`/heart`** (`fs/heartfs.c`)
@@ -53,8 +53,8 @@ Design and migration stages: [`ai_driven_dev/vfs-inodes.md`](ai_driven_dev/vfs-i
   (super_block, inode number). `vfs_open()` pins the inode of a regular file;
   read, write, `fstat`, `ftruncate` and `mmap` of an open file go through it.
 - A backend that fills `struct inode_operations` is addressed
-  by inode number: MINIX, tmpfs, ext2, simplefs, FAT16 (number = the
-  directory slot) and 9p (number = folded qid; the inode holds a fid in
+  by inode number: MINIX, tmpfs, ext2, simplefs, vfat (number = the
+  directory slot, unless a file in use has it) and 9p (number = folded qid; the inode holds a fid in
   `i_private`, filled by `s_op->open_inode`). Its unlink calls
   `inode_orphan()`; a file still held keeps its blocks until `s_op->evict_inode`
   at the last `iput()`, so an unlinked or renamed-over open file stays
@@ -116,9 +116,13 @@ Design and migration stages: [`ai_driven_dev/vfs-inodes.md`](ai_driven_dev/vfs-i
 - `/heart`: IR0 facade reexporting proc/sys + kernel meta + embedded sources.
 - `tmpfs`: volatile files and directories with uid/gid and umask behavior.
 - `minix`: disk-backed baseline filesystem (rw path audited via vfs-write bundle).
-- `fat16`: FAT16 on any registered block device or partition (ktest
-  `fat16_mount_any_block_device`) + write path audited
-  (`linux-abi-audit-vfs-write-fat`). There is no in-memory FAT16.
+- `vfat`: FAT12, FAT16 and FAT32 with long names on any registered block
+  device or partition, in Rust (`fs/fat/` over `rust/kernel/fs.rs`, the trait
+  for any filesystem in Rust). Judged by `fsck.fat` and `mcopy` over images on
+  the host (`tests/host/test_rust_fat.py`, damaged ones too) and by the
+  `fs_vfat_*` conformance cases. A whole disk is mounted only if it has a FAT
+  of its own: name the partition (`/dev/sda1`), as in Linux. The short alias
+  of a long name (`LONGFI~1`) finds nothing.
 - `simplefs`: in-memory flat store named by the mount source (any string).
 - `ext2`: read-only mount smoke (`smoke-ext2-mount`).
 - GPT partition probe: `smoke-gpt-partition`.

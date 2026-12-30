@@ -229,7 +229,7 @@ See version matrix in [`STABLE.md`](STABLE.md). Open Future: [`BACKLOG_REMAINING
 
 ### FAT / block storage
 
-- **0.0.1:** MINIX root, `/dev/hda` read, FAT16 read-only MVP on block (`fs/fat16/super.c`).
+- **0.0.1:** MINIX root, `/dev/hda` read, FAT16 read-only MVP on block (`fs/fat/`).
 - FAT16 mounts only block devices (any registered name or partition); the
   virtual `fat0` mount on the simplefs engine is gone.
 - **Next:** FAT write path, EXT2 read-only, AHCI.
