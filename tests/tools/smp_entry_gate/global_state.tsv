@@ -303,7 +303,6 @@ fs/exec_vdso.c	vvar_frame	26
 fs/exec_vdso.c	vvar_mapping	28
 fs/exec_vdso.c	vdso_mapping	33
 fs/ext2/super.c	ext2_fs_type	274
-fs/fat16/super.c	fat16_fs_type	214
 fs/fs_struct.c	fs_struct_lock	31
 fs/heartfs/heartfs.c	g_heart_version_buf	71
 fs/heartfs/heartfs.c	g_heart_build_buf	72

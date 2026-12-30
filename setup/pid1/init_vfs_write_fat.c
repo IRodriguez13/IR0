@@ -359,7 +359,7 @@ int main(void)
 		(void)write(1, "FAT_VFS_WRITE_MKDIR_FAIL\n", 25);
 		return 2;
 	}
-	if (mount("/dev/hdb", "/tmp", "fat16", 0, NULL) != 0)
+	if (mount("/dev/hdb", "/tmp", "vfat", 0, NULL) != 0)
 	{
 		char msg[64];
 		int n = snprintf(msg, sizeof(msg),

@@ -71,7 +71,7 @@ int main(void)
 		return 2;
 	}
 
-	if (mount(FAT_DEVICE, MOUNT_POINT, "fat16", 0, NULL) != 0)
+	if (mount(FAT_DEVICE, MOUNT_POINT, "vfat", 0, NULL) != 0)
 	{
 		fail_step("mount", errno);
 		return 3;

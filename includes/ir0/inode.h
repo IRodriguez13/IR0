@@ -146,12 +146,6 @@ struct inode *iget(struct super_block *sb, struct inode *dir, const char *name,
 /* The root directory of @sb, with one more reference, or NULL. */
 struct inode *iget_root(struct super_block *sb);
 /*
- * The file cached as number @from of @sb, if any, is number @to now: a
- * filesystem that numbers a file by where its entry is moved it. Under the
- * s_ops_lock, which keeps the returned inode alive until it is released.
- */
-struct inode *inode_renumber(struct super_block *sb, ino_t from, ino_t to);
-/*
  * May @cred search the directory @dir? That anyone may, on a filesystem that
  * changes its attributes only through this one's calls, stays known.
  */

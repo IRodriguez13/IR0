@@ -1002,7 +1002,7 @@ int fs_simplefs_unlink_open_file(void)
 	return CONF_PASS;
 }
 
-/* FAT16 keeps an unlinked open file (its chain) until the last close. */
+/* FAT keeps an unlinked open file (its chain) until the last close. */
 int fs_fat_unlink_open_file(void)
 {
 	struct stat st;
@@ -1011,7 +1011,7 @@ int fs_fat_unlink_open_file(void)
 	int r;
 
 	/* hdc is the CD-ROM on the x86 guest, so the disk may be hdd. */
-	r = conf_mount_scratch(fat_scratch, "fat16", "vfat");
+	r = conf_mount_scratch(fat_scratch, "vfat", "vfat");
 	if (r != 0)
 		return r;
 	OK(fd, conf_creat("t/f", hello));
@@ -3314,7 +3314,7 @@ static int fat_holds(const char *path, const char *want, long len)
 }
 
 /*
- * rename(2) on FAT16 moves the file, it does not copy it: one that is open
+ * rename(2) on FAT moves the file, it does not copy it: one that is open
  * goes along, within a directory and to another, and so does a directory
  * with what it holds. FAT has no hard links.
  */
@@ -3324,7 +3324,7 @@ int fs_fat_rename(void)
 	long fd;
 	int r;
 
-	r = conf_mount_scratch(fat_scratch, "fat16", "vfat");
+	r = conf_mount_scratch(fat_scratch, "vfat", "vfat");
 	if (r != 0)
 		return r;
 	OK(fd, conf_creat("t/ra", "one"));
@@ -3350,12 +3350,12 @@ int fs_fat_rename(void)
 	return CONF_PASS;
 }
 
-/* FAT16 stores no FIFO, device or symlink: mknod and symlink are EPERM. */
+/* FAT stores no FIFO, device or symlink: mknod and symlink are EPERM. */
 int fs_fat_mknod_eperm(void)
 {
 	int r;
 
-	r = conf_mount_scratch(fat_scratch, "fat16", "vfat");
+	r = conf_mount_scratch(fat_scratch, "vfat", "vfat");
 	if (r != 0)
 		return r;
 	EXPECT_ERR(S4(SYS_mknodat, AT_FDCWD, "t/p", S_IFIFO | 0644, 0), EPERM);
@@ -4491,7 +4491,7 @@ int fs_rename_replaces(void)
 		EXPECT(S2(SYS_umount2, "t", 0), 0);
 	}
 	(void)S3(SYS_unlinkat, AT_FDCWD, "t", AT_REMOVEDIR);
-	if (conf_mount_scratch(fat_scratch, "fat16", "vfat") == 0)
+	if (conf_mount_scratch(fat_scratch, "vfat", "vfat") == 0)
 	{
 		r = rename_replaces_in(0);
 		if (r != CONF_PASS)

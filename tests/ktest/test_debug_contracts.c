@@ -482,7 +482,6 @@ void ktest_proc_filesystems_contract(void)
 		"nodev\tdevpts\n"
 		"\tminix\n"
 		"nodev\tsimplefs\n"
-		"\tfat16\n"
 		"\tvfat\n"
 		"\text2\n"
 		"nodev\t9p\n"
@@ -682,7 +681,7 @@ void ktest_mount_multi_fs_contract(void)
 	KASSERT(ms == 0 || ms == -EBUSY);
 	const char *fat_src = ktest_fat16_source();
 	KASSERT(fat_src != NULL);
-	int64_t mf = sys_mount(fat_src, "/mnt/fat", "fat16", 0, NULL);
+	int64_t mf = sys_mount(fat_src, "/mnt/fat", "vfat", 0, NULL);
 	KASSERT(mf == 0 || mf == -EBUSY);
 
 	int64_t sfd = sys_open("/mnt/simple/s1.txt",
@@ -726,7 +725,7 @@ void ktest_mount_multi_fs_contract(void)
 	sys_close((int)mfd);
 	KASSERT_GT(rn, 0);
 	KASSERT(contains_text(mounts, "/mnt/simple simplefs"));
-	KASSERT(contains_text(mounts, "/mnt/fat fat16"));
+	KASSERT(contains_text(mounts, "/mnt/fat vfat"));
 
 	KTEST_END();
 }
@@ -754,18 +753,18 @@ void ktest_mount_umount_remount_contract(void)
 
 	const char *fat_src = ktest_fat16_source();
 	KASSERT(fat_src != NULL);
-	int64_t mf1 = sys_mount(fat_src, "/mnt/umfat", "fat16", 0, NULL);
+	int64_t mf1 = sys_mount(fat_src, "/mnt/umfat", "vfat", 0, NULL);
 	if (mf1 == -EBUSY)
 	{
 		(void)sys_umount("/mnt/umfat", 0);
-		mf1 = sys_mount(fat_src, "/mnt/umfat", "fat16", 0, NULL);
+		mf1 = sys_mount(fat_src, "/mnt/umfat", "vfat", 0, NULL);
 	}
 	KASSERT_EQ(mf1, 0);
 
 	int64_t uf = sys_umount("/mnt/umfat", 0);
 	KASSERT_EQ(uf, 0);
 
-	int64_t mf2 = sys_mount(fat_src, "/mnt/umfat", "fat16", 0, NULL);
+	int64_t mf2 = sys_mount(fat_src, "/mnt/umfat", "vfat", 0, NULL);
 	KASSERT_EQ(mf2, 0);
 
 	/* Linux mount(2) remount via MS_REMOUNT|MS_RDONLY (flags arg). */

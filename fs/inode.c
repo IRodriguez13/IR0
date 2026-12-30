@@ -380,26 +380,6 @@ struct inode *inode_orphan(struct super_block *sb, ino_t ino)
 	return inode;
 }
 
-struct inode *inode_renumber(struct super_block *sb, ino_t from, ino_t to)
-{
-	struct inode *inode;
-	struct inode **slot;
-	unsigned long flags;
-
-	flags = ir0_spin_lock_irqsave(&icache_lock);
-	inode = icache_find(sb, from);
-	if (inode)
-	{
-		icache_unhash(inode);
-		inode->i_ino = to;
-		slot = &icache[icache_bucket(sb, to)];
-		inode->i_next = *slot;
-		*slot = inode;
-	}
-	ir0_spin_unlock_irqrestore(&icache_lock, flags);
-	return inode;
-}
-
 void inode_state_change(struct inode *inode, unsigned int set,
 			unsigned int clear)
 {

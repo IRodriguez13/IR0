@@ -257,14 +257,6 @@ menu "Filesystems"
           Compile a minimal low-complexity filesystem backend intended for
           mount coexistence and scaling validation.
 
-    config ENABLE_FS_FAT16
-        bool "FAT16 filesystem on block devices"
-        default y
-        help
-          FAT16 volumes on a registered block device or one of its
-          partitions (/dev/hdb, /dev/hda1, /dev/vdb, ...). The mount source
-          must be a block device, as in Linux.
-
     config ENABLE_FS_VFAT
         bool "FAT filesystem (USB sticks, memory cards, EFI partitions)"
         default y

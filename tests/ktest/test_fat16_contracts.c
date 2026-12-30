@@ -178,7 +178,7 @@ void ktest_fat16_mount_any_block_device(void)
 	KASSERT(mk == 0 || mk == -EEXIST);
 	KASSERT_EQ(vfs_stat("/mnt/ktfat", &st), 0);
 
-	KASSERT_EQ(sys_mount(src, "/mnt/ktfat", "fat16", 0, NULL), 0);
+	KASSERT_EQ(sys_mount(src, "/mnt/ktfat", "vfat", 0, NULL), 0);
 	KASSERT_EQ(ktfat_read_file("/mnt/ktfat/HELLO.TXT", buf, sizeof(buf)),
 		   (int64_t)strlen(KTFAT_HELLO));
 	KASSERT(strcmp(buf, KTFAT_HELLO) == 0);
@@ -190,7 +190,7 @@ void ktest_fat16_mount_any_block_device(void)
 	sys_close((int)fd);
 
 	KASSERT_EQ(sys_umount("/mnt/ktfat", 0), 0);
-	KASSERT_EQ(sys_mount(src, "/mnt/ktfat", "fat16", 0, NULL), 0);
+	KASSERT_EQ(sys_mount(src, "/mnt/ktfat", "vfat", 0, NULL), 0);
 	KASSERT_EQ(ktfat_read_file("/mnt/ktfat/NEW.TXT", buf, sizeof(buf)),
 		   (int64_t)strlen(msg));
 	KASSERT(strcmp(buf, msg) == 0);
@@ -213,7 +213,7 @@ void ktest_fsync_tells_disk_error(void)
 	KTEST_BEGIN("fsync_tells_disk_error");
 	(void)vfs_mkdir(NULL, "/mnt", 0755);
 	(void)vfs_mkdir(NULL, "/mnt/ktfat", 0755);
-	KASSERT_EQ(sys_mount(ktest_fat16_source(), "/mnt/ktfat", "fat16", 0, NULL), 0);
+	KASSERT_EQ(sys_mount(ktest_fat16_source(), "/mnt/ktfat", "vfat", 0, NULL), 0);
 	fd[0] = sys_open("/mnt/ktfat/ERR.TXT", KTEST_O_CREAT | KTEST_O_RDWR, 0644);
 	fd[1] = sys_open("/mnt/ktfat/HELLO.TXT", KTEST_O_RDWR, 0);
 	KASSERT_GE(fd[0], 0);
@@ -254,10 +254,10 @@ void ktest_fat16_mount_needs_block_device(void)
 	mk = vfs_mkdir(NULL, "/mnt/fatsrc", 0755);
 	KASSERT(mk == 0 || mk == -EEXIST);
 
-	KASSERT_EQ(sys_mount("/dev/fat0", "/mnt/fatsrc", "fat16", 0, NULL),
+	KASSERT_EQ(sys_mount("/dev/fat0", "/mnt/fatsrc", "vfat", 0, NULL),
 		   -ENOENT);
-	KASSERT_EQ(sys_mount("none", "/mnt/fatsrc", "fat16", 0, NULL), -ENOENT);
-	KASSERT_EQ(sys_mount("/dev/null", "/mnt/fatsrc", "fat16", 0, NULL),
+	KASSERT_EQ(sys_mount("none", "/mnt/fatsrc", "vfat", 0, NULL), -ENOENT);
+	KASSERT_EQ(sys_mount("/dev/null", "/mnt/fatsrc", "vfat", 0, NULL),
 		   -ENOTBLK);
 
 	KTEST_END();

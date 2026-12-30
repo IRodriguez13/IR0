@@ -520,3 +520,4 @@ process_files_clone copy_files()
 vfs_fs_op_acquire namespace_lock(), or sb_ops_begin() around the calls of a filesystem
 vfs_fs_op_release namespace_unlock() or sb_ops_end()
 vfs_op_begin namespace_begin()
+inode_renumber a number that the filesystem keeps for the file (fs/fat/inode.rs)
