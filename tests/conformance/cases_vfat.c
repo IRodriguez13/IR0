@@ -23,6 +23,9 @@
 #define DOTS_SLOT 32
 #define PATTERN_LEN 4096
 #define MANY 90
+#define CROWD 6
+#define CROWD_MS 400
+#define CROWD_TURNS 8
 
 struct shape
 {
@@ -522,6 +525,90 @@ int fs_vfat_rename(void)
 	if (!disk)
 		return CONF_TCONF;
 	EACH_SHAPE(disk, rename_on);
+	return CONF_PASS;
+}
+
+/* One of several at work on the same volume: its files are as it left them. */
+static int crowd_member(int who, long until)
+{
+	char path[48];
+	char other[48];
+	int turn = 0;
+	long fd;
+
+	while (rt_now_ms() < until || turn < CROWD_TURNS)
+	{
+		int seed = who * 16 + turn;
+
+		path[0] = '\0';
+		rt_cat(path, sizeof(path), "t/common/a file of the crowd ");
+		rt_catn(path, sizeof(path), who);
+		other[0] = '\0';
+		rt_cat(other, sizeof(other), turn & 1 ? "t/moved to " : "t/common/moved to ");
+		rt_catn(other, sizeof(other), who);
+		fill_pattern(seed);
+		fd = conf_creat(path, 0);
+		if (fd < 0 || S3(SYS_write, fd, pattern, PATTERN_LEN) != PATTERN_LEN ||
+		    S4(SYS_renameat, AT_FDCWD, path, AT_FDCWD, other) != 0)
+			return 1;
+		if (S4(SYS_pwrite64, fd, pattern, PATTERN_LEN, PATTERN_LEN) !=
+			    PATTERN_LEN || (turn % 4 == 0 && S1(SYS_fsync, fd) != 0) ||
+		    S1(SYS_close, fd) != 0)
+			return 2;
+		fd = S4(SYS_openat, AT_FDCWD, other, O_RDONLY, 0);
+		if (fd < 0 || !is_pattern(fd, 0, seed) ||
+		    !is_pattern(fd, PATTERN_LEN, seed) ||
+		    listed("t/common", "never there") != 0)
+			return 3;
+		if (S3(SYS_unlinkat, AT_FDCWD, other, 0) != 0 ||
+		    !is_pattern(fd, 0, seed) || S1(SYS_close, fd) != 0)
+			return 4;
+		turn++;
+	}
+	return 0;
+}
+
+static int crowd_on(const char *disk, const struct shape *s)
+{
+	long before = free_blocks();
+	long pid[CROWD];
+	int status;
+	int bad = 0;
+	int i;
+
+	(void)s;
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t/common", 0755), 0);
+	for (i = 0; i < CROWD; i++)
+	{
+		pid[i] = rt_fork();
+		if (pid[i] == 0)
+			rt_exit(crowd_member(i, rt_now_ms() + CROWD_MS));
+	}
+	for (i = 0; i < CROWD; i++)
+	{
+		status = -1;
+		if (pid[i] < 0 || rt_wait(pid[i], &status, 0) != pid[i] || status != 0)
+		{
+			rt_diag("status", status);
+			bad++;
+		}
+	}
+	EXPECT(bad, 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/common", AT_REMOVEDIR), 0);
+	EXPECT(free_blocks(), before);
+	EXPECT(again(disk), 0);
+	EXPECT(free_blocks(), before);
+	return CONF_PASS;
+}
+
+/* Several write, rename and remove at once, and no cluster is lost. */
+int fs_vfat_crowd(void)
+{
+	const char *disk = fat_disk();
+
+	if (!disk)
+		return CONF_TCONF;
+	EACH_SHAPE(disk, crowd_on);
 	return CONF_PASS;
 }
 

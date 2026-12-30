@@ -1018,3 +1018,4 @@ fs_vfat_data 1000
 fs_vfat_rename 1000
 fs_vfat_attributes 1000
 fs_vfat_damaged 1000
+fs_vfat_crowd 2000
