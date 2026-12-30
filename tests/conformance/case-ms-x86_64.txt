@@ -1010,3 +1010,4 @@ fs_vfat_crowd 2000
 ptrace_exit_tracer_first 208
 ptrace_init_exit 111
 ptrace_thread_exit 105
+proc_sigchld_autoreap 54

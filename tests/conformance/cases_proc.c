@@ -22,6 +22,8 @@
 
 /* include/uapi/linux/sched.h */
 #define CONF_CLONE_FILES 0x00000400UL
+/* <asm-generic/signal-defs.h> */
+#define CONF_SA_NOCLDWAIT 2UL
 #define WAIT_MS 5000L
 #define FAR_PID 0x3ffffff0L
 /* Linux uapi/linux/sched.h: VM, FS, FILES, SIGHAND, THREAD. */
@@ -1589,6 +1591,73 @@ int sig_sigchld_on_exit(void)
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	EXPECT(g_hits, 1);
 	EXPECT(g_last_sig, SIGCHLD);
+	return CONF_PASS;
+}
+
+/* No child of this process is left to wait for, nor was one of @pid. */
+static int left_nothing(long pid)
+{
+	int status = 0;
+
+	return pid > 0 && rt_wait(-1, &status, 0) == -ECHILD &&
+	       S2(SYS_kill, pid, 0) == -ESRCH;
+}
+
+static int vfork_exits(void *arg)
+{
+	(void)arg;
+	return 0;
+}
+
+static int ignores_children(void)
+{
+	static char stack[8192] __attribute__((aligned(16)));
+	int status = 0;
+	long pid;
+
+	if (rt_sigaction(SIGCHLD, SIG_IGN, 0, 0) != 0)
+		return 1;
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		/* It ends in the wait of its parent, which that ends. */
+		rt_sleep_ms(50);
+		rt_exit(0);
+	}
+	if (!left_nothing(pid))
+		return 2;
+	/* vfork(2), and posix_spawn(3) by it, still return at its end. */
+	if (!left_nothing(rt_clone_fn(VFORK_FLAGS | SIGCHLD, stack + sizeof(stack),
+				      vfork_exits, 0)))
+		return 7;
+	if (rt_sigaction(SIGCHLD, on_signal, CONF_SA_NOCLDWAIT, 0) != 0)
+		return 3;
+	pid = spawn_exit(0);
+	while (pid > 0 && g_hits == 0)
+		rt_sleep_ms(1);
+	if (!left_nothing(pid) || g_hits != 1)
+		return 4;
+	/* One that stops being ignored is there to be waited for. */
+	if (rt_sigaction(SIGCHLD, SIG_DFL, 0, 0) != 0)
+		return 5;
+	pid = spawn_exit(3);
+	return pid > 0 && rt_wait(pid, &status, 0) == pid && status == 3 << 8 ? 0 : 6;
+}
+
+/*
+ * sigaction(2): the children of a process that ignores SIGCHLD, or has
+ * SA_NOCLDWAIT, leave no zombies; a wait is ECHILD once all of them ended.
+ */
+int proc_sigchld_autoreap(void)
+{
+	int status = 0;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(ignores_children());
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
 	return CONF_PASS;
 }
 

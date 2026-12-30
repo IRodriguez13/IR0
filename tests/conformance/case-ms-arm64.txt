@@ -1008,3 +1008,4 @@ fs_vfat_damaged 1000
 fs_vfat_crowd 2000
 ptrace_exit_tracer_first 218
 ptrace_init_exit 122
+proc_sigchld_autoreap 66

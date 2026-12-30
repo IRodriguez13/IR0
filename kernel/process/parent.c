@@ -65,12 +65,15 @@ static void child_sigchld_info(siginfo_t *info, const process_t *child,
 /*
  * Tell @parent that its child @child exited: SIGCHLD with how it ended,
  * and wake the threads of it that wait for @child (Linux
- * do_notify_parent()).
+ * do_notify_parent()). 1 if nobody has to collect it: the parent does not
+ * care, and its waits look again at the children it has left.
  */
-static void process_notify_parent(process_t *parent, process_t *child)
+static int process_notify_parent(process_t *parent, process_t *child)
 {
+	const int autoreap = !ptrace_tracer(child) && sigchld_autoreaps(parent);
 	int word = process_child_wait_status_word(child);
 	siginfo_t info;
+	process_t *t;
 
 	if (WIFEXITED(word))
 		child_sigchld_info(&info, child, parent, CLD_EXITED,
@@ -81,6 +84,12 @@ static void process_notify_parent(process_t *parent, process_t *child)
 				   WTERMSIG(word));
 	(void)send_signal_locked(SIGCHLD, &info, parent, 1);
 	process_wait_wake_blocked_parent(parent, child);
+	for (t = autoreap ? process_list : NULL; t; t = t->next)
+	{
+		if (t->tgid == parent->tgid && process_wait_blocked(t))
+			wake_up_process(t);
+	}
+	return autoreap;
 }
 
 void do_notify_parent_cldstop(process_t *leader, int why)
@@ -179,8 +188,12 @@ process_t *process_reparent_children(process_t *dying)
 		child->ppid = reaper ? reaper->tgid : 0;
 		child->parent_tid = child->ppid;
 		/* A subreaper reaps the zombies it adopts (reparent_leader()). */
-		if (ended)
-			process_notify_parent(reaper, child);
+		if (ended && reaper && process_notify_parent(reaper, child))
+		{
+			process_unlink(child);
+			child->next = released;
+			released = child;
+		}
 	}
 	return released;
 }
@@ -198,16 +211,16 @@ int process_notify_tracer_of_exit(process_t *p)
 		ptrace_unlink(p, 0);
 		return 0;
 	}
-	process_notify_parent(tracer, p);
+	(void)process_notify_parent(tracer, p);
 	return 1;
 }
 
-void process_notify_parent_of_exit(process_t *dying)
+int process_notify_parent_of_exit(process_t *dying)
 {
 	process_t *parent;
 
 	if (dying->ppid <= 0)
-		return;
+		return 0;
 	parent = find_task_by_pid(dying->ppid);
 	if (!parent || process_group_dead(parent))
 	{
@@ -216,7 +229,7 @@ void process_notify_parent_of_exit(process_t *dying)
 		parent = find_task_by_pid(1);
 	}
 	if (parent)
-		process_notify_parent(parent, dying);
-	else
-		dying->ppid = 0;
+		return process_notify_parent(parent, dying);
+	dying->ppid = 0;
+	return 0;
 }

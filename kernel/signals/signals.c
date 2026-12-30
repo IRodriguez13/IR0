@@ -854,6 +854,17 @@ static process_t *signal_live_thread(const process_t *t)
 	return NULL;
 }
 
+int sigchld_autoreaps(const process_t *parent)
+{
+	const process_t *t = signal_live_thread(parent);
+	const struct k_sigaction *ka;
+
+	if (!t || !t->sighand)
+		return 0;
+	ka = &t->sighand->action[SIGCHLD];
+	return ka->handler == SIG_IGN || (ka->flags & SA_NOCLDWAIT);
+}
+
 static void signal_group_continue(process_t *t);
 
 /* Drop @mask from every thread of @t's group. Registry lock held. */

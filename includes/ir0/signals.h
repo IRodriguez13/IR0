@@ -511,6 +511,11 @@ void signal_delay_for_forks(const process_t *leader, int sig);
  * when no thread is left to wait for. Registry lock held.
  */
 void signal_group_stop_check(process_t *t);
+/*
+ * The children of @parent leave nothing to wait for: it ignores SIGCHLD, or has
+ * SA_NOCLDWAIT (sigaction(2)). Registry lock held.
+ */
+int sigchld_autoreaps(const process_t *parent);
 
 /* A siginfo_t in user memory, of the ABI of the system call. 0 or -EFAULT. */
 int copy_siginfo_to_user(siginfo_t *to, const siginfo_t *from);

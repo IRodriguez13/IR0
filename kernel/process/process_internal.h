@@ -73,7 +73,8 @@ int process_unlink(process_t *target);
 void process_link(process_t *process);
 /* Returns the zombies it took off the list, for the caller to put. */
 process_t *process_reparent_children(process_t *dying);
-void process_notify_parent_of_exit(process_t *dying);
+/* 1 if the parent leaves nothing to collect. */
+int process_notify_parent_of_exit(process_t *dying);
 /* 0 if zombie @p has no tracer, that hears of its end before anyone else. */
 int process_notify_tracer_of_exit(process_t *p);
 process_t *process_exit_report(process_t *p, process_t *released);

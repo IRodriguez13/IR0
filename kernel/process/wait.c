@@ -155,8 +155,13 @@ process_t *process_exit_report(process_t *p, process_t *released)
 	{
 		if (leader != p)
 			wake_up(&leader->wait_pidfd);
-		if (!process_notify_tracer_of_exit(leader))
-			process_notify_parent_of_exit(leader);
+		if (!process_notify_tracer_of_exit(leader) &&
+		    process_notify_parent_of_exit(leader) &&
+		    process_release_locked(leader) == 0)
+		{
+			leader->next = released;
+			released = leader;
+		}
 	}
 	return released;
 }
