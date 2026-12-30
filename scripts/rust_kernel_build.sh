@@ -26,6 +26,9 @@ fi
 if [ "${CONFIG_ENABLE_STORAGE_ATA_BLOCK:-n}" != n ] && [ "$ARCH" = x86-64 ]; then
 	cfg="$cfg --cfg ir0_ata"
 fi
+if [ "${CONFIG_ENABLE_FS_VFAT:-n}" != n ]; then
+	cfg="$cfg --cfg ir0_vfat"
+fi
 if [ "${CONFIG_ENABLE_SOUND:-n}" != n ]; then
 	cfg="$cfg --cfg ir0_sound"
 fi

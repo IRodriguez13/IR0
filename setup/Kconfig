@@ -265,6 +265,13 @@ menu "Filesystems"
           partitions (/dev/hdb, /dev/hda1, /dev/vdb, ...). The mount source
           must be a block device, as in Linux.
 
+    config ENABLE_FS_VFAT
+        bool "FAT filesystem (USB sticks, memory cards, EFI partitions)"
+        default y
+        help
+          FAT12, FAT16 and FAT32 with long names, mounted as "vfat". The
+          mount source must be a block device, as in Linux.
+
     config ENABLE_FS_EXT2
         bool "EXT2 filesystem (on-disk root and mounts)"
         default y

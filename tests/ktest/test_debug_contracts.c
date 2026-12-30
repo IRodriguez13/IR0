@@ -483,6 +483,7 @@ void ktest_proc_filesystems_contract(void)
 		"\tminix\n"
 		"nodev\tsimplefs\n"
 		"\tfat16\n"
+		"\tvfat\n"
 		"\text2\n"
 		"nodev\t9p\n"
 		"nodev\theartfs\n"

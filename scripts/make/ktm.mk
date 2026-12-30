@@ -44,15 +44,17 @@ ctr:
 # Kernel + arch-guard + host tests + KTM invariants. This is the canonical
 # daily gate; `make agent-fast` adds the in-kernel battery.
 # The long parts run side by side under make -j: the kernel, arch-guard, the
-# Rust drivers and the ext2 driver on the host (each in its own output
+# Rust drivers with vfat, and the ext2 driver, on the host (each in its own output
 # directory), and the host suite once the kernel build has generated the
 # headers it shares (includes/generated). The short checks follow.
 .PHONY: test-fast-host test-fast-rust test-fast-ext2
 test-fast-host: kernel-x64.bin
 	@$(MAKE) -s -C tests/host run
 
+# One after the other: they share the library.
 test-fast-rust:
 	@python3 $(KERNEL_ROOT)/tests/host/test_rust_drivers.py
+	@python3 $(KERNEL_ROOT)/tests/host/test_rust_fat.py
 
 test-fast-ext2:
 	@python3 $(KERNEL_ROOT)/tests/host/test_ext2_driver.py

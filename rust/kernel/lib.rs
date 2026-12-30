@@ -24,6 +24,7 @@ mod bindings {
 
 #[macro_use]
 pub mod export;
+pub mod arc;
 pub mod block;
 pub mod bus;
 pub mod cgroup;
@@ -35,6 +36,7 @@ pub mod dma;
 pub mod drm;
 pub mod driver;
 pub mod errno;
+pub mod fs;
 pub mod heap;
 pub mod input;
 #[cfg(ir0_ata)]
@@ -120,6 +122,11 @@ mod hci_core;
 #[deny(unsafe_code)]
 #[path = "../../drivers/bluetooth/bluetooth.rs"]
 mod bluetooth;
+
+#[cfg(ir0_vfat)]
+#[deny(unsafe_code)]
+#[path = "../../fs/fat/mod.rs"]
+mod fat;
 
 #[deny(unsafe_code)]
 #[path = "../../drivers/storage/partition.rs"]

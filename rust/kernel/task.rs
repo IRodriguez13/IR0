@@ -12,6 +12,18 @@ pub fn current_pid() -> i32 {
     unsafe { bindings::ir0_current_pid() }
 }
 
+/// The user and the group that the caller makes files as.
+pub fn fs_ids() -> (u32, u32) {
+    // SAFETY: the credentials of the caller, which are never NULL.
+    let cred = unsafe { &*bindings::ir0_current_cred() };
+    (cred.euid as u32, cred.egid as u32)
+}
+
+pub fn umask() -> u32 {
+    // SAFETY: as above.
+    unsafe { (*bindings::ir0_current_cred()).umask as u32 }
+}
+
 /// The CPUs this kernel may have; ids are below it.
 pub const NR_CPUS: usize = bindings::NR_CPUS as usize;
 

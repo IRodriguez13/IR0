@@ -1013,3 +1013,8 @@ netns_tcp_sysctl_orphan_retries 8008
 netns_tcp_sysctl_syn_retries 3006
 netns_tcp_user_timeout 1708
 sock_tcp_user_timeout_window 1207
+fs_vfat_names 1000
+fs_vfat_data 1000
+fs_vfat_rename 1000
+fs_vfat_attributes 1000
+fs_vfat_damaged 1000

@@ -19,6 +19,9 @@ pub struct Mutex<T> {
 
 // SAFETY: the C mutex lets one task at a time reach data, from any CPU.
 unsafe impl<T: Send> Sync for Mutex<T> {}
+// SAFETY: a mutex that nobody holds or waits for, as one that moves is, points
+// at nothing; T goes with it.
+unsafe impl<T: Send> Send for Mutex<T> {}
 
 /// The mutex is held while this lives.
 pub struct Guard<'a, T> {
