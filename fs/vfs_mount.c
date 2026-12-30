@@ -978,6 +978,7 @@ static int vfs_mount_locked(const char *dev, const char *path,
     m->sb->s_op = ft->s_op;
     m->sb->i_op = ft->i_op;
     m->sb->io_op = ft->io_op;
+    m->sb->s_d_op = ft->d_op;
     m->sb->s_flags = (ft->fs_flags & FS_NO_DCACHE) ? SB_NOCACHE : 0;
     m->sb->s_count = 1;
     mutex_init(&m->sb->s_vfs_rename_mutex);

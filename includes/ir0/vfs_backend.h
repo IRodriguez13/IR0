@@ -81,6 +81,18 @@ struct super_operations {
 	int (*remount)(struct super_block *sb, int rdonly);
 };
 
+/*
+ * Which names are one, where that is not the same bytes (Linux struct
+ * dentry_operations). Called in an RCU reader or with a spinlock: they only
+ * look at the names, which end by their length.
+ */
+struct dentry_operations {
+	/* Equal for names that are one. */
+	unsigned int (*d_hash)(const char *name, size_t len);
+	bool (*d_compare)(const char *a, size_t alen, const char *b,
+			  size_t blen);
+};
+
 /* Names and attributes. */
 struct inode_operations {
 	/*

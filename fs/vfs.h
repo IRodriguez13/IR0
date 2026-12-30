@@ -76,6 +76,7 @@ struct file_system_type {
     const struct super_operations *s_op;
     const struct inode_operations *i_op;
     const struct inode_io_operations *io_op;
+    const struct dentry_operations *d_op; /* NULL: names are bytes */
     /*
      * Read the filesystem @fc names into @sb, new and zeroed: s_fs_info is
      * the filesystem's own, s_root_ino the number of its root directory. On

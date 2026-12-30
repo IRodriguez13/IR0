@@ -46,9 +46,12 @@ static ir0_spinlock_t dcache_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 static unsigned int d_hash_of(const struct dentry *parent, const char *name,
 			      size_t len)
 {
+	const struct dentry_operations *op = parent->d_sb->s_d_op;
 	uint32_t h = 2166136261u ^ (uint32_t)((uintptr_t)parent >> 4);
 	size_t i;
 
+	if (op)
+		return (h ^ op->d_hash(name, len)) * 16777619u;
 	for (i = 0; i < len; i++)
 	{
 		h ^= (uint8_t)name[i];
@@ -203,6 +206,15 @@ void dput(struct dentry *dentry)
 		d_kill(dentry);
 }
 
+/* Are the two one name for the filesystem of @sb? */
+static bool d_same_name(const struct super_block *sb, const char *a,
+			size_t alen, const char *b, size_t blen)
+{
+	if (sb->s_d_op)
+		return sb->s_d_op->d_compare(a, alen, b, blen);
+	return alen == blen && memcmp(a, b, alen) == 0;
+}
+
 /* dcache_lock held. */
 static struct dentry *d_find(struct dentry *parent, const char *name,
 			     size_t len, unsigned int hash)
@@ -212,7 +224,7 @@ static struct dentry *d_find(struct dentry *parent, const char *name,
 	for (d = dcache[hash % DCACHE_BUCKETS]; d; d = d->d_hnext)
 	{
 		if (d->d_hash == hash && d->d_parent == parent &&
-		    d->d_namelen == len && memcmp(d->d_name, name, len) == 0)
+		    d_same_name(d->d_sb, d->d_name, d->d_namelen, name, len))
 			return d;
 	}
 	return NULL;
@@ -235,15 +247,16 @@ struct dentry *d_lookup_rcu(struct dentry *parent, const char *name, size_t len,
 	     d = rcu_dereference(d->d_hnext))
 	{
 		const char *d_name;
+		size_t d_len;
 
 		if (READ_ONCE(d->d_hash) != hash ||
-		    READ_ONCE(d->d_parent) != parent ||
-		    READ_ONCE(d->d_namelen) != len)
+		    READ_ONCE(d->d_parent) != parent)
 			continue;
+		d_len = READ_ONCE(d->d_namelen);
 		d_name = READ_ONCE(d->d_name);
 		if (read_seqcount_retry(&dcache_seq, seq))
 			return NULL;
-		if (memcmp(d_name, name, len) != 0)
+		if (!d_same_name(d->d_sb, d_name, d_len, name, len))
 			continue;
 		if (!READ_ONCE(d->d_referenced))
 			WRITE_ONCE(d->d_referenced, 1);

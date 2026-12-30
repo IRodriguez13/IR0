@@ -41,6 +41,7 @@ struct super_block
 	const struct super_operations *s_op;
 	const struct inode_operations *i_op;
 	const struct inode_io_operations *io_op;
+	const struct dentry_operations *s_d_op; /* NULL: names are bytes */
 	void *s_fs_info;
 	unsigned int s_flags;
 	dev_t s_dev;  /* st_dev of its files: the disk's, or 0:N without one */
