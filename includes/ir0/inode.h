@@ -79,7 +79,8 @@ struct super_block
 /*
  * i_state: a swap area is in it (Linux S_SWAPFILE), so nobody writes or removes
  * it. inode_set_swapfile() changes it with i_data_sem held exclusive; whoever
- * changes the data or the size looks at it under the same lock.
+ * changes the data or the size looks at it under the same lock, and a store to
+ * a mapping before swapon(2) writes back what is dirty.
  */
 #define I_SWAPFILE 4u
 

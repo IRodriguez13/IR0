@@ -360,16 +360,21 @@ static int filemap_fault(struct mmap_region *vma, uint64_t pgoff,
 	return ret;
 }
 
-/* The first store to a page since it was last clean. */
+/*
+ * The first store to a page since it was last clean. None goes to a swap area:
+ * swapon(2) marks the file, and only then writes back what is dirty.
+ */
 static int filemap_page_mkwrite(struct mmap_region *vma, uint64_t pgoff)
 {
+	const struct inode *inode = fm_vma_inode(vma);
 	struct filemap *fm;
 	unsigned long flags;
-	uintptr_t page;
+	uintptr_t page = 0;
 
 	flags = ir0_spin_lock_irqsave(&filemap_lock);
-	fm = fm_of(fm_vma_inode(vma));
-	page = page_tree_load(&fm->pages, pgoff);
+	fm = fm_of(inode);
+	if (!(READ_ONCE(inode->i_state) & I_SWAPFILE))
+		page = page_tree_load(&fm->pages, pgoff);
 	if (page)
 	{
 		fm_set_dirty(fm, pgoff, page);

@@ -1128,8 +1128,8 @@ static int may_delete(const struct vfs_name *n, bool isdir)
         return -EISDIR;
     if (n->mounted || is_local_mountpoint(n->dentry))
         return -EBUSY;
-    /* An active swap file stays named until swapoff (Linux ETXTBSY). */
-    return (inode->i_state & I_SWAPFILE) ? -ETXTBSY : 0;
+    /* An active swap file stays named until swapoff (Linux vfs_unlink()). */
+    return (inode->i_state & I_SWAPFILE) ? -EPERM : 0;
 }
 
 /* Remove @n, locked. The caller did the checks. */

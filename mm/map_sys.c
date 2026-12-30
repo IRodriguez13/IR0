@@ -19,6 +19,7 @@
 #include <ir0/capability.h>
 #include <ir0/errno.h>
 #include <ir0/file.h>
+#include <ir0/inode.h>
 #include <ir0/kmem.h>
 #include <ir0/ktm/checkpoint.h>
 #include <ir0/mman.h>
@@ -96,6 +97,7 @@ static int mm_mmap_place(process_t *p, uintptr_t addr, size_t len, int flags,
 static int mm_mmap_access(const struct file *file, int prot, int flags,
 			  unsigned int *vm_flags)
 {
+	const struct vfs_file *vf = file_vfs(file);
 	int acc = file->flags & IR0_O_ACCMODE;
 
 	if ((flags & MAP_TYPE) != MAP_PRIVATE && acc != IR0_O_RDWR)
@@ -106,6 +108,9 @@ static int mm_mmap_access(const struct file *file, int prot, int flags,
 	}
 	if (acc == IR0_O_WRONLY)
 		return -EACCES;
+	if ((flags & MAP_TYPE) != MAP_PRIVATE && (prot & PROT_WRITE) && vf &&
+	    vf->inode && (vf->inode->i_state & I_SWAPFILE))
+		return -ETXTBSY;
 	return file->op->mmap ? 0 : -ENODEV;
 }
 

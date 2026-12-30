@@ -2591,6 +2591,8 @@ int mm_swap_file_is_kept(void)
 {
 	volatile int *on;
 	long page;
+	long map;
+	long ro;
 	long fd;
 	long pid;
 	int status;
@@ -2607,8 +2609,28 @@ int mm_swap_file_is_kept(void)
 	rt_fill((void *)page, 0, PG);
 	EXPECT(S5(SYS_linkat, AT_FDCWD, "/swap-d/a", AT_FDCWD, "/swap-b", 0), 0);
 	OK(fd, S4(SYS_openat, AT_FDCWD, "/swap-b", O_RDWR, 0));
+	/* A mapping from before, with a page that was stored to. */
+	OK(map, S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 2 * PG));
+	*(volatile char *)map = 1;
 
 	EXPECT(S2(SYS_swapon, "/swap-d/a", 0), 0);
+	EXPECT_ERR(S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0), ETXTBSY);
+	OK(ro, S6(SYS_mmap, 0, PG, PROT_READ, MAP_SHARED, fd, 2 * PG));
+	EXPECT(*(volatile char *)ro, 1);
+	EXPECT(S2(SYS_munmap, ro, PG), 0);
+	OK(ro, S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 2 * PG));
+	*(volatile char *)ro = 2;
+	EXPECT(S2(SYS_munmap, ro, PG), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		*(volatile char *)map = 3;
+		rt_exit(0);
+	}
+	EXPECT(S4(SYS_wait4, pid, &status, 0, 0), pid);
+	EXPECT(status & 0x7f, SIGBUS);
+	EXPECT_ERR(S3(SYS_unlinkat, AT_FDCWD, "/swap-b", 0), EPERM);
+	EXPECT_ERR(S4(SYS_renameat, AT_FDCWD, "/swap-b", AT_FDCWD, "/swap-c"), EPERM);
 	EXPECT_ERR(S2(SYS_swapon, "/swap-b", 0), EBUSY);
 	EXPECT_ERR(S4(SYS_pwrite64, fd, page, PG, PG), ETXTBSY);
 	EXPECT_ERR(S2(SYS_ftruncate, fd, PG), ETXTBSY);
@@ -2617,6 +2639,8 @@ int mm_swap_file_is_kept(void)
 	EXPECT_ERR(S2(SYS_truncate, "/swap-b", PG), ETXTBSY);
 	EXPECT(S4(SYS_renameat, AT_FDCWD, "/swap-d", AT_FDCWD, "/swap-e"), 0);
 	EXPECT(S1(SYS_swapoff, "/swap-e/a"), 0);
+	*(volatile char *)map = 4;
+	EXPECT(S2(SYS_munmap, map, PG), 0);
 	EXPECT(S4(SYS_pwrite64, fd, page, PG, PG), PG);
 
 	OK(pid, rt_fork());
