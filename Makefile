@@ -136,14 +136,16 @@ $(shell python3 $(KERNEL_ROOT)/scripts/kconfig/menuconfig.py --set SMP=$(IR0_WAN
 endif
 endif
 
-# Goals that compile or link need a complete .config. One written before
-# CONFIG_SCHEDULER existed is merged with the Kconfig defaults, the way a
-# missing .config falls back to setup/defconfig above.
+# Goals that compile or link need a complete .config. One written before an
+# option existed is merged with the Kconfig defaults (Linux olddefconfig), the
+# way a missing .config falls back to setup/defconfig above.
 IR0_BUILD_GOALS := $(if $(MAKECMDGOALS),$(filter-out $(IR0_NO_DOTCONFIG_GOALS),$(MAKECMDGOALS)),all)
 ifneq ($(wildcard $(KERNEL_ROOT)/.config),)
-ifeq ($(CONFIG_SCHEDULER),)
 ifneq ($(IR0_BUILD_GOALS),)
-$(info   CONFIG  .config lacks CONFIG_SCHEDULER: merging Kconfig defaults)
+IR0_CONFIG_MISSING := $(shell awk -f $(KERNEL_ROOT)/scripts/kconfig/missing.awk \
+	$(KERNEL_ROOT)/setup/Kconfig $(KERNEL_ROOT)/.config)
+ifneq ($(IR0_CONFIG_MISSING),)
+$(info   CONFIG  .config lacks $(IR0_CONFIG_MISSING): merging Kconfig defaults)
 $(shell python3 $(KERNEL_ROOT)/scripts/kconfig/menuconfig.py --sync >/dev/null)
 -include .config
 endif
