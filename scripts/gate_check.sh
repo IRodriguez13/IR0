@@ -158,7 +158,9 @@ run_lane() {
 	local name lanecol tiers flags args key cmd par="" pid rc=0
 	: > "$sum"
 	mkdir -p "$ht"
-	git -C "$MAIN" worktree add --detach "$wt" "$TIP" >/dev/null 2>&1 ||
+	# One lane at a time: git reads the entries of the others, half made too.
+	flock "$OUT" git -C "$MAIN" worktree add --detach "$wt" "$TIP" \
+		>/dev/null 2>"$OUT/worktree-$lane.err" ||
 		{ echo "$lane: cannot create $wt" > "$FAILED"; return 1; }
 	while IFS=$'\t' read -r name lanecol tiers flags args; do
 		case "$name" in ''|'#'*) continue ;; esac
