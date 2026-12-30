@@ -381,7 +381,7 @@ mm_madvise_advice 60
 mm_madvise_dontneed 12
 mm_main_stack_8m 49
 mm_mapped_file_over_memory 1712
-mm_tmpfs_mapped_in_place 60
+mm_tmpfs_mapped_in_place 134
 mm_mmap_access_mode 13
 mm_mmap_anon_zeroed 9
 mm_mmap_closed_fd_ebadf 13
@@ -429,7 +429,7 @@ mm_sigaltstack_min_size 17
 mm_swap_default_priority 59
 mm_swap_file 181
 mm_swap_pageout 194
-mm_swap_shared_memory 194
+mm_swap_shared_memory 122
 mm_swap_pressure 1262
 mm_overload_kills_and_answers 10900
 mm_uaccess_lazy_anon 14
@@ -693,7 +693,7 @@ smp_shm_storm 299
 smp_sockets_come_and_go 1736
 smp_stop_then_cont 93
 smp_truncate_against_faults 79
-smp_die_against_mprotect 400
+smp_die_against_mprotect 2420
 smp_user_code_in_parallel 138
 smp_writev_records 627
 sock_backlog_waits 117
