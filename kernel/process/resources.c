@@ -54,8 +54,6 @@ void process_resources_release_on_exit(process_t *dying)
 	ir0_futex_drop_process(dying);
 	/* Linux do_exit(): exit_sem() before the mm goes. */
 	exit_sem(dying);
-	/* Linux exit_ptrace(): no longer traced, and tracees let go. */
-	exit_ptrace(dying);
 	seccomp_filter_release(dying);
 	if (dying->fork_pending_child)
 		process_fork_abort_pending_on_exit(dying);
@@ -82,7 +80,7 @@ void process_destroy(process_t *process)
 		g_exit_ops.disarm_clock_wait(process);
 
 	exit_sem(process);
-	exit_ptrace(process);
+	ptrace_free(process);
 	seccomp_filter_release(process);
 	exit_files(process);
 	exit_fs(process);

@@ -10,6 +10,7 @@
 #include "process_internal.h"
 #include <ir0/clock.h>
 #include <ir0/process_exit.h>
+#include <ir0/ptrace.h>
 #include <ir0/signals.h>
 #include <ir0/user_namespace.h>
 #include <ir0/wait_status.h>
@@ -51,7 +52,7 @@ static void child_sigchld_info(siginfo_t *info, const process_t *child,
 	info->si_code = code;
 	/* Linux do_notify_parent(): the child as the parent's namespace sees it. */
 	info->_sifields._sigchld.si_pid =
-		pid_nr_ns_locked(child->tgid, task_active_pid_ns(parent));
+		pid_nr_ns_locked(child->task.pid, task_active_pid_ns(parent));
 	info->_sifields._sigchld.si_uid =
 		from_kuid_munged(parent->user_ns, child->uid);
 	info->_sifields._sigchld.si_status = status;
@@ -133,6 +134,7 @@ process_t *process_reparent_children(process_t *dying)
 	process_t *child;
 	process_t *next;
 	int adopted;
+	int ended;
 
 	process_send_pdeathsig(dying);
 	if (!process_group_dead(dying))
@@ -161,7 +163,13 @@ process_t *process_reparent_children(process_t *dying)
 		next = child->next;
 		if (child->tgid == dying->tgid || child->ppid != dying->tgid)
 			continue;
-		if (!adopted && process_lifecycle_exit_reportable(child))
+		/* One that another process traces ended only for that one yet. */
+		ended = child->task.pid == child->tgid &&
+			!ptrace_traced_by_other(child, dying->tgid) &&
+			process_lifecycle_exit_reportable(child);
+		if (ended && ptrace_tracer(child))
+			ptrace_unlink(child, 0);
+		if (!adopted && ended)
 		{
 			process_unlink(child);
 			child->next = released;
@@ -171,10 +179,27 @@ process_t *process_reparent_children(process_t *dying)
 		child->ppid = reaper ? reaper->tgid : 0;
 		child->parent_tid = child->ppid;
 		/* A subreaper reaps the zombies it adopts (reparent_leader()). */
-		if (process_lifecycle_exit_reportable(child))
+		if (ended)
 			process_notify_parent(reaper, child);
 	}
 	return released;
+}
+
+int process_notify_tracer_of_exit(process_t *p)
+{
+	pid_t tgid = ptrace_tracer(p);
+	process_t *tracer = tgid ? find_task_by_pid(tgid) : NULL;
+
+	if (!tgid)
+		return 0;
+	/* One that left before this new task was listed lets it go. */
+	if (!tracer || process_group_dead(tracer))
+	{
+		ptrace_unlink(p, 0);
+		return 0;
+	}
+	process_notify_parent(tracer, p);
+	return 1;
 }
 
 void process_notify_parent_of_exit(process_t *dying)

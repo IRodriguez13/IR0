@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# What each case took in a full gate (ms): ir0_conformance.py --shards
-# balances its guests by it. Refresh from a gate's JSON (cases[name].ms).
 copy_file_range_files 23
 copy_preadv_pwritev 88
 copy_sendfile 35
@@ -990,16 +988,6 @@ openat2_cached 10
 openat2_beneath_rename_race 1510
 openat2_in_root_rename_race 1510
 ns_dotdot_stays_in_bind 10
-proc_magic_links_jump 20
-openat2_sizes 10
-openat2_flags 10
-openat2_no_links 10
-openat2_no_xdev 10
-openat2_beneath 10
-openat2_in_root 10
-openat2_cached 10
-openat2_beneath_rename_race 1510
-openat2_in_root_rename_race 1510
 seccomp_get_filter 23
 seccomp_suspend 30
 seccomp_suspend_refused 16
@@ -1019,3 +1007,6 @@ fs_vfat_rename 1000
 fs_vfat_attributes 1000
 fs_vfat_damaged 1000
 fs_vfat_crowd 2000
+ptrace_exit_tracer_first 208
+ptrace_init_exit 111
+ptrace_thread_exit 105

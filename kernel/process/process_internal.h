@@ -65,13 +65,18 @@ void process_release_dead_off_cpu(void);
  * no status (zap_pid_ns_processes()). Takes the registry lock.
  */
 void process_reap_zombie_children(process_t *parent);
-/* The following five want the registry lock held. */
+/* Put the tasks on @list, that left the task list. Registry lock not held. */
+void process_put_released(process_t *list);
+/* These want the registry lock held. */
 int process_unlink(process_t *target);
 /* Put @process on the task list. Registry lock held. */
 void process_link(process_t *process);
 /* Returns the zombies it took off the list, for the caller to put. */
 process_t *process_reparent_children(process_t *dying);
 void process_notify_parent_of_exit(process_t *dying);
+/* 0 if zombie @p has no tracer, that hears of its end before anyone else. */
+int process_notify_tracer_of_exit(process_t *p);
+process_t *process_exit_report(process_t *p, process_t *released);
 void process_lifecycle_publish_exit_locked(process_t *process, int code);
 void process_lifecycle_publish_reaped(process_t *process);
 /* Nothing can adopt the orphans of init: its exit is a panic. */

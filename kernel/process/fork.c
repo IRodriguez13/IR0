@@ -49,7 +49,7 @@ static void fork_child_destroy(process_t *child)
 	if (!child)
 		return;
 
-	exit_ptrace(child);
+	ptrace_free(child);
 	exit_sem(child);
 	exit_files(child);
 	exit_fs(child);

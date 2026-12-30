@@ -99,7 +99,7 @@ int de_thread(process_t *self)
 	}
 	signal->group_exec_task = self;
 	signal_zap_other_threads(self);
-	while (!signal->group_exit && process_wait_for_threads(self, &flags))
+	while (!signal->group_exit && process_wait_for_threads(self, 1, &flags))
 		;
 	signal->group_exec_task = NULL;
 	if (signal->group_exit)

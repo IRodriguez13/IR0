@@ -116,7 +116,7 @@ void signal_exit_current(int sig)
 	{
 		flags = process_registry_lock();
 		self->signal->group_exec_task = self;
-		while (process_wait_for_threads(self, &flags))
+		while (process_wait_for_threads(self, 0, &flags))
 			;
 		self->signal->group_exec_task = NULL;
 		self->signal->core_state = NULL;

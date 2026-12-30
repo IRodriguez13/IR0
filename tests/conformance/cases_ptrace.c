@@ -75,7 +75,12 @@
 /* <linux/sched.h> and <linux/wait.h>. */
 #define PT_CLONE_VM 0x100
 #define PT_CLONE_VFORK 0x4000
+#define PT_CLONE_NEWPID 0x20000000
 #define PT_WALL 0x40000000
+/* VM, FS, FILES, SIGHAND, THREAD. */
+#define PT_THREAD_FLAGS 0x00010f00UL
+/* What was let run has ended by then. */
+#define EXIT_SETTLE_MS 100
 #define PT_INFO_ENTRY 1
 #define PT_INFO_EXIT 2
 #define PT_NT_PRSTATUS 1
@@ -978,6 +983,154 @@ int ptrace_clone_event(void)
 	EXPECT(run_to_exit(pid, &status), 0);
 	CHECK(RT_EXITED(status));
 	EXPECT(RT_EXITCODE(status), 6);
+	return CONF_PASS;
+}
+
+static int exit_five_thread(void *arg)
+{
+	(void)arg;
+	return 5;
+}
+
+/* A thread that ends with 5; exit 7 once the tracer writes to g_go. */
+static void thread_then_go(void)
+{
+	static char stack[8192] __attribute__((aligned(16)));
+
+	if (rt_clone_fn(PT_THREAD_FLAGS, stack + sizeof(stack),
+			exit_five_thread, 0) < 0)
+		rt_exit(100);
+	read_go_exit_seven();
+}
+
+/*
+ * The end of a traced thread is for its tracer to collect, as that of a
+ * process, and that of its process comes after it.
+ */
+int ptrace_thread_exit(void)
+{
+	int status = 0;
+	long pid;
+	long tid;
+
+	EXPECT(S2(SYS_pipe2, g_go, 0), 0);
+	pid = traced_child(thread_then_go);
+	CHECK(pid > 0);
+	EXPECT(next_stop(pid, &status), SIGSTOP);
+	EXPECT(pt(PT_SETOPTIONS, pid, 0, PT_O_TRACECLONE), 0);
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	OK(tid, new_child_stops(pid, PT_EVENT_CLONE, SIGSTOP));
+	EXPECT(pt(PT_CONT, tid, 0, 0), 0);
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	/* It ends by itself, not with its process; it stays to be collected. */
+	EXPECT(S5(SYS_waitid, P_PID, tid, 0, WEXITED | WNOWAIT | PT_WALL, 0), 0);
+	EXPECT(S3(SYS_write, g_go[1], "g", 1), 1);
+	rt_sleep_ms(EXIT_SETTLE_MS);
+	EXPECT(rt_wait(pid, &status, WNOHANG), 0);
+	EXPECT(conf_child_status(tid, &status, WAIT_MS), tid);
+	EXPECT(status, 5 << 8);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 7 << 8);
+	EXPECT_ERR(rt_wait(tid, &status, WNOHANG), ECHILD);
+	S1(SYS_close, g_go[0]);
+	S1(SYS_close, g_go[1]);
+	return CONF_PASS;
+}
+
+/* The init of a pid namespace, that leaves a traced thread uncollected. */
+static int init_with_dead_tracee(void)
+{
+	int status = 0;
+	long pid;
+	long tid;
+
+	if (S2(SYS_pipe2, g_go, 0) != 0)
+		return 1;
+	pid = traced_child(thread_then_go);
+	if (pid < 0 || next_stop(pid, &status) != SIGSTOP ||
+	    pt(PT_SETOPTIONS, pid, 0, PT_O_TRACECLONE) != 0 ||
+	    pt(PT_CONT, pid, 0, 0) != 0)
+		return 2;
+	tid = new_child_stops(pid, PT_EVENT_CLONE, SIGSTOP);
+	if (tid < 0 || pt(PT_CONT, tid, 0, 0) != 0 || pt(PT_CONT, pid, 0, 0) != 0)
+		return 3;
+	rt_sleep_ms(EXIT_SETTLE_MS);
+	return 0;
+}
+
+/* The end of an init takes what it traced along, collected or not. */
+int ptrace_init_exit(void)
+{
+	int status = 0;
+	long pid;
+
+	if (S0(SYS_getuid) != 0)
+		return CONF_TCONF;
+	OK(pid, S5(SYS_clone, PT_CLONE_NEWPID | SIGCHLD, 0, 0, 0, 0));
+	if (pid == 0)
+		rt_exit(init_with_dead_tracee());
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
+/* Traces @pid, tells by @ready, and after a byte of @end leaves; its code. */
+static int other_tracer(long pid, int ready, int end, int collect)
+{
+	int status = 0;
+	char c;
+
+	if (pt(PT_SEIZE, pid, 0, 0) != 0 || S3(SYS_write, ready, "r", 1) != 1 ||
+	    S3(SYS_read, end, &c, 1) != 1)
+		return 1;
+	if (collect && (conf_child_status(pid, &status, WAIT_MS) != pid ||
+			status != 7 << 8))
+		return 2;
+	/* Once: from here on it is its parent's. */
+	return collect && rt_wait(pid, &status, WNOHANG) != -ECHILD ? 3 : 0;
+}
+
+/*
+ * The end of a process that another one traces is for the tracer first; its
+ * parent waits until that one collected it, or ended itself.
+ */
+int ptrace_exit_tracer_first(void)
+{
+	int ready[2];
+	int end[2];
+	int status = 0;
+	int collect;
+	long tracer;
+	long pid;
+	char c;
+
+	for (collect = 0; collect < 2; collect++)
+	{
+		EXPECT(S2(SYS_pipe2, g_go, 0), 0);
+		EXPECT(S2(SYS_pipe2, ready, 0), 0);
+		EXPECT(S2(SYS_pipe2, end, 0), 0);
+		OK(pid, rt_fork());
+		if (pid == 0)
+			read_go_exit_seven();
+		OK(tracer, rt_fork());
+		if (tracer == 0)
+			rt_exit(other_tracer(pid, ready[1], end[0], collect));
+		EXPECT(S3(SYS_read, ready[0], &c, 1), 1);
+		EXPECT(S3(SYS_write, g_go[1], "g", 1), 1);
+		rt_sleep_ms(EXIT_SETTLE_MS);
+		EXPECT(rt_wait(pid, &status, WNOHANG), 0);
+		EXPECT(S3(SYS_write, end[1], "e", 1), 1);
+		EXPECT(conf_child_status(tracer, &status, WAIT_MS), tracer);
+		EXPECT(status, 0);
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+		EXPECT(status, 7 << 8);
+		S1(SYS_close, g_go[0]);
+		S1(SYS_close, g_go[1]);
+		S1(SYS_close, ready[0]);
+		S1(SYS_close, ready[1]);
+		S1(SYS_close, end[0]);
+		S1(SYS_close, end[1]);
+	}
 	return CONF_PASS;
 }
 

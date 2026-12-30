@@ -829,12 +829,13 @@ mm_struct_t *get_task_mm(process_t *p);
 files_struct_t *get_files_struct(process_t *p);
 
 /*
- * Sleep once while other threads of @self's group have not ended (a zombie
- * leader has); returns whether there were any. signal->group_exec_task is
- * @self, whom their ends wake. The registry lock, with its @flags, is held
- * but for the sleep.
+ * Sleep once while other threads of @self's group have not ended, or if
+ * @released while any but the leader is on the task list, as one that its
+ * tracer has to collect; returns whether there were any.
+ * signal->group_exec_task is @self, whom their ends wake. The registry lock,
+ * with its @flags, is held but for the sleep.
  */
-int process_wait_for_threads(process_t *self, uint64_t *flags);
+int process_wait_for_threads(process_t *self, int released, uint64_t *flags);
 
 /*
  * Linux find_get_task_by_vpid(): the task the caller calls @pid (a number
@@ -980,8 +981,8 @@ void process_lifecycle_publish_exit(process_t *process, int code);
 int process_lifecycle_wait_status(const process_t *child);
 /*
  * 1 when wait(2) may report @child's exit: it is a zombie and, as a thread
- * group leader, no thread of its group is still alive (Linux
- * delay_group_leader()).
+ * group leader, no thread of its group is left, nor one that ended and that
+ * its tracer has to collect (Linux delay_group_leader()).
  */
 int process_lifecycle_exit_reportable(const process_t *child);
 /* 1 when every thread of @p's group is a zombie or gone. */

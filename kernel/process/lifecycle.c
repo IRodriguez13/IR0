@@ -72,7 +72,18 @@ int process_group_dead(const process_t *p)
 
 int process_lifecycle_exit_reportable(const process_t *child)
 {
-	return child && process_is_zombie(child) && process_group_dead(child);
+	const process_t *t;
+
+	if (!child || !process_is_zombie(child))
+		return 0;
+	if (child->task.pid != child->tgid)
+		return 1;
+	for (t = process_list; t; t = t->next)
+	{
+		if (t != child && t->tgid == child->tgid)
+			return 0;
+	}
+	return 1;
 }
 
 int process_lifecycle_child_matches(const process_t *parent,

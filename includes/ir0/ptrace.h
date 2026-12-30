@@ -136,10 +136,15 @@ pid_t ptrace_tracer(const process_t *p);
 int ptrace_in_stop(const process_t *p);
 
 /*
- * Exit: @p stops being traced, and when it is the last task of its group
- * its tracees are let go (killed under PTRACE_O_EXITKILL).
+ * The group of @dying is gone: its tracees are let go (killed under
+ * PTRACE_O_EXITKILL), and those that ended reported to their parents. Returns
+ * @released with the tasks to put. Registry lock held.
  */
-void exit_ptrace(process_t *p);
+process_t *exit_ptrace(process_t *dying, process_t *released);
+/* Let tracee @t go, stopped or not, with signal @sig. Registry lock held. */
+void ptrace_unlink(process_t *t, int sig);
+/* @p, that nobody finds any more, was traced or not. */
+void ptrace_free(process_t *p);
 
 /*
  * The requests of one ISA (x86 PTRACE_GETREGS, ...) for stopped @t;
@@ -164,6 +169,8 @@ int64_t ptrace_getset_regs(process_t *t, uint32_t type, int set, void *ubuf);
 
 /* @child is traced by the process @tracer_tgid. */
 int ptrace_traced_by(const process_t *child, pid_t tracer_tgid);
+/* @child is traced, and not by the process @tgid. */
+int ptrace_traced_by_other(const process_t *child, pid_t tgid);
 
 /* A ptrace stop of @child not yet collected by a wait, and its status. */
 int ptrace_stop_reportable(const process_t *child);

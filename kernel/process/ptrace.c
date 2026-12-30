@@ -9,6 +9,7 @@
  * registers while it is stopped.
  */
 
+#include "process_internal.h"
 #include <ir0/ptrace.h>
 #include <ir0/regset.h>
 #include <ir0/capability.h>
@@ -40,6 +41,12 @@ int ptrace_traced_by(const process_t *child, pid_t tracer_tgid)
 {
 	return child->ptrace && child->ptrace->tracer &&
 	       child->ptrace->tracer == tracer_tgid;
+}
+
+int ptrace_traced_by_other(const process_t *child, pid_t tgid)
+{
+	return child->ptrace && child->ptrace->tracer &&
+	       child->ptrace->tracer != tgid;
 }
 
 pid_t ptrace_tracer(const process_t *p)
@@ -122,7 +129,7 @@ static int ptrace_stop(process_t *p, int code, enum ptrace_stop_kind kind)
 	}
 	/* A tracer that left before this new task was listed lets it go. */
 	tracer = find_task_by_pid(ps->tracer);
-	if (!tracer)
+	if (!tracer || process_group_dead(tracer))
 	{
 		ps->tracer = 0;
 		process_registry_unlock(flags);
@@ -601,22 +608,7 @@ void ptrace_report_vfork_done(process_t *p, pid_t child)
 	ptrace_release(p);
 }
 
-/* Is @t the last live task of its thread group? Registry lock held. */
-static int ptrace_last_of_group(const process_t *t)
-{
-	const process_t *scan;
-
-	for (scan = process_list; scan; scan = scan->next)
-	{
-		if (scan != t && scan->tgid == t->tgid &&
-		    !process_is_zombie(scan))
-			return 0;
-	}
-	return 1;
-}
-
-/* Let @t go, stopped or not, and wake it. Registry lock held. */
-static void ptrace_unlink(process_t *t, int sig)
+void ptrace_unlink(process_t *t, int sig)
 {
 	struct ptrace_state *ps = t->ptrace;
 
@@ -626,31 +618,38 @@ static void ptrace_unlink(process_t *t, int sig)
 	ps->resume_sig = sig;
 	ps->resume = PTRACE_RESUME_CONT;
 	ps->stopped = 0;
-	wake_up_process(t);
+	if (!process_is_zombie(t))
+		wake_up_process(t);
 }
 
-void exit_ptrace(process_t *p)
+process_t *exit_ptrace(process_t *dying, process_t *released)
 {
-	struct ptrace_state *own;
-	process_t *t;
-	uint64_t flags = process_registry_lock();
+	process_t *t = process_list;
 
-	own = p->ptrace;
-	ptrace_set(p, NULL);
-	if (ptrace_last_of_group(p))
+	while (t)
 	{
-		for (t = process_list; t; t = t->next)
+		if (!ptrace_traced_by(t, dying->tgid))
 		{
-			if (!ptrace_traced_by(t, p->tgid))
-				continue;
-			if (t->ptrace->options & PTRACE_O_EXITKILL)
-				(void)send_signal_locked(SIGKILL, NULL, t, 1);
-			ptrace_unlink(t, 0);
+			t = t->next;
+			continue;
 		}
+		if (!process_is_zombie(t) &&
+		    (t->ptrace->options & PTRACE_O_EXITKILL))
+			(void)send_signal_locked(SIGKILL, NULL, t, 1);
+		ptrace_unlink(t, 0);
+		if (!process_is_zombie(t))
+			continue;
+		/* It waited for its tracer to collect it, and may leave the list. */
+		released = process_exit_report(t, released);
+		t = process_list;
 	}
-	process_registry_unlock(flags);
-	if (own)
-		kfree(own);
+	return released;
+}
+
+void ptrace_free(process_t *p)
+{
+	kfree(p->ptrace);
+	p->ptrace = NULL;
 }
 
 bool ptrace_may_access(const process_t *t, unsigned int mode)

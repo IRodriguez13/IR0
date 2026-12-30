@@ -44,7 +44,7 @@ static int process_release_locked(process_t *p)
  * off-CPU once they are off every CPU (lifetime.c). Nothing a CPU may still
  * run on is freed.
  */
-static void process_put_released(process_t *list)
+void process_put_released(process_t *list)
 {
 	process_t *next;
 
@@ -68,10 +68,19 @@ void process_reap_zombie_children(process_t *parent)
 	for (p = process_list; p; p = next)
 	{
 		next = p->next;
-		if (p->ppid != parent->tgid || p->tgid == parent->tgid ||
-		    p->task.pid != p->tgid || !process_lifecycle_exit_reportable(p))
+		if (p->tgid == parent->tgid ||
+		    !process_lifecycle_child_matches(parent, p, -1) ||
+		    !process_lifecycle_exit_reportable(p) ||
+		    ptrace_traced_by_other(p, parent->tgid))
 			continue;
-		if (process_release_locked(p) == 0)
+		/* A tracee: a thread is released, its process may be next. */
+		if (p->task.pid != p->tgid || p->ppid != parent->tgid)
+		{
+			ptrace_unlink(p, 0);
+			released = process_exit_report(p, released);
+			next = process_list;
+		}
+		else if (process_release_locked(p) == 0)
 		{
 			p->next = released;
 			released = p;
@@ -81,7 +90,7 @@ void process_reap_zombie_children(process_t *parent)
 	process_put_released(released);
 }
 
-int process_wait_for_threads(process_t *self, uint64_t *flags)
+int process_wait_for_threads(process_t *self, int released, uint64_t *flags)
 {
 	const process_t *t;
 
@@ -90,7 +99,7 @@ int process_wait_for_threads(process_t *self, uint64_t *flags)
 	for (t = process_list; t; t = t->next)
 	{
 		if (t != self && t->tgid == self->tgid &&
-		    (t->task.pid != t->tgid || !process_is_zombie(t)))
+		    ((released && t->task.pid != t->tgid) || !process_is_zombie(t)))
 			break;
 	}
 	if (!t)
@@ -117,35 +126,56 @@ static void process_wake_group_exec(const process_t *dying)
 	}
 }
 
+/*
+ * Tell of the end of zombie @p: its tracer, which collects it first, or the
+ * parent of its group once the group is gone (Linux exit_notify(), and
+ * __ptrace_detach() for one that lost its tracer). A thread without a tracer
+ * is released. Registry lock held; @released with the tasks to put.
+ */
+process_t *process_exit_report(process_t *p, process_t *released)
+{
+	process_t *leader = p;
+
+	process_wake_group_exec(p);
+	if (p->task.pid != p->tgid)
+	{
+		if (process_notify_tracer_of_exit(p))
+			return released;
+		process_thread_usage_keep(p);
+		if (process_release_locked(p) == 0)
+		{
+			p->next = released;
+			released = p;
+		}
+		/* The last thread out lets wait(2) report the exited leader. */
+		leader = find_task_by_pid(p->tgid);
+	}
+	/* Linux delay_group_leader(): the parent hears when the group is gone. */
+	if (process_lifecycle_exit_reportable(leader))
+	{
+		if (leader != p)
+			wake_up(&leader->wait_pidfd);
+		if (!process_notify_tracer_of_exit(leader))
+			process_notify_parent_of_exit(leader);
+	}
+	return released;
+}
+
 /* Body of process_exit_notify(); returns the tasks to put. */
 static process_t *process_exit_notify_locked(process_t *dying)
 {
 	process_t *released = process_reparent_children(dying);
-	process_t *leader = dying;
+	process_t *leader;
 
-	if (dying->task.pid != dying->tgid)
-	{
-		process_thread_usage_keep(dying);
-		if (process_release_locked(dying) == 0)
-		{
-			dying->next = released;
-			released = dying;
-		}
-		/* The last thread out lets wait(2) report the exited leader. */
-		leader = find_task_by_pid(dying->tgid);
-	}
-	process_wake_group_exec(dying);
+	/* After its children have the parent that is told. */
+	if (process_group_dead(dying))
+		released = exit_ptrace(dying, released);
+	released = process_exit_report(dying, released);
+	leader = find_task_by_pid(dying->tgid);
 	if (leader)
 		signal_group_stop_check(leader);
 	/* Linux do_notify_pidfd(): a pidfd on the thread reads its end. */
 	wake_up(&dying->wait_pidfd);
-	/* Linux delay_group_leader(): the parent hears when the group is gone. */
-	if (process_lifecycle_exit_reportable(leader))
-	{
-		if (leader != dying)
-			wake_up(&leader->wait_pidfd);
-		process_notify_parent_of_exit(leader);
-	}
 	return released;
 }
 
@@ -205,11 +235,16 @@ int process_child_wait_status_word(const process_t *child)
 	return process_lifecycle_wait_status(child);
 }
 
-/* __WNOEXIT: waitid(2) without WEXITED, an exit is not what it asks for. */
-static int wait_reports_exit(const process_t *child, int options)
+/*
+ * __WNOEXIT: waitid(2) without WEXITED, an exit is not what it asks for. The
+ * parent of a tracee sees it once the tracer did (Linux wait_consider_task()).
+ */
+static int wait_reports_exit(const process_t *waiter, const process_t *child,
+			     int options)
 {
 	return !(options & __WNOEXIT) &&
-	       process_lifecycle_exit_reportable(child);
+	       process_lifecycle_exit_reportable(child) &&
+	       !ptrace_traced_by_other(child, waiter->tgid);
 }
 
 /* A ptrace stop of @child that @waiter, its tracer, has to collect. */
@@ -253,7 +288,7 @@ static int process_wait_prepare_child_wake(const process_t *parent,
 	if (!process_wait_child_matches_blocked_target(parent, child))
 		return -ECHILD;
 	options = process_wait_options(parent);
-	if (wait_reports_exit(child, options))
+	if (wait_reports_exit(parent, child, options))
 		*status_word = process_child_wait_status_word(child);
 	else if (wait_reports_jobctl(parent, child, options))
 		*status_word = wait_jobctl_status(parent, child);
@@ -372,7 +407,7 @@ int process_wait(pid_t pid, int *status, int options, struct wait_child *child)
 			    process_lifecycle_exit_reportable(p))
 				continue;
 			found_child = 1;
-			if (wait_reports_exit(p, active_opts)) {
+			if (wait_reports_exit(process_get_current(), p, active_opts)) {
 				zombie = p;
 				break;
 			}
@@ -393,6 +428,22 @@ int process_wait(pid_t pid, int *status, int options, struct wait_child *child)
 			if (active_opts & WNOWAIT)
 			{
 				process_registry_unlock(irq_flags);
+				if (status)
+					*status = status_val;
+				process_wait_state_clear(process_get_current());
+				return reaped_pid;
+			}
+			/*
+			 * Linux EXIT_TRACE: what its tracer collected is still
+			 * to be reported to the parent; a thread is not.
+			 */
+			if (zombie->task.pid != zombie->tgid ||
+			    zombie->ppid != process_get_current()->tgid)
+			{
+				ptrace_unlink(zombie, 0);
+				zombie = process_exit_report(zombie, NULL);
+				process_registry_unlock(irq_flags);
+				process_put_released(zombie);
 				if (status)
 					*status = status_val;
 				process_wait_state_clear(process_get_current());
@@ -472,7 +523,7 @@ int process_wait(pid_t pid, int *status, int options, struct wait_child *child)
 		{
 			if (!process_wait_pid_matches_child(pid, process_get_current(), p))
 				continue;
-			if (wait_reports_exit(p, active_opts))
+			if (wait_reports_exit(process_get_current(), p, active_opts))
 			{
 				zombie = p;
 				break;
