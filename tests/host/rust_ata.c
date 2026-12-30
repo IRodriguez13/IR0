@@ -67,6 +67,11 @@ static struct
 	unsigned int pio_commands;
 	unsigned int flushes;
 	unsigned int resets;
+	/* Slot 1 has nothing in place of the CD-ROM. */
+	bool alone;
+	/* Looks at the status it stays busy for after a reset, deaf meanwhile. */
+	unsigned int reset_looks;
+	unsigned int busy_looks;
 	bool saw_ext;
 	/* A silent command still owns this buffer until DMA stops. */
 	bool late;
@@ -301,14 +306,29 @@ void *ioport_map(unsigned long port, unsigned int nr)
 	return nr ? (void *)(port + COOKIE) : NULL;
 }
 
+/* The selected slot is empty: its registers read 0. */
+static bool nobody(void)
+{
+	return ide.alone && (ide.reg[6] & 0x10);
+}
+
+static uint8_t drive_status(void)
+{
+	uint8_t status = ide.busy_looks ? 0xd0 : ide.status;
+
+	if (ide.busy_looks)
+		ide.busy_looks--;
+	return nobody() ? 0 : status;
+}
+
 uint8_t ioread8(const void *addr)
 {
 	uintptr_t port = (uintptr_t)addr - COOKIE;
 
-	if (port == CTL)
-		return ide.status;
-	if (port == CMD + 7)
-		return ide.status;
+	if (port == CTL || port == CMD + 7)
+		return drive_status();
+	if (port >= CMD && port < CMD + 7 && nobody())
+		return 0;
 	if (port >= CMD && port < CMD + 7)
 		return ide.reg[port - CMD];
 	if (port == BM)
@@ -333,9 +353,14 @@ void iowrite8(uint8_t value, void *addr)
 			ide.reg[4] = 0;
 			ide.reg[5] = 0;
 			ide.pio_left = 0;
+			ide.busy_looks = ide.reset_looks;
 		}
 		ide.control = value;
 	}
+	else if (port >= CMD && port <= CMD + 7 && ide.busy_looks)
+		return;
+	else if (port == CMD + 7 && nobody())
+		return;
 	else if (port == CMD + 7)
 		start_command(value);
 	else if (port >= CMD && port < CMD + 7)
@@ -425,10 +450,12 @@ static bool round_trip(uint8_t *buf, uint64_t lba, uint32_t count, uint8_t seed)
 	       memcmp(buf, want, len) == 0;
 }
 
-static void ide_new(void)
+static void ide_new(bool alone, unsigned int reset_looks)
 {
 	memset(&ide, 0, sizeof(ide));
 	ide.status = 0x50;
+	ide.alone = alone;
+	ide.reset_looks = reset_looks;
 	CHECK(ata_piix_probe() == 1);
 	CHECK(ide.disks == 1 && ide.irq);
 }
@@ -443,7 +470,9 @@ int rust_ata_test(void)
 	void *ctx;
 	unsigned int i;
 
-	ide_new();
+	/* One drive, slower than the empty slot next to it to be over a reset. */
+	ide_new(true, 50);
+	ide_new(false, 0);
 	ops = ide.disk.ops;
 	ctx = ide.disk.ctx;
 	CHECK(strcmp(info->name, "hda") == 0 && ide.disk.major == 3);
@@ -497,7 +526,7 @@ int rust_ata_test(void)
 	CHECK(ops->flush(ctx) == 0);
 
 	/* Interrupts that do not arrive: asked, then polled. */
-	ide_new();
+	ide_new(false, 0);
 	ide.fail = FAIL_NO_IRQ;
 	for (uint8_t i = 0; i < 4; i++)
 		CHECK(round_trip(low, i, 128, i));
@@ -509,7 +538,7 @@ int rust_ata_test(void)
 	 * up, the caller owns @low again. A drive that was not stopped still
 	 * owns that memory, and the late answer overwrites the marker.
 	 */
-	ide_new();
+	ide_new(false, 0);
 	ops = ide.disk.ops;
 	ctx = ide.disk.ctx;
 	ide.fail = FAIL_SILENT;

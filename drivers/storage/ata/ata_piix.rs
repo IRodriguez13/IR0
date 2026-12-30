@@ -510,11 +510,11 @@ fn reset(regs: &Registers) -> bool {
     poll(RESET_TIMEOUT_MS, || regs.status() & STATUS_BSY == 0)
 }
 
-/// Ask `drive` what it is. ENODEV: nothing there, or a CD-ROM.
+/// Ask `drive` what it is. ENODEV: a CD-ROM.
 fn identify(regs: &Registers, drive: usize) -> Result<Identity> {
     regs.select(drive);
     if !poll(IDENTIFY_TIMEOUT_MS, || regs.status() & STATUS_BSY == 0) {
-        return Err(ENODEV);
+        return Err(EIO);
     }
     // What a reset leaves here tells an ATA drive from a packet device.
     match (regs.command.read8(LBA_MID), regs.command.read8(LBA_HIGH)) {
@@ -524,7 +524,7 @@ fn identify(regs: &Registers, drive: usize) -> Result<Identity> {
     regs.load(drive, &Taskfile::IDENTIFY);
     regs.pause();
     if regs.status() == 0 || Channel::data_ready(regs, IDENTIFY_TIMEOUT_MS).is_err() {
-        return Err(ENODEV);
+        return Err(EIO);
     }
     let mut words = [0u16; SECTOR_SIZE / 2];
     let mut bytes = [0u8; SECTOR_SIZE];
@@ -573,17 +573,22 @@ fn probe_channel(n: usize, regs: Registers, line: Option<u32>, parent: Option<De
         return Err(ENODEV);
     }
     let present = [regs.present(0), regs.present(1)];
-    if present == [false, false] || !reset(&regs) {
+    let first = present.iter().position(|&there| there).ok_or(ENODEV)?;
+    // The end of the reset shows in the status of a drive that is there: an
+    // empty slot is never busy, and what is still busy hears no command.
+    regs.select(first);
+    if !reset(&regs) {
+        klog::error(c"ata_piix", format_args!("channel {n}: no end of the reset"));
         return Err(ENODEV);
     }
     regs.command.claim(c"ata_piix");
     regs.control.claim(c"ata_piix");
     let simplex = n > 0 && regs.bus_master.is_some_and(|bm| bm.read8(BM_STATUS) & BM_SIMPLEX != 0);
     let engine = if regs.bus_master.is_some() && !simplex { Engine::new() } else { None };
-    let mut found = [None, None];
+    let mut found = [Err(ENODEV), Err(ENODEV)];
     for drive in 0..DRIVES {
         if present[drive] {
-            found[drive] = identify(&regs, drive).ok();
+            found[drive] = identify(&regs, drive);
         }
     }
     let channel = &CHANNEL[n];
@@ -598,6 +603,12 @@ fn probe_channel(n: usize, regs: Registers, line: Option<u32>, parent: Option<De
     if !polled {
         regs.control.write8(0, 0);
     }
+    for (id, name) in found.iter().zip(NAMES[n]) {
+        if matches!(id, Err(err) if *err != ENODEV) {
+            klog::error(c"ata_piix", format_args!("{name}: a drive that does not say what it is"));
+        }
+    }
+    let found = found.map(Result::ok);
     let has_dma = engine.is_some();
     *channel.state.lock() = Some(State {
         registers: regs,
