@@ -26,6 +26,7 @@
 #define CSI_NONE    0
 #define CSI_ESC     1
 #define CSI_BRACKET 2
+#define CSI_OSC     3
 
 #define SCROLLBACK_LINES 200
 
@@ -64,6 +65,7 @@ struct vc_data
 	int csi_params[4];
 	int csi_param_count;
 	int csi_priv;			/* ESC[? private mode */
+	int csi_osc_esc;		/* ESC seen inside an OSC string */
 	/*
 	 * SGR (ECMA-48 8.3.117) attributes persist until changed, across CSI
 	 * sequences. Bold set before the colour (ESC[1;34m) must still
@@ -276,6 +278,7 @@ static void csi_reset(void)
 	vc->csi_param = 0;
 	vc->csi_param_count = 0;
 	vc->csi_priv = 0;
+	vc->csi_osc_esc = 0;
 }
 
 static void csi_clear_from_cursor(int cols, int rows, uint8_t color)
@@ -529,6 +532,12 @@ static int csi_feed(char c, int cols, int rows, uint8_t *color)
 			vc->csi_param_count = 0;
 			return 1;
 		}
+		if (c == ']')
+		{
+			vc->csi_state = CSI_OSC;
+			vc->csi_osc_esc = 0;
+			return 1;
+		}
 		csi_reset();
 		return 0;
 	}
@@ -562,6 +571,30 @@ static int csi_feed(char c, int cols, int rows, uint8_t *color)
 		}
 		csi_reset();
 		return 0;
+	}
+
+	if (vc->csi_state == CSI_OSC)
+	{
+		/*
+		 * OSC (xterm ctlseqs, ECMA-48 8.3.89): a string such as a window
+		 * title or a hyperlink. It ends with BEL or ST (ESC \) and none of
+		 * it is text: Linux's console drops it, and so does this one.
+		 */
+		if (vc->csi_osc_esc)
+		{
+			vc->csi_osc_esc = 0;
+			if (c == '\\')
+				csi_reset();
+			return 1;
+		}
+		if ((unsigned char)c == 0x1b)
+		{
+			vc->csi_osc_esc = 1;
+			return 1;
+		}
+		if ((unsigned char)c == 0x07)
+			csi_reset();
+		return 1;
 	}
 
 	if ((unsigned char)c == 0x1b)

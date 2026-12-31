@@ -113,6 +113,9 @@ extern void test_chacha20_vectors(void);
 extern void test_blake2s_vectors(void);
 extern void test_random_pool_interrupts(void);
 extern void test_rbtree_random(void);
+extern void test_vt_osc_hyperlink_text_is_dropped(void);
+extern void test_vt_osc_bel_terminated_title_is_dropped(void);
+extern void test_vt_csi_still_parsed_after_osc(void);
 extern void test_bcmgenet_register_contract(void);
 extern void test_dma_irq_contract(void);
 extern void test_arm64_boot_info_genet_fdt(void);
@@ -215,6 +218,9 @@ static void (*test_functions[])(void) = {
 	test_blake2s_vectors,
 	test_random_pool_interrupts,
 	test_rbtree_random,
+	test_vt_osc_hyperlink_text_is_dropped,
+	test_vt_osc_bel_terminated_title_is_dropped,
+	test_vt_csi_still_parsed_after_osc,
 	test_bcmgenet_register_contract,
 	test_dma_irq_contract,
 	NULL

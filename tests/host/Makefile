@@ -70,6 +70,7 @@ TEST_SRCS += test_kernel_string.c
 TEST_SRCS += test_crypto.c
 TEST_SRCS += test_random.c
 TEST_SRCS += test_rbtree.c
+TEST_SRCS += test_vt_osc.c
 KERNEL_HOST_OBJS = host_pseudo_fs_registry.o host_libfs.o host_heartfs.o host_sysfs.o \
 	host_kernfs.o host_ksysfs.o host_base_core.o host_base_cpu.o \
 	host_base_topology.o host_base_cacheinfo.o \
@@ -82,7 +83,8 @@ KERNEL_HOST_OBJS = host_pseudo_fs_registry.o host_libfs.o host_heartfs.o host_sy
 	host_sysfs_attr_stub.o \
 	host_path.o host_pipe.o host_blockdev.o host_genhd.o \
 	host_arch_irq_stub.o host_arch_mm_stub.o host_spinlock.o \
-	host_ps2_set1.o host_kbd_translate.o host_keymap.o host_ps2_mouse_pkt.o
+	host_ps2_set1.o host_kbd_translate.o host_keymap.o host_ps2_mouse_pkt.o \
+	host_vt.o host_vt_stub.o
 KERNEL_HOST_OBJS += host_pmm.o host_pmm_stubs.o host_boot_memory.o \
 	host_alloc_policy.o host_no_mmu.o
 KERNEL_HOST_OBJS += host_oom.o
@@ -390,6 +392,12 @@ host_kbd_translate.o: $(KERNEL_ROOT)/drivers/tty/vt/kbd_translate.c
 	$(KERNEL_CC)
 
 host_ps2_mouse_pkt.o: $(KERNEL_ROOT)/drivers/input/ps2_mouse_pkt.c
+	$(KERNEL_CC)
+
+host_vt.o: $(KERNEL_ROOT)/drivers/tty/vt/vt.c
+	$(CC) $(KERNEL_CFLAGS) -I$(KERNEL_ROOT)/drivers -c -o $@ $<
+
+host_vt_stub.o: host_vt_stub.c
 	$(KERNEL_CC)
 
 host_rtc_calendar.o: $(KERNEL_ROOT)/drivers/rtc/rtc_calendar.c
